@@ -28,11 +28,12 @@ const OUTCOME_MARK: Record<string, string> = { won: "✓", lost: "✗", void: "�
 const rate = (n: number | null) => n === null ? "—" : pct.format(n);
 const num = (n: number | null) => n === null ? "—" : n.toFixed(3);
 const money = (n: number) => euros.format(n / 100);
+const gap = (n: number | null | undefined) => n == null ? "—" : `${n > 0 ? "+" : ""}${(n * 100).toFixed(1)} pp`;
 
-export default async function StrategiesPage({ searchParams }: { searchParams: { band?: string; competition?: string; scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string } }) {
+export default async function StrategiesPage({ searchParams }: { searchParams: { band?: string; competition?: string; cohort?: string; scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string } }) {
   const [report, operations, competitions, experimentalOperations] = await Promise.all([
     getShadowReport(searchParams.band, searchParams.competition, {
-      scope: searchParams.scope, market: searchParams.market, strategy: searchParams.strategy,
+      scope: searchParams.scope, market: searchParams.market, strategy: searchParams.strategy, cohort: searchParams.cohort,
       date_from: searchParams.date_from, date_to: searchParams.date_to,
     }).catch(() => null),
     getShadowOperations(searchParams.scope === "experimental" ? "experimental" : "primary").catch(() => null),
@@ -62,6 +63,11 @@ export default async function StrategiesPage({ searchParams }: { searchParams: {
               <option value="experimental">Experimentales</option>
               <option value="all">Todas</option>
             </select></label>
+            <label>Evaluación <select name="cohort" defaultValue={searchParams.cohort ?? "all"} className="rounded border border-surface-border bg-card p-1">
+              <option value="all">Todo el histórico</option>
+              <option value="baseline">Referencia hasta el 29 de noviembre</option>
+              <option value="prospective">Prospectiva desde el 30 de noviembre</option>
+            </select></label>
             <label htmlFor="competition">Competición</label>
             <select id="competition" name="competition" defaultValue={searchParams.competition ?? ""} className="rounded border border-surface-border bg-card p-1">
               <option value="">Todas</option>
@@ -82,6 +88,12 @@ export default async function StrategiesPage({ searchParams }: { searchParams: {
             <label>Hasta <input type="date" name="date_to" defaultValue={searchParams.date_to} className="bg-card" /></label>
             <button type="submit" className="rounded border border-surface-border px-2 py-1">Aplicar</button>
           </form>
+          {searchParams.cohort === "baseline" && <p className="text-sm text-slate-400">
+            Cortes anteriores al 30 de noviembre a las 00:00, hora de Madrid. Las liquidaciones tardías se incorporan a esta misma cohorte.
+          </p>}
+          {searchParams.cohort === "prospective" && <p className="text-sm text-slate-400">
+            Cortes desde el 30 de noviembre a las 00:00, hora de Madrid.
+          </p>}
           <nav aria-label="Rango de cuotas experimental" className="flex flex-wrap gap-2">
             {Object.keys(report.bands).map(band => (
               <Link key={band} href={`?${filtersForBand(band)}`}
@@ -122,7 +134,7 @@ export default async function StrategiesPage({ searchParams }: { searchParams: {
           {Object.entries(report.strategies).map(([name, row]) => (row.selections > 0 || Object.keys(row.by_league).length > 0) && (
             <details key={name} className="rounded-lg border border-surface-border p-3">
               <summary className="cursor-pointer">{labels[name]} · Evolución y desgloses</summary>
-              <p className="mt-2 text-sm">Cobertura de selección · {rate(row.coverage ?? null)}</p>
+              <p className="mt-2 text-sm">Cobertura · {rate(row.coverage ?? null)} · Probabilidad estimada menos acierto observado · {gap(row.calibration_gap)}</p>
               {searchParams.scope === "all" && row.by_scope && <ul className="mt-2 text-sm">
                 {Object.entries(row.by_scope).map(([group, summary]) => <li key={group}>
                   {group === "primary" ? "Principales" : "Experimentales"} · {summary.selections} selecciones · {rate(summary.roi)} ROI
@@ -163,7 +175,7 @@ export default async function StrategiesPage({ searchParams }: { searchParams: {
                 <div className="md:col-span-2 overflow-x-auto">
                   <h3 className="text-sm font-semibold">Por competición</h3>
                   <table className="w-full whitespace-nowrap text-left text-xs">
-                    <thead><tr>{["Liga", "Partidos", "Selecciones", "A/F", "Cuota", "Beneficio", "ROI", "Caída máx.", "Brier", "Log Loss", "Cobertura"].map(title =>
+                    <thead><tr>{["Liga", "Partidos", "Selecciones", "A/F", "Cuota", "Beneficio", "ROI", "Caída máx.", "Brier", "Log Loss", "Cobertura", "Prob. − acierto"].map(title =>
                       <th className="pr-2 py-1" key={title}>{title}</th>)}</tr></thead>
                     <tbody>{Object.entries(row.by_league).map(([code, stats]) => <tr key={code}>
                       <td>{competitions.find(c => c.code === code)?.name ?? code}</td>
@@ -171,7 +183,7 @@ export default async function StrategiesPage({ searchParams }: { searchParams: {
                       <td>{num(stats.mean_odds)}</td><td>{money(stats.profit_cents)}</td><td>{rate(stats.roi)}</td>
                       <td>{stats.settled ? money(stats.drawdown_cents) : "—"}</td>
                       <td>{num(stats.common_quality?.brier ?? null)}</td><td>{num(stats.common_quality?.log_loss ?? null)}</td>
-                      <td>{rate(stats.coverage ?? null)}</td>
+                      <td>{rate(stats.coverage ?? null)}</td><td>{gap(stats.calibration_gap)}</td>
                     </tr>)}</tbody>
                   </table>
                 </div>
@@ -180,7 +192,7 @@ export default async function StrategiesPage({ searchParams }: { searchParams: {
                     <h3 className="text-sm font-semibold">{title}</h3>
                     <ul className="text-sm text-slate-300">
                       {Object.entries(groups).map(([key, stats]) => (
-                        <li key={key}>{MARKET_DISPLAY_NAMES[key] ?? key} · {stats.settled} liquidadas · {money(stats.profit_cents)} · ROI {rate(stats.roi)}</li>
+                        <li key={key}>{MARKET_DISPLAY_NAMES[key] ?? key} · {stats.settled} liquidadas · {money(stats.profit_cents)} · ROI {rate(stats.roi)} · Prob. − acierto {gap(stats.calibration_gap)}</li>
                       ))}
                     </ul>
                   </div>

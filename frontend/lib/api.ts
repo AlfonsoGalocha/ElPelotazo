@@ -661,7 +661,8 @@ export function getBotSimulations() {
 
 export type ShadowEconomics = {
   selections: number; settled: number; wins: number; losses: number; void: number;
-  accuracy: number | null; mean_odds: number | null; mean_probability: number | null;
+  accuracy: number | null;
+  calibration_gap?: number | null; mean_odds: number | null; mean_probability: number | null;
   mean_ev: number | null; profit_cents: number; roi: number | null; drawdown_cents: number;
   roi_interval: [number, number] | null;
   curve: { at: string; profit_cents: number }[];
@@ -691,7 +692,7 @@ export type ShadowReport = {
   }[];
 };
 
-export type ShadowFilters = { scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string };
+export type ShadowFilters = { cohort?: string; scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string };
 
 export function getShadowReport(band = "principal", competition?: string, filters: ShadowFilters = {}) {
   const params = new URLSearchParams({ band });

@@ -242,6 +242,7 @@ def bot_bankroll_simulations():
 def strategies(
     band: str = "principal", competition: str | None = None,
     scope: str = Query("primary", pattern="^(primary|experimental|all)$"),
+    cohort: str = Query("all", pattern="^(all|baseline|prospective)$"),
     market: str | None = None, strategy: str | None = None,
     date_from: date | None = None, date_to: date | None = None,
     db: Session = Depends(get_db),
@@ -255,7 +256,7 @@ def strategies(
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=422, detail="Periodo inválido")
     return strategy_report(db, band, competition, scope=scope, market=market, strategy=strategy,
-                           date_from=date_from, date_to=date_to)
+                           date_from=date_from, date_to=date_to, cohort=cohort)
 
 
 @router.get("/strategies/operations")

@@ -36,6 +36,8 @@ BANDS = {"principal": (1.35, 1.90), "1.20-1.34": (1.20, 1.35), "1.35-1.50": (1.3
 LEAGUES = PRIMARY_COMPETITIONS
 # v2-2: quote currency follows the last confirmed download (as in the ranking), not the origin stamp.
 SCHEMA_VERSION = "shadow-v2-2"
+# Midnight in Madrid after 29 November 2026, expressed as naive UTC.
+PROSPECTIVE_CUTOFF = dt.datetime(2026, 11, 29, 23)
 
 
 def in_band(price, name):
@@ -334,6 +336,7 @@ def economics(rows):
         "selections": len(rows), "settled": n, "wins": sum(r["outcome"] == "won" for r in settled),
         "losses": sum(r["outcome"] == "lost" for r in settled), "void": sum(r["outcome"] == "void" for r in rows),
         "accuracy": sum(r["outcome"] == "won" for r in settled)/n if n else None,
+        "calibration_gap": statistics.mean(r["probability"] - (r["outcome"] == "won") for r in settled) if n else None,
         "mean_odds": statistics.mean(r["price"] for r in settled) if n else None,
         "mean_probability": statistics.mean(r["probability"] for r in settled) if n else None,
         "mean_ev": statistics.mean(r["ev"] for r in settled) if n else None,
@@ -343,12 +346,16 @@ def economics(rows):
 
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None):
+                    strategy=None, date_from=None, date_to=None, cohort="all"):
     query = db.query(StrategyCapture, Match, observed_corner_total()).join(
         Match, Match.id == StrategyCapture.match_id,
     ).filter(StrategyCapture.captured_at < Match.kickoff_utc)
     visible = set(competition_scope_codes(scope))
     query = query.join(Competition).filter(Competition.code.in_(visible))
+    if cohort == "baseline":
+        query = query.filter(StrategyCapture.captured_at < PROSPECTIVE_CUTOFF)
+    elif cohort == "prospective":
+        query = query.filter(StrategyCapture.captured_at >= PROSPECTIVE_CUTOFF)
     if competition:
         codes = CONTINENTAL_CHAMPIONS if competition == "continental_champions" else (competition,)
         query = query.filter(Competition.code.in_(codes))
@@ -411,7 +418,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     return {
         "mode": "prospective_shadow", "active_strategy": "existing_production", "validation": "experimental",
         "band": band, "bands": BANDS, "fixtures": len(captures), "competition_scope": scope,
-        "fixtures_by_league": dict(fixture_counts),
+        "fixtures_by_league": dict(fixture_counts), "cohort": cohort,
         "strategies": {
             name: {**economics(decisions[name]), "common_quality": _probability_metrics(comparisons[name]),
                    "coverage": len(decisions[name]) / len(captures) if captures else None,

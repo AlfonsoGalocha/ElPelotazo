@@ -140,6 +140,14 @@ def test_capture_and_settle_without_rewriting_snapshot(db_session, monkeypatch, 
         assert corrected["corrected_source"] == "original_simplex_fallback"
     assert capture_strategy_due(db, now+timedelta(minutes=5)) == 0
     assert strategy_report(db)["strategies"]["original"]["settled"] == 0
+    assert strategy_report(db, cohort="baseline")["fixtures"] == 1
+    assert strategy_report(db, cohort="prospective")["fixtures"] == 0
+    from backend.app.services import strategy_shadow
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(strategy_shadow, "PROSPECTIVE_CUTOFF", now)
+        assert strategy_report(db, cohort="baseline")["fixtures"] == 0
+        assert strategy_report(db, cohort="prospective")["fixtures"] == 1
     match.status, match.home_goals, match.away_goals = "finished", 2, 0
     db.flush()
     report = strategy_report(db)
