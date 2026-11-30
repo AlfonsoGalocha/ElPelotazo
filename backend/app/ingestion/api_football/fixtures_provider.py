@@ -30,7 +30,7 @@ import re
 
 from backend.app.ingestion.api_football.client import LEAGUE_IDS, ApiFootballClient
 from backend.app.ingestion.base import DataProvider, RawMatchRecord
-from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS, CONTINENTAL_CHAMPIONS, EXPERIMENTAL_CATALOG, EXPERIMENTAL_CONTINENTAL, LIGA_F, competition_team_name
+from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS, CONTINENTAL_CHAMPIONS, EXPERIMENTAL_CATALOG, EXPERIMENTAL_CONTINENTAL, V3_EXPERIMENTAL_COMPETITIONS, LIGA_F, competition_team_name
 from backend.app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -128,6 +128,8 @@ class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
                     goals = (payload.get("score") or {}).get("fulltime") or {}
                 if status_short in {"1H", "HT", "2H", "ET", "BT", "P", "LIVE"}:
                     match_status = "live"
+            if competition_code in V3_EXPERIMENTAL_COMPETITIONS and status_short in {"AET", "PEN"}:
+                goals = (payload.get("score") or {}).get("fulltime") or {}
             api_candidate = competition_code in API_CANDIDATE_COMPETITIONS or competition_code in EXPERIMENTAL_CATALOG
             if (competition_code == LIGA_F or competition_code in EXPERIMENTAL_CATALOG) and status_short in {
                 "1H", "HT", "2H", "ET", "BT", "P", "LIVE",

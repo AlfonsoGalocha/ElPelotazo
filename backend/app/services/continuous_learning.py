@@ -19,12 +19,13 @@ from backend.app.db.models.matches import Match, MatchOddsHistory
 from backend.app.db.models.modeling import ModelVersion
 from backend.app.db.models.publication import ModelComparisonCut
 from backend.app.features.goals import build_match_feature_table
-from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS
+from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS, V3_EXPERIMENTAL_COMPETITIONS
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.opportunities import valid_probability
 from backend.app.services.corner_tracking import (
     TRACKED, candidate_info, corner_probabilities, frozen_rows, summarize_corners, tracked_artifact,
 )
+from backend.app.services.experimental_market_research import freeze_research_rows, research_report
 from backend.app.services.match_service import load_matches_dataframe
 from backend.app.services.model_service import train_competition_models
 from backend.app.services.prediction_service import ALL_MARKET_TO_ODDS_LOOKUP, _predict_fixture_markets
@@ -123,7 +124,7 @@ def capture_comparisons(db, *, cutoff=None, clock=utcnow):
     cutoff = cutoff or clock()
     groups = defaultdict(list)
     due = db.query(Match).join(Competition).filter(
-        Competition.code.in_(COVERED), Match.status == "scheduled",
+        Competition.code.in_((*COVERED, *V3_EXPERIMENTAL_COMPETITIONS)), Match.status == "scheduled",
         Match.kickoff_utc > cutoff, Match.kickoff_utc <= cutoff + dt.timedelta(hours=1),
         ~Match.id.in_(db.query(ModelComparisonCut.match_id)),
     ).all()
@@ -131,11 +132,13 @@ def capture_comparisons(db, *, cutoff=None, clock=utcnow):
         groups[fixture.competition.code].append(fixture)
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     count = 0
-    for code, fixtures in groups.items():
+    for code in sorted(groups, key=lambda code: code in V3_EXPERIMENTAL_COMPETITIONS):
+        fixtures = groups[code]
         active, candidate = versions_for(db, code, cutoff)
         rolling_pair = active and candidate and active.artifact_path and candidate.artifact_path
         tracked = tracked_artifact(code, cutoff) if code in TRACKED else None
-        if not rolling_pair and tracked is None:
+        research = code in V3_EXPERIMENTAL_COMPETITIONS and candidate and candidate.artifact_path
+        if not rolling_pair and tracked is None and not research:
             continue
         target_ids = {match.id for match in fixtures}
         data = load_matches_dataframe(db, fixtures[0].competition_id)
@@ -166,6 +169,25 @@ def capture_comparisons(db, *, cutoff=None, clock=utcnow):
                     _, line, side = ALL_MARKET_TO_ODDS_LOOKUP[row.market]
                     output[row.match_id][row.market] = {"p": float(p), "line": line, "selection": side}
             forecasts[version.id] = output
+        researched = defaultdict(list)
+        experimental_reference = defaultdict(dict)
+        if research:
+            artifact, artifact_hash = _artifact(candidate)
+            for row in _predict_fixture_markets(target.copy(), artifact, {}):
+                researched[row.match_id].append(row)
+            versions = [{"id": candidate.id, "sha256": artifact_hash}]
+            previous = db.query(ModelVersion).filter(
+                ModelVersion.is_active.is_(False), ModelVersion.id != candidate.id,
+                ModelVersion.created_at <= candidate.created_at, ModelVersion.artifact_path.isnot(None),
+                or_(ModelVersion.dataset_version.like(f"{code}:%"), ModelVersion.dataset_version.like(f"learning:{code}:%")),
+            ).order_by(ModelVersion.created_at.desc(), ModelVersion.id.desc()).first()
+            if previous:
+                previous_artifact, previous_hash = _artifact(previous)
+                versions.append({"id": previous.id, "sha256": previous_hash})
+                for row in _predict_fixture_markets(target.copy(), previous_artifact, {}):
+                    p = row.calibrated_probability if row.calibrated_probability is not None else row.model_probability
+                    if valid_probability(p):
+                        experimental_reference[row.match_id][row.market] = float(p)
         tracking_predictions = corner_probabilities(target, tracked)
         titular_corners = corner_probabilities(target, titular_artifact) if tracked is not None else {}
         quotes = defaultdict(list)
@@ -175,13 +197,20 @@ def capture_comparisons(db, *, cutoff=None, clock=utcnow):
                 MatchOddsHistory.snapshot_type == "pre_match", MatchOddsHistory.recorded_at <= cutoff,
             ):
                 quotes[quote.match_id].append(quote)
+        if research:
+            for quote in db.query(MatchOddsHistory).filter(
+                MatchOddsHistory.match_id.in_(target_ids), MatchOddsHistory.snapshot_type == "pre_match",
+                MatchOddsHistory.recorded_at <= cutoff,
+            ):
+                quotes[quote.match_id].append(quote)
         for match in fixtures:
-            a, b = ([forecasts[version["id"]][match.id] for version in versions] if versions else ({}, {}))
+            research_rows = freeze_research_rows(researched[match.id], quotes[match.id], cutoff) if research else []
+            a, b = ([forecasts[version["id"]][match.id] for version in versions] if rolling_pair and not research else ({}, {}))
             corners = frozen_rows(tracking_predictions.get(match.id, {}), titular_corners.get(match.id, {}),
                                   quotes[match.id], cutoff) if tracked is not None else []
             common = sorted(a.keys() & b.keys())
             generated_at = clock()
-            if (not common and not corners) or generated_at >= match.kickoff_utc:
+            if (not common and not corners and not research_rows) or generated_at >= match.kickoff_utc:
                 continue
             payload = {
                 "models": versions, "input_sha256": data_hash, "data_cutoff": cutoff.isoformat() + "Z",
@@ -193,6 +222,10 @@ def capture_comparisons(db, *, cutoff=None, clock=utcnow):
                 "rows": [dict(market=market, line=a[market]["line"], selection=a[market]["selection"],
                               titular=a[market]["p"], candidate=b[market]["p"]) for market in common],
             }
+            if research_rows:
+                payload["experimental_research"] = research_rows
+                if experimental_reference[match.id]:
+                    payload["experimental_previous"] = experimental_reference[match.id]
             if corners:
                 payload["corner_tracking"] = {
                     "candidate": candidate_info(code),
@@ -263,6 +296,8 @@ def comparison_report(db, *, as_of=None):
     cutoff = as_of or utcnow()
     observations = defaultdict(lambda: defaultdict(list))
     corner_cuts = defaultdict(list)
+    experimental_cuts = defaultdict(list)
+    experimental_pairs = defaultdict(lambda: defaultdict(list))
     for cut, match, corners in db.query(ModelComparisonCut, Match, observed_corner_total()).join(
         Match, Match.id == ModelComparisonCut.match_id,
     ).filter(ModelComparisonCut.captured_at <= cutoff, ModelComparisonCut.captured_at < Match.kickoff_utc):
@@ -272,6 +307,21 @@ def comparison_report(db, *, as_of=None):
             home, away = match.statistics.home_corners, match.statistics.away_corners
             if home is not None and away is not None and min(home, away) >= 0:
                 corners = home + away
+        if "experimental_research" in payload:
+            experimental_cuts[match.competition_id].append((payload, match, corners))
+            if len(key) == 2 and match.status == "finished" and match.home_goals is not None and match.away_goals is not None:
+                previous = payload.get("experimental_previous", {})
+                for row in payload["experimental_research"]:
+                    market = row["market"]
+                    outcome = selection_outcome(market, match.home_goals, match.away_goals, corners)
+                    p = row["probabilities"]["corregida"]
+                    if p is None:
+                        p = row["probabilities"]["original"]
+                    if outcome is not None and market in previous:
+                        experimental_pairs[match.competition_id][(*key, market)].append((
+                            match.id, (match.season_id, payload["round"]), previous[market], p, outcome,
+                        ))
+            continue
         if tracking := payload.get("corner_tracking"):
             settled_corners = corners if match.status == "finished" and match.kickoff_utc <= cutoff else None
             corner_cuts[tracking["candidate"]["sha256"]].append((tracking["rows"], settled_corners))
@@ -311,7 +361,7 @@ def comparison_report(db, *, as_of=None):
                 "certification": status}
 
     output = []
-    for competition in db.query(Competition).filter(Competition.code.in_(COVERED)).order_by(Competition.name):
+    for competition in db.query(Competition).filter(Competition.code.in_((*COVERED, *V3_EXPERIMENTAL_COMPETITIONS))).order_by(Competition.name):
         active, candidate = versions_for(db, competition.code, cutoff)
         metrics = {}
         if active and candidate:
@@ -334,6 +384,19 @@ def comparison_report(db, *, as_of=None):
                          "inactive" if row.is_active is False else "legacy"}
                         for row in history],
         }
+        if competition.code in V3_EXPERIMENTAL_COMPETITIONS:
+            entry["experimental_research"] = research_report(experimental_cuts[competition.id])
+            entry["experimental_capture_count"] = len(experimental_cuts[competition.id])
+            versions_observed = defaultdict(list)
+            for observation in experimental_cuts[competition.id]:
+                versions_observed[observation[0]["models"][0]["id"]].append(observation)
+            entry["experimental_version_pairs"] = [
+                {"candidate_id": current, "reference_id": previous, "market": market, "scores": _scores(rows)}
+                for (current, previous, market), rows in experimental_pairs[competition.id].items()
+            ]
+            entry["experimental_by_version"] = {
+                version_id: research_report(cuts) for version_id, cuts in versions_observed.items()
+            }
         if competition.code in TRACKED:
             pinned = candidate_info(competition.code)
             entry["corner_tracking"] = dict(candidate=pinned, **summarize_corners(corner_cuts[pinned["sha256"]]))

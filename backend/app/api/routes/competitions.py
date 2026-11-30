@@ -78,7 +78,7 @@ def experiment_status(db: Session = Depends(get_db)):
     from backend.app.db.models.matches import Match, MatchOddsHistory, MatchStatistics
     from backend.app.db.models.modeling import ModelVersion, Prediction
     from backend.app.db.models.publication import StrategyCapture
-    from backend.app.normalization.competitions import EXPERIMENTAL_CATALOG
+    from backend.app.normalization.competitions import EXPERIMENTAL_CATALOG, V3_EXPERIMENTAL_COMPETITIONS
 
     reports = []
     for code, (name, country, api_id, phase) in EXPERIMENTAL_CATALOG.items():
@@ -104,15 +104,24 @@ def experiment_status(db: Session = Depends(get_db)):
                     "data_available" if len(row["seasons"]) >= 3 and sum(s["corners"] for s in row["seasons"]) >= 50
                     else "importing_history"
                 )
-            version = db.query(ModelVersion).filter(
+            versions = db.query(ModelVersion).filter(
                 ModelVersion.is_active.is_(False),
                 or_(ModelVersion.dataset_version.like(f"{code}:%"),
                     ModelVersion.dataset_version.like(f"learning:{code}:%")),
-            ).order_by(ModelVersion.created_at.desc(), ModelVersion.id.desc()).first()
+            ).order_by(ModelVersion.created_at.desc(), ModelVersion.id.desc())
+            version = versions.first()
             if version:
                 row["model_status"] = "trained"
                 research_metrics = (version.metrics or {}).get("research_holdout")
-                row["model"] = dict(id=version.id, version=version.version, validation=research_metrics)
+                validation_version = version.id if research_metrics else None
+                if not research_metrics and code in V3_EXPERIMENTAL_COMPETITIONS:
+                    for older in versions.filter(ModelVersion.id != version.id):
+                        research_metrics = (older.metrics or {}).get("research_holdout")
+                        if research_metrics:
+                            validation_version = older.id
+                            break
+                row["model"] = dict(id=version.id, version=version.version, validation=research_metrics,
+                                    validation_model_id=validation_version)
                 row["evaluation_status"] = "evaluation_available" if research_metrics else "evaluation_pending"
             row["forecast_count"] = db.query(Prediction).filter(Prediction.match_id.in_(match_ids)).count()
             row["quotes"] = db.query(MatchOddsHistory).join(Match, Match.id == MatchOddsHistory.match_id).filter(

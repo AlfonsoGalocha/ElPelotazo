@@ -15,15 +15,16 @@ from backend.app.services.strategy_shadow import WEIGHTS, capture_strategy_due, 
 from backend.app.services.today_preview import build_today_previews
 
 
-def test_experimental_fixture_is_visible_only_in_its_scope_and_never_in_official_decisions(db_session):
+@pytest.mark.parametrize("competition_code", ["championship", "primeira_liga", "brasileirao_serie_a"])
+def test_experimental_fixture_is_visible_only_in_its_scope_and_never_in_official_decisions(db_session, competition_code):
     db = db_session
     now = dt.datetime.utcnow()
     assert len(PRIMARY_COMPETITIONS) == 8
-    competition_id = resolve_competition_id(db, "championship")
+    competition_id = resolve_competition_id(db, competition_code)
     teams = [Team(canonical_name=f"Research isolation {side}") for side in ("home", "away")]
     season = Season(competition_id=competition_id, label="2099/00")
     version = ModelVersion(name="research", version="r1", market_family="goals", features=[],
-                           hyperparameters={}, metrics={}, dataset_version="championship:1_matches", is_active=False,
+                           hyperparameters={}, metrics={}, dataset_version=f"{competition_code}:1_matches", is_active=False,
                            created_at=now - dt.timedelta(days=1))
     db.add_all([*teams, season, version])
     db.flush()
@@ -46,11 +47,11 @@ def test_experimental_fixture_is_visible_only_in_its_scope_and_never_in_official
 
     assert match in listing("experimental") and match in listing("all")
     assert match not in listing("primary")
-    assert _base_signal_query(db, None, True, scope="all_upcoming", competition_code="championship").count() == 0
+    assert _base_signal_query(db, None, True, scope="all_upcoming", competition_code=competition_code).count() == 0
     assert match not in db.query(Match).join(Match.competition).filter(bot_bankroll.trial_competitions()).all()
     with pytest.raises(ValueError, match="competiciones principales"):
         bot_bankroll.record_manual_ticket(db, quote.id, 100)
-    assert not evaluate_and_promote(db, "championship", version)["promoted"]
+    assert not evaluate_and_promote(db, competition_code, version)["promoted"]
     preview = build_today_previews(db, [match], now)[match.id]
     assert preview["experimental_forecast"] == {"market": "over_2_5", "probability": .68}
     assert preview["opportunity"] is None

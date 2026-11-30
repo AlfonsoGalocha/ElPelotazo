@@ -70,18 +70,27 @@ COMPETITIONS: dict[str, tuple[str, str]] = {
 
 
 # Provider IDs and seasons verified in the API-Football coverage audit.
-# Phase two remains catalogued without ingestion or scheduler activation.
+# Phase two remains catalogued without ingestion or scheduler activation. Phase three is the v3 rollout.
 EXPERIMENTAL_CATALOG = {
     "championship": ("Championship", "England", 40, 1),
     "segunda_division": ("Segunda División", "Spain", 141, 1),
     "super_lig": ("Süper Lig", "Turkey", 203, 1),
     "eredivisie": ("Eredivisie", "Netherlands", 88, 1),
-    "primeira_liga": ("Primeira Liga", "Portugal", 94, 2),
+    "primeira_liga": ("Primeira Liga", "Portugal", 94, 3),
     "jupiler_pro_league": ("Jupiler Pro League", "Belgium", 144, 2),
     "europa_league": ("UEFA Europa League", "Europe", 3, 2),
     "conference_league": ("UEFA Conference League", "Europe", 848, 2),
+    "bundesliga_2": ("2. Bundesliga", "Germany", 79, 3),
+    "ligue_2": ("Ligue 2", "France", 62, 3),
+    "serie_b": ("Serie B", "Italy", 136, 3),
+    "scottish_premiership": ("Scottish Premiership", "Scotland", 179, 3),
+    "swiss_super_league": ("Super League", "Switzerland", 207, 3),
+    "eliteserien": ("Eliteserien", "Norway", 103, 3),
+    "brasileirao_serie_a": ("Brasileirão Série A", "Brazil", 71, 3),
 }
-EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] == 1)
+V3_EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] == 3)
+EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] in (1, 3))
+CALENDAR_YEAR_EXPERIMENTS = frozenset(("eliteserien", "brasileirao_serie_a"))
 EXPERIMENTAL_CONTINENTAL = ("europa_league", "conference_league")
 COMPETITIONS.update({code: entry[:2] for code, entry in EXPERIMENTAL_CATALOG.items()})
 

@@ -5,6 +5,8 @@ from collections import defaultdict
 from datetime import datetime
 import json
 
+import numpy as np
+
 from backend.app.db.database import session_scope
 from backend.app.db.models.core import Competition
 from backend.app.db.models.modeling import ModelVersion
@@ -40,25 +42,34 @@ def evaluate(db, code, cutoff):
     labels = {market: dict(zip(target.match_id, label_for_market(target, market)))
               for market in MARKET_DEFINITIONS}
     corners = target[has_real_count_data(target, "corners")]
+    if len(corners) and "corners_model" in artifact:
+        goal_reference.update({
+            market: dict(zip(corners.match_id, p))
+            for market, p in artifact["corners_model"].predict_market_probabilities(corners).items()
+        })
     labels.update({market: dict(zip(corners.match_id, label_for_secondary_market(corners, market)))
                    for market in SECONDARY_MARKET_DEFINITIONS})
     scores = defaultdict(list)
     for row in _predict_fixture_markets(target, artifact, {}):
         actual = labels.get(row.market, {}).get(row.match_id)
-        if actual is None:
+        if actual is None or not np.isfinite(actual):
             continue
-        poisson = goal_reference.get(row.market, {}).get(row.match_id, row.model_probability)
+        poisson = goal_reference.get(row.market, {}).get(row.match_id, None)
         scores[row.market].append((actual, poisson, row.model_probability, row.calibrated_probability))
+    def assess(y, p):
+        return {**probability_scores(y, p), "accuracy_at_half": float(np.mean((np.asarray(p) >= .5) == np.asarray(y))),
+                "probability_quantiles": np.quantile(p, [0, .25, .5, .75, 1]).tolist()}
+
     metrics = {}
     for market, rows in scores.items():
         y, p, raw, _ = zip(*rows)
         paired = [(a, r, c) for a, _, r, c in rows if valid_probability(c)]
-        metrics[market] = {"n": len(rows), "poisson": probability_scores(y, p),
-                           "original": probability_scores(y, raw), "calibrated_n": len(paired)}
+        metrics[market] = {"n": len(rows), "poisson": assess(y, p) if all(v is not None for v in p) else None,
+                           "original": assess(y, raw), "calibrated_n": len(paired)}
         if paired:
             y, raw, calibrated = zip(*paired)
-            metrics[market]["paired_original"] = probability_scores(y, raw)
-            metrics[market]["calibrated"] = probability_scores(y, calibrated)
+            metrics[market]["paired_original"] = assess(y, raw)
+            metrics[market]["calibrated"] = assess(y, calibrated)
     validation = {"competition": code, "status": result["status"], "candidate_id": version.id,
                   "version": version.version, "fit_before": cutoff.isoformat(),
                   "training_matches": result.get("n_matches", len(table) - len(target)),

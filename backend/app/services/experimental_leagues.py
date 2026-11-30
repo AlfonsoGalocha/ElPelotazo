@@ -7,7 +7,7 @@ import shutil
 from backend.app.db.models.core import Competition, Season
 from backend.app.db.models.matches import Match
 from backend.app.ingestion.api_football.fixtures_provider import ApiFootballMatchProvider
-from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS
+from backend.app.normalization.competitions import CALENDAR_YEAR_EXPERIMENTS, EXPERIMENTAL_COMPETITIONS, V3_EXPERIMENTAL_COMPETITIONS
 from backend.app.services.champions_statistics import refresh_champions_statistics
 from backend.app.services.data_service import ingest_matches
 from backend.app.utils.dates import season_label
@@ -30,21 +30,28 @@ def provider_budget(provider, estimated_requests):
 
 def import_league(db, code, *, batches=25, historical=True, provider=None):
     if code not in EXPERIMENTAL_COMPETITIONS:
-        raise ValueError(f"Competition is outside phase one: {code}")
+        raise ValueError(f"Competition is outside the enabled experimental catalogue: {code}")
     provider = provider or ApiFootballMatchProvider()
     if not provider_budget(provider, batches + 5):
         return {"competition": code, "status": "deferred_resource_budget"}
     today = datetime.now(timezone.utc).date()
     provider.fixture_window = None if historical else (today - timedelta(days=3), today + timedelta(days=10))
-    current = season_label(today)
+    current = str(today.year) if code in CALENDAR_YEAR_EXPERIMENTS else season_label(today)
     year = int(current.split("/")[0])
-    seasons = [f"{y}/{(y + 1) % 100:02d}" for y in range(FIRST_HISTORICAL_SEASON, year + 1)][-5:]
+    first_year = max(FIRST_HISTORICAL_SEASON, year - 3) if code in V3_EXPERIMENTAL_COMPETITIONS else FIRST_HISTORICAL_SEASON
+    seasons = [
+        str(y) if code in CALENDAR_YEAR_EXPERIMENTS else f"{y}/{(y + 1) % 100:02d}"
+        for y in range(first_year, year + 1)
+    ][-5:]
+    live_labels = [current]
+    if provider.fixture_window and code in CALENDAR_YEAR_EXPERIMENTS:
+        live_labels = sorted({str(day.year) for day in provider.fixture_window} | {current})
     counts = {}
-    for label in seasons if historical else [current]:
+    for label in seasons if historical else live_labels:
         already_imported = db.query(Match.id).join(Competition).join(Season, Match.season_id == Season.id).filter(
             Competition.code == code, Season.label == label, Match.provider == provider.name,
         ).first()
-        if label == current or not already_imported:
+        if label in live_labels or not already_imported:
             counts[label] = ingest_matches(db, provider, code, label, operation="experimental_fixtures")
     count = refresh_champions_statistics(db, provider, batches, code)
     return {"competition": code, "status": "imported", "fixtures_refreshed": counts, "statistics_updated": count}
