@@ -1576,8 +1576,8 @@ def test_ranking_config_band_is_actually_applied_to_top_signals(seeded_competiti
     default_config = client.get("/config/ranking")
     assert default_config.status_code == 200
     default_body = default_config.json()
-    assert default_body["min_opportunity_odds"] == pytest.approx(1.30)
-    assert default_body["max_opportunity_odds"] == pytest.approx(1.80)
+    assert default_body["min_opportunity_odds"] == pytest.approx(1.35)
+    assert default_body["max_opportunity_odds"] == pytest.approx(1.90)
 
     fixture_date = (dt.datetime.utcnow() + dt.timedelta(days=20)).date()
     with session_scope() as db:
@@ -1638,7 +1638,7 @@ def test_ranking_config_band_is_actually_applied_to_top_signals(seeded_competiti
 
     window_params = {"limit": 100, "days": 30, "scope": "all_upcoming"}
     try:
-        # Con el default (1.30-1.80), la cuota real del partido (1.70)
+        # Con el default (1.35-1.90), la cuota real del partido (1.70)
         # esta DENTRO de la banda: debe aparecer.
         with_default_band = client.get("/predictions/top-signals", params=window_params)
         assert with_default_band.status_code == 200
@@ -1648,9 +1648,9 @@ def test_ranking_config_band_is_actually_applied_to_top_signals(seeded_competiti
         # (nunca una banda inventada: se calcula justo por debajo de la
         # cuota real del partido, para que el cambio sea deterministico).
         narrow_max = round(market_odds - 0.05, 2)
-        assert narrow_max > 1.30
+        assert narrow_max > 1.35
         put_response = client.put(
-            "/config/ranking", json={"min_opportunity_odds": 1.30, "max_opportunity_odds": narrow_max}
+            "/config/ranking", json={"min_opportunity_odds": 1.35, "max_opportunity_odds": narrow_max}
         )
         assert put_response.status_code == 200
         assert put_response.json()["max_opportunity_odds"] == pytest.approx(narrow_max)
@@ -1663,9 +1663,9 @@ def test_ranking_config_band_is_actually_applied_to_top_signals(seeded_competiti
     finally:
         # Nunca dejar un estado global (RankingConfig es una fila UNICA)
         # que contamine el resto de tests de este modulo, que asumen la
-        # banda por defecto (1.30-1.80).
+        # banda por defecto (1.35-1.90).
         reset_response = client.put(
-            "/config/ranking", json={"min_opportunity_odds": 1.30, "max_opportunity_odds": 1.80}
+            "/config/ranking", json={"min_opportunity_odds": 1.35, "max_opportunity_odds": 1.90}
         )
         assert reset_response.status_code == 200
 
@@ -1680,8 +1680,8 @@ def test_ranking_config_put_rejects_an_invalid_band(seeded_competition_code):
 
     # El rechazo no debe haber dejado nada a medias guardado.
     unchanged = client.get("/config/ranking")
-    assert unchanged.json()["min_opportunity_odds"] == pytest.approx(1.30)
-    assert unchanged.json()["max_opportunity_odds"] == pytest.approx(1.80)
+    assert unchanged.json()["min_opportunity_odds"] == pytest.approx(1.35)
+    assert unchanged.json()["max_opportunity_odds"] == pytest.approx(1.90)
 
 
 def test_odds_diagnostics_endpoint_reports_the_latest_real_ingestion_attempts():
