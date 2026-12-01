@@ -97,6 +97,20 @@ def refresh_live_odds(db, code, *, limit=12):
     return result.matched
 
 
+# v3.1 -- cups cruzadas entre categorias (Copa del Rey): NUNCA pasan por
+# train_due/generate_predictions_for_competition de abajo. Ese pipeline
+# asume un conjunto homogeneo de equipos de UNA sola competicion -- un
+# Dixon-Coles entrenado sobre una cup que mezcla La Liga con Segunda RFEF
+# en el MISMO pool de ratings no tiene sentido estadistico y competiria
+# con las filas de Prediction del motor dedicado (ver
+# services/cross_category_predictions.py). Bug real corregido el
+# 2026-12-01: el primer ciclo del scheduler tras anhadir "copa_del_rey"
+# a EXPERIMENTAL_COMPETITIONS ya habia creado un ModelVersion/420
+# Predictions con el pipeline equivocado antes de anhadir este guard
+# (limpiado a mano esa vez: se borro esa ModelVersion y sus Predictions).
+CROSS_CATEGORY_COMPETITIONS = ("copa_del_rey",)
+
+
 def refresh_experiment(db, code, *, historical=False, batches=1):
     from backend.app.services.continuous_learning import train_due
     from backend.app.services.evaluation_service import settle_finished_predictions
@@ -106,6 +120,13 @@ def refresh_experiment(db, code, *, historical=False, batches=1):
     if imported["status"] != "imported":
         return imported
     odds_matches = refresh_live_odds(db, code)
+    if code in CROSS_CATEGORY_COMPETITIONS:
+        from backend.app.services.cross_category_predictions import generate_cross_category_predictions
+
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        created = generate_cross_category_predictions(db, code, now)
+        return {**imported, "odds_matches": odds_matches, "settled": 0, "forecasts": len(created),
+                "training": [{"competition": code, "status": "cross_category_engine", "model": "cross_category_elo_poisson"}]}
     training = train_due(db, (code,))
     settled = settle_finished_predictions(db, code)
     forecasts = generate_predictions_for_competition(db, code)

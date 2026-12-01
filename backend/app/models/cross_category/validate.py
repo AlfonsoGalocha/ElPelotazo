@@ -1,0 +1,168 @@
+"""Validacion temporal del motor entre categorias: ajusta el desnivel de
+categoria SOLO con datos anteriores a un corte, predice partidos de Copa
+del Rey posteriores a ese corte (nunca vistos en el ajuste) y compara
+Brier score / log loss contra referencias ingenuas. Reproducible:
+`python -m backend.app.models.cross_category.validate`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+
+import numpy as np
+
+from backend.app.db.database import SessionLocal
+from backend.app.db.models.core import Competition
+from backend.app.db.models.matches import Match
+from backend.app.models.cross_category.rating import (
+    TIER_UNKNOWN, global_goal_baseline, home_advantage, rate_team,
+)
+from backend.app.models.cross_category.tier_offsets import fit_tier_offsets
+from backend.app.models.cross_category.predict import predict_match_markets
+
+CUP = "copa_del_rey"
+DOMESTIC = ("laliga", "premier_league", "bundesliga", "serie_a", "ligue_1", "liga_f",
+            "afc_champions_league", "champions_league", "segunda_division", "championship",
+            "primera_rfef_g1", "primera_rfef_g2", "segunda_rfef_g1", "segunda_rfef_g2", "segunda_rfef_g5")
+
+
+def brier_and_logloss(probs, outcomes):
+    """probs: list of (p_home,p_draw,p_away); outcomes: list of 0/1/2 (home/draw/away)."""
+    briers, logs = [], []
+    for (ph, pd, pa), y in zip(probs, outcomes):
+        onehot = [1.0 if y == i else 0.0 for i in range(3)]
+        briers.append(sum((p - o) ** 2 for p, o in zip((ph, pd, pa), onehot)))
+        p_true = (ph, pd, pa)[y]
+        logs.append(-math.log(max(p_true, 1e-9)))
+    return float(np.mean(briers)), float(np.mean(logs))
+
+
+def _score_fold(db, cutoff, eval_until, offsets, offsets_se, baseline, adv, cup_dampening):
+    eval_matches = db.query(Match).join(Competition).filter(
+        Competition.code == CUP, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
+        Match.kickoff_utc >= cutoff, Match.kickoff_utc < eval_until,
+    ).all()
+    model_probs, model_y, tier_crossing_flags, coverage_flags = [], [], [], []
+    abstained = 0
+    for m in eval_matches:
+        rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline)
+        ra = rate_team(db, m.away_team_id, m.kickoff_utc, baseline)
+        outs = predict_match_markets(rh, ra, baseline, adv, offsets, offsets_se, cup_dampening)
+        by_market = {o.market: o for o in outs}
+        y = 0 if m.home_goals > m.away_goals else (1 if m.home_goals == m.away_goals else 2)
+        if not {"home_win", "draw", "away_win"} <= by_market.keys():
+            abstained += 1
+            continue
+        ph, pdraw, pa = by_market["home_win"].probability, by_market["draw"].probability, by_market["away_win"].probability
+        tot = ph + pdraw + pa
+        model_probs.append((ph / tot, pdraw / tot, pa / tot))
+        model_y.append(y)
+        tier_crossing_flags.append(rh.tier != ra.tier)
+        coverage_flags.append(min(rh.n_matches, ra.n_matches) < 20)
+    return model_probs, model_y, tier_crossing_flags, coverage_flags, abstained, len(eval_matches)
+
+
+def tune_cup_dampening(db, cutoff, eval_until, offsets, offsets_se, baseline, adv):
+    """Grid simple sobre el UNICO fold de ajuste (nunca el fold de
+    validacion final) -- escoge el factor que minimiza log loss."""
+    best = (1.0, float("inf"))
+    for factor in (1.0, 0.7, 0.5, 0.35, 0.2, 0.1):
+        probs, y, *_ = _score_fold(db, cutoff, eval_until, offsets, offsets_se, baseline, adv, factor)
+        if not y:
+            continue
+        _, logloss = brier_and_logloss(probs, y)
+        if logloss < best[1]:
+            best = (factor, logloss)
+    return best[0]
+
+
+def run_fold(db, cutoff: dt.datetime, eval_until: dt.datetime, label: str, cup_dampening: float = 1.0):
+    offsets, offsets_se, n_obs, pairs = fit_tier_offsets(db, CUP, DOMESTIC, cutoff)
+    baseline = global_goal_baseline(db, DOMESTIC, cutoff)
+    adv = home_advantage(db, DOMESTIC, cutoff)
+
+    eval_matches = db.query(Match).join(Competition).filter(
+        Competition.code == CUP, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
+        Match.kickoff_utc >= cutoff, Match.kickoff_utc < eval_until,
+    ).all()
+
+    model_probs, model_y, naive_probs, home_adv_probs = [], [], [], []
+    tier_crossing_flags, coverage_flags = [], []
+    abstained = 0
+    for m in eval_matches:
+        rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline)
+        ra = rate_team(db, m.away_team_id, m.kickoff_utc, baseline)
+        outs = predict_match_markets(rh, ra, baseline, adv, offsets, offsets_se, cup_dampening)
+        by_market = {o.market: o for o in outs}
+        y = 0 if m.home_goals > m.away_goals else (1 if m.home_goals == m.away_goals else 2)
+        if not {"home_win", "draw", "away_win"} <= by_market.keys():
+            abstained += 1
+            continue
+        ph, pdraw, pa = by_market["home_win"].probability, by_market["draw"].probability, by_market["away_win"].probability
+        tot = ph + pdraw + pa
+        model_probs.append((ph / tot, pdraw / tot, pa / tot))
+        model_y.append(y)
+        naive_probs.append((1 / 3, 1 / 3, 1 / 3))
+        home_adv_probs.append((0.46, 0.27, 0.27))  # media real tipica de futbol domestico, no ajustada por equipo
+        tier_crossing_flags.append(rh.tier != ra.tier)
+        coverage_flags.append(min(rh.n_matches, ra.n_matches) < 20)
+
+    report = {"fold": label, "cutoff": cutoff.isoformat(), "eval_until": eval_until.isoformat(),
+              "cup_dampening": cup_dampening,
+              "tier_offsets": offsets, "tier_offsets_se": offsets_se, "n_obs_fit": n_obs,
+              "tier_pairs_seen": sorted(pairs), "eval_matches": len(eval_matches),
+              "abstained_no_market": abstained, "scored": len(model_y)}
+    if model_y:
+        report["brier_model"], report["logloss_model"] = brier_and_logloss(model_probs, model_y)
+        report["brier_naive_uniform"], report["logloss_naive_uniform"] = brier_and_logloss(naive_probs, model_y)
+        report["brier_naive_home_adv"], report["logloss_naive_home_adv"] = brier_and_logloss(home_adv_probs, model_y)
+        cross = [i for i, f in enumerate(tier_crossing_flags) if f]
+        same = [i for i, f in enumerate(tier_crossing_flags) if not f]
+        cold = [i for i, f in enumerate(coverage_flags) if f]
+        for name, idx in (("cruce_de_categoria", cross), ("misma_categoria", same), ("con_equipo_cold_start", cold)):
+            if idx:
+                bp = [model_probs[i] for i in idx]
+                by = [model_y[i] for i in idx]
+                b, l = brier_and_logloss(bp, by)
+                report[f"brier_{name}"] = b
+                report[f"logloss_{name}"] = l
+                report[f"n_{name}"] = len(idx)
+    return report
+
+
+def main():
+    db = SessionLocal()
+    now = dt.datetime(2026, 12, 1, 9, 57)
+
+    # Fold de AJUSTE (nunca de validacion final): aqui se elige cup_dampening.
+    tune_cutoff, tune_until = dt.datetime(2025, 7, 1), dt.datetime(2026, 7, 1)
+    offsets_tune, se_tune, _, _ = fit_tier_offsets(db, CUP, DOMESTIC, tune_cutoff)
+    baseline_tune = global_goal_baseline(db, DOMESTIC, tune_cutoff)
+    adv_tune = home_advantage(db, DOMESTIC, tune_cutoff)
+    chosen_damping = tune_cup_dampening(db, tune_cutoff, tune_until, offsets_tune, se_tune, baseline_tune, adv_tune)
+    print(f"cup_dampening elegido en el fold de AJUSTE (2025/26): {chosen_damping}")
+
+    report_tune = run_fold(db, tune_cutoff, tune_until, "2025/26 (fold de AJUSTE, con el dampening ya elegido)", chosen_damping)
+    print(f"\n=== {report_tune['fold']} ===")
+    for k, v in report_tune.items():
+        print(f"  {k}: {v}")
+
+    # Fold de VALIDACION FINAL: nunca se toco al elegir cup_dampening.
+    report_final = run_fold(db, dt.datetime(2026, 7, 1), now,
+                             "2026/27 hasta hoy (VALIDACION FINAL, nunca usado para elegir cup_dampening)", chosen_damping)
+    print(f"\n=== {report_final['fold']} ===")
+    for k, v in report_final.items():
+        print(f"  {k}: {v}")
+
+    # Parametros reales para desplegar HOY (todo el historico disponible).
+    offsets_deploy, se_deploy, n_obs_deploy, pairs_deploy = fit_tier_offsets(db, CUP, DOMESTIC, now)
+    print(f"\n=== Parametros de despliegue (ajustados con TODO el historico hasta hoy) ===")
+    print(f"  cup_dampening: {chosen_damping}")
+    print(f"  tier_offsets: {offsets_deploy}")
+    print(f"  tier_offsets_se: {se_deploy}")
+    print(f"  n_obs_fit: {n_obs_deploy}  tier_pairs_seen: {sorted(pairs_deploy)}")
+
+
+if __name__ == "__main__":
+    main()

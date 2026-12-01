@@ -647,6 +647,19 @@ def experimental_refresh(
         raise typer.Exit(code=1)
 
 
+@app.command("cross-category-predict")
+def cross_category_predict(competition: str = typer.Option("copa_del_rey")) -> None:
+    """v3.1 -- genera predicciones experimentales (Elo-Poisson entre categorias,
+    cold start explicito) para una cup cruzada entre categorias. Nunca
+    promociona el modelo (is_active=False siempre, ver services/
+    cross_category_predictions.py)."""
+    from backend.app.services.cross_category_predictions import generate_cross_category_predictions
+
+    with session_scope() as db:
+        created = generate_cross_category_predictions(db, competition)
+    typer.echo(f"[cross-category-predict] {competition}: {len(created)} predicciones nuevas")
+
+
 @app.command("capture-experimental-strategies")
 def capture_experimental_strategies() -> None:
     from backend.app.services.strategy_operations import run_strategy_scan

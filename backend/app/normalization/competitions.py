@@ -87,12 +87,40 @@ EXPERIMENTAL_CATALOG = {
     "swiss_super_league": ("Super League", "Switzerland", 207, 3),
     "eliteserien": ("Eliteserien", "Norway", 103, 3),
     "brasileirao_serie_a": ("Brasileirão Série A", "Brazil", 71, 3),
+    # v3.1 -- Copa del Rey (id=143 confirmado contra /leagues?search=
+    # "Copa del Rey" el 2026-12-01, temporadas reales [2024,2025,2026]
+    # en la respuesta). Fase 3: cup cruzada entre categorias, cold start
+    # explicito via backend/app/models/cross_category -- nunca comparte
+    # modelo con las 5 ligas de club ni con afc_champions_league.
+    "copa_del_rey": ("Copa del Rey", "Spain", 143, 3),
 }
 V3_EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] == 3)
 EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] in (1, 3))
 CALENDAR_YEAR_EXPERIMENTS = frozenset(("eliteserien", "brasileirao_serie_a"))
 EXPERIMENTAL_CONTINENTAL = ("europa_league", "conference_league")
 COMPETITIONS.update({code: entry[:2] for code, entry in EXPERIMENTAL_CATALOG.items()})
+
+# AUXILIARY (v3.1): fuentes de solo-historico para el motor de fuerza
+# entre categorias (backend/app/models/cross_category). A diferencia de
+# PRIMARY/EXPERIMENTAL, nunca entran en ALL_COMPETITIONS, en
+# `competition_scope_codes`, en el scheduler recurrente, en el selector
+# ni en los bots -- solo alimentan historico de partidos/goles para
+# calcular ratings de equipos de categorias inferiores. Ingestadas una
+# vez (manual, `update-fixtures --competition <code>`), nunca en el
+# bucle periodico. IDs confirmados contra /leagues?team=<id>&season=2026
+# el 2026-12-01 para los equipos de Copa del Rey de hoy -- Primera/
+# Segunda RFEF estan divididas en grupos regionales en API-Football (no
+# existe un id unico "Primera RFEF"), asi que cada grupo relevante hoy
+# es su propia entrada.
+AUXILIARY_CATALOG = {
+    "primera_rfef_g1": ("Primera División RFEF - Grupo 1", "Spain", 435),
+    "primera_rfef_g2": ("Primera División RFEF - Grupo 2", "Spain", 436),
+    "segunda_rfef_g1": ("Segunda División RFEF - Grupo 1", "Spain", 875),
+    "segunda_rfef_g2": ("Segunda División RFEF - Grupo 2", "Spain", 876),
+    "segunda_rfef_g5": ("Segunda División RFEF - Grupo 5", "Spain", 879),
+}
+AUXILIARY_COMPETITIONS = tuple(AUXILIARY_CATALOG)
+COMPETITIONS.update({code: entry[:2] for code, entry in AUXILIARY_CATALOG.items()})
 
 
 def competition_scope_codes(scope):
@@ -107,8 +135,9 @@ def resolve_competition_id(db: Session, code: str) -> int:
     competition = db.query(Competition).filter_by(code=code).one_or_none()
     if competition is None:
         name, country = COMPETITIONS[code]
-        competition = Competition(code=code, name=name, country=country,
-                                  tier="EXPERIMENTAL" if code in EXPERIMENTAL_CATALOG else "CORE")
+        tier = ("AUXILIARY" if code in AUXILIARY_CATALOG else
+                "EXPERIMENTAL" if code in EXPERIMENTAL_CATALOG else "CORE")
+        competition = Competition(code=code, name=name, country=country, tier=tier)
         db.add(competition)
         db.flush()
     return competition.id

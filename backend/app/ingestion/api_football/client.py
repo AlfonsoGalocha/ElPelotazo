@@ -23,7 +23,7 @@ import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from backend.app.config.settings import get_settings
-from backend.app.normalization.competitions import EXPERIMENTAL_CATALOG
+from backend.app.normalization.competitions import AUXILIARY_CATALOG, EXPERIMENTAL_CATALOG
 from backend.app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -98,6 +98,10 @@ LEAGUE_IDS: dict[str, int] = {
     # anteriores (2020/2022/2023/2024) siguen sin cuota real.
     "concacaf_nations_league": 536,
     **{code: entry[2] for code, entry in EXPERIMENTAL_CATALOG.items()},
+    # v3.1 -- fuentes AUXILIARY (solo historico, nunca en el scheduler
+    # recurrente). IDs confirmados contra /leagues?team=<id>&season=2026,
+    # ver normalization/competitions.py::AUXILIARY_CATALOG.
+    **{code: entry[2] for code, entry in AUXILIARY_CATALOG.items()},
 }
 
 # API-Football etiqueta cada EDICION de una competicion de selecciones con
