@@ -25,8 +25,13 @@ from backend.app.models.cross_category.rating import (
     TIER_UNKNOWN, cup_home_advantage, global_goal_baseline, home_advantage, rate_team,
 )
 
-N_TIERS = 4  # 0..3, ver COMPETITION_TIER
 REFERENCE_TIER = 0
+# Antes N_TIERS=4 fijo (0..3, solo divisiones de Copa del Rey). Generalizado
+# en fase 3 para reutilizar esta misma funcion con AFC Champions League
+# Elite, donde el "tier" es un PAIS (14 valores, 10..23, ver
+# rating.py::COMPETITION_TIER) -- nunca un rango fijo: los tiers de la
+# matriz de diseño se derivan de los que realmente aparecen en los datos,
+# evitando columnas enteras a cero (que harian la regresion singular).
 
 
 def _cup_matches(db: Session, cup_code: str, as_of: dt.datetime):
@@ -67,17 +72,26 @@ def fit_tier_offsets(db: Session, cup_code: str, domestic_codes: tuple[str, ...]
         observed = float(np.log((m.home_goals + 0.5) / (m.away_goals + 0.5)))
         explained = (rh.attack - ra.defense) - (ra.attack - rh.defense) + adv
         residual = observed - explained
-        row = np.zeros(N_TIERS)
-        row[rh.tier] += 1
-        row[ra.tier] -= 1
-        rows_X.append(row)
+        rows_X.append((rh.tier, ra.tier))
         rows_y.append(residual)
         pairs_seen.add(tuple(sorted((rh.tier, ra.tier))))
 
-    if len(rows_y) < 5:
-        return {t: (0.0 if t == REFERENCE_TIER else None) for t in range(N_TIERS)}, {}, len(rows_y), pairs_seen
+    tiers_with_data = sorted({tier for pair in pairs_seen for tier in pair})
+    if len(rows_y) < 5 or not tiers_with_data:
+        return {REFERENCE_TIER: 0.0}, {}, len(rows_y), pairs_seen
 
-    X = np.array(rows_X)[:, [t for t in range(N_TIERS) if t != REFERENCE_TIER]]
+    # Columnas SOLO para los tiers que de verdad aparecen (nunca un rango
+    # fijo) -- la referencia, si aparece, no lleva columna propia (su
+    # desnivel es 0 por definicion); si la referencia no aparece en los
+    # datos, se usa el tier mas comun como referencia implicita.
+    fit_reference = REFERENCE_TIER if REFERENCE_TIER in tiers_with_data else tiers_with_data[0]
+    other_tiers = [t for t in tiers_with_data if t != fit_reference]
+    X = np.zeros((len(rows_y), len(other_tiers)))
+    for i, (th, ta) in enumerate(rows_X):
+        if th in other_tiers:
+            X[i, other_tiers.index(th)] += 1
+        if ta in other_tiers:
+            X[i, other_tiers.index(ta)] -= 1
     y = np.array(rows_y)
     coef, residuals, rank, _ = np.linalg.lstsq(X, y, rcond=None)
     fitted = X @ coef
@@ -90,17 +104,9 @@ def fit_tier_offsets(db: Session, cup_code: str, domestic_codes: tuple[str, ...]
     except np.linalg.LinAlgError:
         se = np.full(X.shape[1], float("nan"))
 
-    offsets = {REFERENCE_TIER: 0.0}
+    offsets = {fit_reference: 0.0}
     se_out = {}
-    idx = 0
-    for t in range(N_TIERS):
-        if t == REFERENCE_TIER:
-            continue
-        tiers_with_data = {tier for pair in pairs_seen for tier in pair}
-        if t in tiers_with_data:
-            offsets[t] = float(coef[idx])
-            se_out[t] = float(se[idx])
-        else:
-            offsets[t] = None
-        idx += 1
+    for idx, t in enumerate(other_tiers):
+        offsets[t] = float(coef[idx])
+        se_out[t] = float(se[idx])
     return offsets, se_out, len(rows_y), pairs_seen

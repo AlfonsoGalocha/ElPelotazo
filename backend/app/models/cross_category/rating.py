@@ -30,13 +30,31 @@ from backend.app.db.models.matches import Match
 # (se trata como cold start de categoria, nunca se asume tier 0).
 COMPETITION_TIER = {
     "laliga": 0, "premier_league": 0, "bundesliga": 0, "serie_a": 0, "ligue_1": 0,
-    "liga_f": 0, "afc_champions_league": 0, "champions_league": 0,
+    "liga_f": 0, "champions_league": 0,
     "segunda_division": 1, "championship": 1,
     "primera_rfef_g1": 2, "primera_rfef_g2": 2,
     "segunda_rfef_g1": 3, "segunda_rfef_g2": 3, "segunda_rfef_g5": 3,
+    # Fase 3 -- tiers 10..23: un PAIS cada uno, para AFC Champions League
+    # Elite (fit_tier_offsets/predict_match_markets se reutilizan sin
+    # cambios: aqui "tier" es la liga nacional del equipo, no una division
+    # dentro del mismo pais -- el desnivel entre paises se estima igual,
+    # por regresion sobre los cruces reales ya disputados en la propia
+    # AFC Champions League Elite, nunca asumido). Rango separado de 0..3
+    # (Copa del Rey) solo por claridad al depurar, nunca se comparan entre si.
+    "saudi_pro_league": 10, "uae_pro_league": 11, "qatar_stars_league": 12,
+    "japan_j1_league": 13, "korea_k_league_1": 14, "china_super_league": 15,
+    "thailand_league_1": 16, "uzbekistan_super_league": 17, "iran_persian_gulf_pro_league": 18,
+    "australia_a_league": 19, "vietnam_v_league_1": 20, "malaysia_super_league": 21,
+    "jordan_pro_league": 22, "iraq_premier_league": 23,
 }
 TIER_UNKNOWN = -1
-CUP_CODES = frozenset({"copa_del_rey"})
+# afc_champions_league ya NO tiene tier propio en COMPETITION_TIER (antes
+# tier 0, fase 2): ahora es la "cup" que conecta los 14 paises, igual que
+# copa_del_rey conecta las divisiones espanholas -- por eso entra en
+# CUP_CODES, para que el propio partido de AFC nunca determine el tier
+# (pais) de un equipo ni contamine su rating de ataque/defensa (misma
+# razon por la que copa_del_rey ya estaba aqui).
+CUP_CODES = frozenset({"copa_del_rey", "afc_champions_league"})
 SHRINK_K = 8.0  # partidos-equivalente de "confianza" en la media de la competicion
 MIN_MATCHES_FOR_RATING = 3  # por debajo de esto: tier D, abstencion
 

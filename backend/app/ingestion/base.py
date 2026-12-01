@@ -48,6 +48,14 @@ class RawMatchRecord:
     home_logo_url: str | None = None
     away_logo_url: str | None = None
 
+    # Fase 3 v3.1 -- marcador de la tanda de penaltis, solo si la fuente
+    # lo trae (API-Football: `score.penalty`). None salvo que el partido
+    # se decidiera asi -- ver db/models/matches.py::Match.penalty_home_score.
+    penalty_home_score: int | None = None
+    penalty_away_score: int | None = None
+    extra_time_home_goals: int | None = None
+    extra_time_away_goals: int | None = None
+
     home_shots: int | None = None
     away_shots: int | None = None
     home_shots_on_target: int | None = None

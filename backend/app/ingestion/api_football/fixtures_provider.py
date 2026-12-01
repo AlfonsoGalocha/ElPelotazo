@@ -118,6 +118,17 @@ class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
             match_status = _match_status(status_short)
             goals = payload.get("goals", {}) or {}
             halftime = (payload.get("score", {}) or {}).get("halftime") or {}
+            # Fase 3 v3.1 -- marcador real de la tanda de penaltis, solo si
+            # el partido se decidio asi (nunca se inventa un ganador de
+            # desempate cuando los 90 minutos acaban en empate). Nunca se
+            # usa para home_goals/away_goals (eso sigue siendo SIEMPRE el
+            # resultado a 90 minutos, ver `goals` arriba).
+            penalty_score = (payload.get("score", {}) or {}).get("penalty") or {}
+            penalty_home = penalty_score.get("home") if status_short == "PEN" else None
+            penalty_away = penalty_score.get("away") if status_short == "PEN" else None
+            extra_time_score = (payload.get("score", {}) or {}).get("extratime") or {}
+            et_home = extra_time_score.get("home") if status_short in ("AET", "PEN") else None
+            et_away = extra_time_score.get("away") if status_short in ("AET", "PEN") else None
             round_name = (payload.get("league", {}) or {}).get("round", "")
             matchday = parse_matchday(round_name)
             champions = competition_code in (*CONTINENTAL_CHAMPIONS, *EXPERIMENTAL_CONTINENTAL)
@@ -151,6 +162,10 @@ class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
                     away_goals=goals.get("away") if finished else None,
                     home_goals_ht=halftime.get("home"),
                     away_goals_ht=halftime.get("away"),
+                    penalty_home_score=penalty_home,
+                    penalty_away_score=penalty_away,
+                    extra_time_home_goals=et_home,
+                    extra_time_away_goals=et_away,
                     matchday=matchday,
                     status=match_status,
                     round_name=round_name if api_candidate else None,

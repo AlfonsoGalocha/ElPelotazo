@@ -51,6 +51,24 @@ class Match(Base):
     away_goals: Mapped[int | None] = mapped_column(Integer, nullable=True)
     home_goals_ht: Mapped[int | None] = mapped_column(Integer, nullable=True)
     away_goals_ht: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Fase 3 v3.1 -- solo para eliminatorias (Copa del Rey, AFC Champions
+    # League Elite): `home_goals`/`away_goals` siguen siendo SIEMPRE el
+    # resultado a 90 minutos (ver fixtures_provider.py, nunca se mezcla
+    # con prorroga/penaltis). Estas dos columnas, NULL salvo que
+    # `provider_status == "PEN"`, guardan el marcador REAL de la tanda de
+    # penaltis (API-Football si lo trae, `score.penalty`) -- necesarias
+    # para el mercado "quien pasa de ronda" sin inventar quien gano el
+    # desempate cuando los 90 minutos acaban en empate.
+    penalty_home_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    penalty_away_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Goles marcados SOLO durante la prorroga (incremental, no acumulado --
+    # verificado contra la respuesta real de API-Football: `score.fulltime`
+    # de un partido AET es el resultado a 90 minutos, casi siempre un
+    # empate, y `score.extratime` son los goles ADICIONALES de la
+    # prorroga -- el agregado final es la suma de los dos). NULL salvo
+    # que `provider_status == "AET"` o "PEN" con prorroga jugada.
+    extra_time_home_goals: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    extra_time_away_goals: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     statistics: Mapped[MatchStatistics | None] = relationship(
         back_populates="match", uselist=False, cascade="all, delete-orphan"

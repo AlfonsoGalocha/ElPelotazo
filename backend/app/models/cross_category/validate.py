@@ -21,6 +21,7 @@ from backend.app.models.cross_category.rating import (
 from backend.app.models.cross_category.tier_offsets import fit_tier_offsets
 from backend.app.models.cross_category.predict import predict_match_markets
 from backend.app.models.cross_category.elo import compute_global_elo, elo_match_probabilities
+from backend.app.models.cross_category.hierarchical import as_team_rating, fit_hierarchical_ratings
 
 CUP = "copa_del_rey"
 DOMESTIC = ("laliga", "premier_league", "bundesliga", "serie_a", "ligue_1", "liga_f",
@@ -39,9 +40,9 @@ def brier_and_logloss(probs, outcomes):
     return float(np.mean(briers)), float(np.mean(logs))
 
 
-def _score_fold(db, cutoff, eval_until, offsets, offsets_se, baseline, adv, cup_dampening, tier_dampening=None):
+def _score_fold(db, cup_code, cutoff, eval_until, offsets, offsets_se, baseline, adv, cup_dampening, tier_dampening=None):
     eval_matches = db.query(Match).join(Competition).filter(
-        Competition.code == CUP, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
+        Competition.code == cup_code, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
         Match.kickoff_utc >= cutoff, Match.kickoff_utc < eval_until,
     ).all()
     model_probs, model_y, tier_crossing_flags, coverage_flags = [], [], [], []
@@ -64,7 +65,7 @@ def _score_fold(db, cutoff, eval_until, offsets, offsets_se, baseline, adv, cup_
     return model_probs, model_y, tier_crossing_flags, coverage_flags, abstained, len(eval_matches)
 
 
-def tune_cup_dampening(db, cutoff, eval_until, offsets, offsets_se, baseline, adv):
+def tune_cup_dampening(db, cup_code, cutoff, eval_until, offsets, offsets_se, baseline, adv):
     """Grid 2D sobre el UNICO fold de ajuste (nunca el fold de validacion
     final) -- escoge el par (freno por equipo, freno del desnivel de
     categoria) que minimiza log loss. Separados porque tienen errores
@@ -73,7 +74,7 @@ def tune_cup_dampening(db, cutoff, eval_until, offsets, offsets_se, baseline, ad
     best = (1.0, 1.0, float("inf"))
     for team_factor in grid:
         for tier_factor in grid:
-            probs, y, *_ = _score_fold(db, cutoff, eval_until, offsets, offsets_se, baseline, adv,
+            probs, y, *_ = _score_fold(db, cup_code, cutoff, eval_until, offsets, offsets_se, baseline, adv,
                                         team_factor, tier_factor)
             if not y:
                 continue
@@ -83,16 +84,16 @@ def tune_cup_dampening(db, cutoff, eval_until, offsets, offsets_se, baseline, ad
     return best[0], best[1]
 
 
-def _historical_frequency_by_tier_gap(db, cutoff):
+def _historical_frequency_by_tier_gap(db, cup_code, domestic_codes, cutoff):
     """Referencia ingenua pedida (seccion 5, fase 2): frecuencia real
     historica de resultado (home/draw/away) agrupada SOLO por la
     diferencia de categoria (tier_home - tier_away), sin ningun rating
     de equipo. Nunca usa datos posteriores a `cutoff`."""
     rows = db.query(Match).join(Competition).filter(
-        Competition.code == CUP, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
+        Competition.code == cup_code, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
         Match.kickoff_utc < cutoff,
     ).all()
-    baseline = global_goal_baseline(db, DOMESTIC, cutoff)
+    baseline = global_goal_baseline(db, domestic_codes, cutoff)
     buckets = {}
     for m in rows:
         rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline)
@@ -111,23 +112,79 @@ def _historical_frequency_by_tier_gap(db, cutoff):
     return freqs
 
 
-def run_fold(db, cutoff: dt.datetime, eval_until: dt.datetime, label: str, cup_dampening: float = 1.0,
-             tier_dampening: float | None = None):
-    offsets, offsets_se, n_obs, pairs = fit_tier_offsets(db, CUP, DOMESTIC, cutoff)
-    baseline = global_goal_baseline(db, DOMESTIC, cutoff)
-    adv = cup_home_advantage(db, CUP, cutoff, baseline) or home_advantage(db, DOMESTIC, cutoff)
-    freq_by_gap = _historical_frequency_by_tier_gap(db, cutoff)
-    elo_ratings = compute_global_elo(db, (*DOMESTIC, CUP), cutoff)
+def _hierarchical_probs_for_matches(db, eval_matches, baseline, adv, cutoff, group_of):
+    """Partial pooling de 2 niveles (equipo -> grupo -> global, ver
+    hierarchical.py) sobre los MISMOS partidos de evaluacion -- ratings
+    recalculados en el corte `cutoff` (nunca con datos del fold de
+    evaluacion), reutilizando predict_match_markets para la conversion
+    a 1X2 (sin desnivel de grupo propio: el partial pooling ya absorbe
+    la diferencia de nivel a traves del grupo, por eso se pasa
+    tier_offsets={} aqui -- comparar esto con el modelo con desnivel
+    explicito es precisamente el punto)."""
+    team_ids = {m.home_team_id for m in eval_matches} | {m.away_team_id for m in eval_matches}
+    hier = fit_hierarchical_ratings(db, team_ids, cutoff, baseline, group_of)
+    probs = []
+    for m in eval_matches:
+        hh, ha = hier.get(m.home_team_id), hier.get(m.away_team_id)
+        if hh is None or ha is None:
+            probs.append(None)
+            continue
+        group_h, group_a = group_of(m.home_team_id), group_of(m.away_team_id)
+        rh = as_team_rating(hh, group_h if group_h is not None else -1)
+        ra = as_team_rating(ha, group_a if group_a is not None else -1)
+        # offset explicito 0.0 (nunca None) para los dos grupos de ESTE
+        # partido: el partial pooling ya absorbe la diferencia de nivel
+        # dentro de attack/defense, asi que aqui no hace falta (ni se
+        # quiere) un desnivel adicional -- pero predict_match_markets
+        # exige un valor no-None para no abstenerse en cruces entre
+        # grupos (ver eligible() en predict.py), así que se le da 0.0
+        # explicito en vez de un diccionario vacio.
+        offsets_for_match = {rh.tier: 0.0, ra.tier: 0.0}
+        outs = predict_match_markets(rh, ra, baseline, adv, offsets_for_match, {}, 1.0, 1.0)
+        by_market = {o.market: o for o in outs}
+        if not {"home_win", "draw", "away_win"} <= by_market.keys():
+            probs.append(None)
+            continue
+        ph, pdraw, pa = by_market["home_win"].probability, by_market["draw"].probability, by_market["away_win"].probability
+        tot = ph + pdraw + pa
+        probs.append((ph / tot, pdraw / tot, pa / tot))
+    return probs
+
+
+def tier_group_of(db, as_of: dt.datetime, baseline: float):
+    """Closure reutilizable como `group_of` para fit_hierarchical_ratings:
+    el grupo de un equipo es su tier ya detectado por rate_team (division
+    para Copa del Rey, pais para AFC -- el mismo mecanismo, ver
+    rating.py::COMPETITION_TIER)."""
+    def _group(team_id):
+        tier = rate_team(db, team_id, as_of, baseline).tier
+        return None if tier == TIER_UNKNOWN else tier
+    return _group
+
+
+def run_fold(db, cup_code: str, domestic_codes: tuple[str, ...], cutoff: dt.datetime, eval_until: dt.datetime,
+             label: str, cup_dampening: float = 1.0, tier_dampening: float | None = None, include_hierarchical: bool = True):
+    offsets, offsets_se, n_obs, pairs = fit_tier_offsets(db, cup_code, domestic_codes, cutoff)
+    baseline = global_goal_baseline(db, domestic_codes, cutoff)
+    adv = cup_home_advantage(db, cup_code, cutoff, baseline) or home_advantage(db, domestic_codes, cutoff)
+    # El grupo del partial pooling jerarquico es el mismo tier que ya
+    # detecta rate_team (division en Copa del Rey, pais en AFC) -- se
+    # construye aqui mismo para no obligar a cada competicion a pasarlo.
+    group_of = tier_group_of(db, cutoff, baseline) if include_hierarchical else None
+    freq_by_gap = _historical_frequency_by_tier_gap(db, cup_code, domestic_codes, cutoff)
+    elo_ratings = compute_global_elo(db, (*domestic_codes, cup_code), cutoff)
 
     eval_matches = db.query(Match).join(Competition).filter(
-        Competition.code == CUP, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
+        Competition.code == cup_code, Match.home_goals.isnot(None), Match.away_goals.isnot(None),
         Match.kickoff_utc >= cutoff, Match.kickoff_utc < eval_until,
     ).all()
+    hier_probs_all = (_hierarchical_probs_for_matches(db, eval_matches, baseline, adv, cutoff, group_of)
+                       if group_of is not None else [None] * len(eval_matches))
 
-    model_probs, model_y, naive_probs, home_adv_probs, freq_probs, elo_probs = [], [], [], [], [], []
+    model_probs, model_y, naive_probs, home_adv_probs, freq_probs, elo_probs, hier_probs = [], [], [], [], [], [], []
     tier_crossing_flags, coverage_flags = [], []
     abstained = 0
-    for m in eval_matches:
+    for idx_m, m in enumerate(eval_matches):
         rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline)
         ra = rate_team(db, m.away_team_id, m.kickoff_utc, baseline)
         outs = predict_match_markets(rh, ra, baseline, adv, offsets, offsets_se, cup_dampening, tier_dampening)
@@ -149,6 +206,7 @@ def run_fold(db, cutoff: dt.datetime, eval_until: dt.datetime, label: str, cup_d
             elo_probs.append(elo_match_probabilities(r_home[0], r_away[0]))
         else:
             elo_probs.append((1 / 3, 1 / 3, 1 / 3))
+        hier_probs.append(hier_probs_all[idx_m] or (1 / 3, 1 / 3, 1 / 3))
         tier_crossing_flags.append(rh.tier != ra.tier)
         coverage_flags.append(min(rh.n_matches, ra.n_matches) < 20)
 
@@ -163,6 +221,8 @@ def run_fold(db, cutoff: dt.datetime, eval_until: dt.datetime, label: str, cup_d
         report["brier_naive_home_adv"], report["logloss_naive_home_adv"] = brier_and_logloss(home_adv_probs, model_y)
         report["brier_freq_by_tier_gap"], report["logloss_freq_by_tier_gap"] = brier_and_logloss(freq_probs, model_y)
         report["brier_elo_global"], report["logloss_elo_global"] = brier_and_logloss(elo_probs, model_y)
+        if group_of is not None:
+            report["brier_hierarchical"], report["logloss_hierarchical"] = brier_and_logloss(hier_probs, model_y)
         cross = [i for i, f in enumerate(tier_crossing_flags) if f]
         same = [i for i, f in enumerate(tier_crossing_flags) if not f]
         cold = [i for i, f in enumerate(coverage_flags) if f]
@@ -186,17 +246,17 @@ def main():
     offsets_tune, se_tune, _, _ = fit_tier_offsets(db, CUP, DOMESTIC, tune_cutoff)
     baseline_tune = global_goal_baseline(db, DOMESTIC, tune_cutoff)
     adv_tune = cup_home_advantage(db, CUP, tune_cutoff, baseline_tune) or home_advantage(db, DOMESTIC, tune_cutoff)
-    chosen_team, chosen_tier = tune_cup_dampening(db, tune_cutoff, tune_until, offsets_tune, se_tune, baseline_tune, adv_tune)
+    chosen_team, chosen_tier = tune_cup_dampening(db, CUP, tune_cutoff, tune_until, offsets_tune, se_tune, baseline_tune, adv_tune)
     print(f"dampening elegido en el fold de AJUSTE (2025/26): equipo={chosen_team} categoria={chosen_tier}")
 
-    report_tune = run_fold(db, tune_cutoff, tune_until, "2025/26 (fold de AJUSTE, con el dampening ya elegido)",
+    report_tune = run_fold(db, CUP, DOMESTIC, tune_cutoff, tune_until, "2025/26 (fold de AJUSTE, con el dampening ya elegido)",
                            chosen_team, chosen_tier)
     print(f"\n=== {report_tune['fold']} ===")
     for k, v in report_tune.items():
         print(f"  {k}: {v}")
 
     # Fold de VALIDACION FINAL: nunca se toco al elegir el dampening.
-    report_final = run_fold(db, dt.datetime(2026, 7, 1), now,
+    report_final = run_fold(db, CUP, DOMESTIC, dt.datetime(2026, 7, 1), now,
                              "2026/27 hasta hoy (VALIDACION FINAL, nunca usado para elegir el dampening)",
                              chosen_team, chosen_tier)
     print(f"\n=== {report_final['fold']} ===")

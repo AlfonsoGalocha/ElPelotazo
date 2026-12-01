@@ -280,6 +280,12 @@ def _upsert_match(db: Session, record: RawMatchRecord, competition_id: int, seas
     match.away_goals = record.away_goals
     match.home_goals_ht = record.home_goals_ht
     match.away_goals_ht = record.away_goals_ht
+    if record.penalty_home_score is not None:
+        match.penalty_home_score = record.penalty_home_score
+        match.penalty_away_score = record.penalty_away_score
+    if record.extra_time_home_goals is not None:
+        match.extra_time_home_goals = record.extra_time_home_goals
+        match.extra_time_away_goals = record.extra_time_away_goals
     # `record.status` (seccion "Rendimiento del modelo"): solo
     # `api_football/fixtures_provider.py` lo rellena hoy, con el estado
     # real de la API (incluye "postponed"/"cancelled", nunca
