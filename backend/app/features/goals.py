@@ -118,11 +118,32 @@ RAW_MATCH_DAY_STAT_COLUMNS = {
 
 def feature_columns(table: pd.DataFrame) -> list[str]:
     """Lista de columnas numericas de features (excluye ids/goles/metadatos
-    Y las estadisticas crudas del propio partido, ver RAW_MATCH_DAY_STAT_COLUMNS)."""
+    Y las estadisticas crudas del propio partido, ver RAW_MATCH_DAY_STAT_COLUMNS).
+
+    Causa raiz real (incidencia de corners, 2026-12-01, partido 30243):
+    las columnas `*_n_prior` (cuantas observaciones previas respaldan
+    cada media -- ver linea 67/68 de este fichero) se conservan en la
+    tabla A PROPOSITO para calcular `data_quality`/incertidumbre
+    despues (ver prediction/data_quality.py, prediction/uncertainty.py
+    -- ambos las leen directamente de la fila, nunca via esta funcion),
+    pero hasta ahora SI se devolvian aqui, asi que todos los modelos
+    (TotalCountPoissonModel de corners/tarjetas, el Poisson/ML de goles,
+    el clasificador multinomial, gradient boosting) las usaban tambien
+    como ENTRADA de regresion. Son contadores de muestra, no una senhal
+    causal del resultado -- y, al ser un recuento ACUMULATIVO (crece
+    sin limite con mas temporadas registradas), un equipo con mucho
+    historial (p.ej. Shanghai SIPG) se convierte en un valor atipico
+    extremo en z-score frente al resto del dataset de entrenamiento,
+    aunque el valor en si no tenga nada de raro futbolisticamente.
+    Confirmado con el calculo real: `away_red_cards_against_n_prior`/
+    `away_red_cards_for_n_prior` (z-score +23, valor crudo=42) aportaban
+    +0.54 al log(lambda) del partido 30243 -- una parte sustancial del
+    log(lambda)=3.45 (lambda=31.5) que disparo la incidencia."""
     excluded = {
         "match_id", "provider", "provider_id", "competition_id", "season_id",
         "matchday", "date", "home_team_id", "away_team_id", "referee_id",
         "home_goals", "away_goals", "home_goals_ht", "away_goals_ht", "status",
         *RAW_MATCH_DAY_STAT_COLUMNS,
     }
-    return [c for c in table.columns if c not in excluded and table[c].dtype.kind in "fi"]
+    return [c for c in table.columns if c not in excluded and not c.endswith("_n_prior")
+            and table[c].dtype.kind in "fi"]

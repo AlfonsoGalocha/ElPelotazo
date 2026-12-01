@@ -122,6 +122,15 @@ export function ComparisonCharts({strategies}: {strategies: Record<string, Shado
 }
 
 const band = (low: number, high: number) => low === 0 ? "Menos del 50 %" : `${low * 100}–${high * 100} %`;
+// Mismo umbral que `anomaly.MIN_SAMPLE_FOR_CONTRADICTION_EVIDENCE` (backend,
+// derivado del error estandar de una proporcion binomial -- ver docstring
+// alli): una banda extrema (>=90%) con una muestra por debajo de esto puede
+// mostrar un 100%/0% de acierto observado por pura casualidad de muestra
+// chica, no porque el modelo este bien calibrado ahi. Incidencia
+// 2026-12-01 (partido 30243): exactamente el tipo de banda que, sin este
+// aviso, parecia "perfecta" con muy pocos resultados liquidados detras.
+const MIN_SAMPLE_FOR_RELIABLE_EXTREME_BAND = 7;
+const isThinExtremeBand = (row: {high: number; n: number}) => row.high >= 0.9 && row.n > 0 && row.n < MIN_SAMPLE_FOR_RELIABLE_EXTREME_BAND;
 export function Reliability({calibration, stats}: {calibration: Calibration; stats: ShadowEconomics & {coverage: number | null}}) {
   const {bins, n, date_blocks} = calibration;
   return <div className="space-y-4">
@@ -157,12 +166,18 @@ export function Reliability({calibration, stats}: {calibration: Calibration; sta
     </div>}
     <section className={panel + " overflow-x-auto"}>
       <h3 className="mb-1 font-semibold">Bandas de probabilidad</h3>
-      <p className="mb-2 text-xs text-slate-400">Cada banda incluye su límite inferior. El 100 % pertenece a la última banda.</p>
+      <p className="mb-2 text-xs text-slate-400">Cada banda incluye su límite inferior. El 100 % pertenece a la última banda.
+        {" "}Una banda extrema (≥90 %) con menos de {MIN_SAMPLE_FOR_RELIABLE_EXTREME_BAND} liquidadas se marca: su acierto observado puede ser pura casualidad de muestra chica, no calibración real.</p>
       <table className="w-full whitespace-nowrap text-left text-sm">
         <thead><tr>{["Banda", "Liquidadas", "Aciertos", "Prob. estimada", "Acierto observado"].map(label =>
           <th scope="col" key={label} className="p-2">{label}</th>)}</tr></thead>
-        <tbody className="divide-y divide-surface-border">{bins.map(row => <tr key={row.low} className="[&>td]:p-2">
-          <td>{band(row.low, row.high)}</td><td>{row.n}</td><td>{row.wins}</td><td>{rate(row.mean)}</td><td>{rate(row.frequency)}</td>
+        <tbody className="divide-y divide-surface-border">{bins.map(row => <tr key={row.low}
+          className={"[&>td]:p-2" + (isThinExtremeBand(row) ? " bg-amber-500/10" : "")}>
+          <td>{band(row.low, row.high)}</td><td>{row.n}</td><td>{row.wins}</td><td>{rate(row.mean)}</td>
+          <td>{rate(row.frequency)}{isThinExtremeBand(row) &&
+            <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-xs text-amber-300" title={`Solo ${row.n} liquidadas en una banda extrema -- evidencia insuficiente para confiar en este ${Math.round((row.frequency ?? 0) * 100)} %`}>
+              muestra insuficiente
+            </span>}</td>
         </tr>)}</tbody>
       </table>
     </section>

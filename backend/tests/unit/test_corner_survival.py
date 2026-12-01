@@ -10,7 +10,10 @@ from backend.app.prediction.secondary_markets import TotalCountPoissonModel
 
 def test_poisson_thresholds_and_shared_correction():
     model = TotalCountPoissonModel("corners")
-    model.predict_lambda = lambda _: np.array([3., 10., 50.])
+    lam = np.array([3., 10., 50.])
+    model.predict_lambda = lambda _, with_diagnostics=False: (
+        (lam, np.zeros(len(lam), dtype=bool)) if with_diagnostics else lam
+    )
     raw = model.predict_market_probabilities(None)
     keys = list(raw)
     assert np.allclose(raw[keys[0]][1], poisson.sf(8, 10))

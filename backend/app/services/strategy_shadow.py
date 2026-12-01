@@ -19,6 +19,7 @@ from backend.app.db.models.modeling import ModelVersion, Prediction
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.models.calibration.coherent import RESULT, corrected_forecasts
 from backend.app.normalization.bookmakers import is_excluded_bookmaker
+from backend.app.prediction.anomaly import CONTRADICTION, HIGH_UNCERTAINTY, LOW_RELIABILITY, compute_anomaly_flags
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.market_labels import DOUBLE_CHANCE_COMPONENTS
 from backend.app.prediction.opportunities import confirmed_quote_age, ranking_score, valid_probability
@@ -213,7 +214,31 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                   and math.isfinite(q.price) and q.price > 1
                   and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age]
         candidates = []
+        # Capa de control de calidad (incidencia 2026-12-01, partido 30243):
+        # antes de este punto, esta captura NUNCA consultaba `anomaly.py`
+        # (CONTRADICCION/ALTA_INCERTIDUMBRE/SENAL_BAJA_FIABILIDAD), aunque
+        # ese modulo ya existia y ya se usaba para el ranking principal de
+        # senhales -- solo nunca se conecto aqui. No es un sistema nuevo ni
+        # distinto, ni toca `candidate_score`/`choose`/WEIGHTS (las formulas
+        # de las 8 estrategias, intactas): solo impide que una prediccion ya
+        # senhalada como anomala por el mecanismo EXISTENTE llegue siquiera
+        # a ser candidata, igual que una sin cuota valida ya no lo era.
+        # `isinstance(p, Prediction)`: las SimpleNamespace de `candidate_rows`
+        # (modelos aun no activos, "_candidate") no tienen todos los campos
+        # que pide `compute_anomaly_flags` -- ese camino, ya filtrado por
+        # otras vias, se deja igual que antes.
+        real_predictions = [q for q in predictions.values() if isinstance(q, Prediction)]
+        blocked_markets = {
+            market
+            for market, p in predictions.items()
+            if isinstance(p, Prediction)
+            and bool({CONTRADICTION, HIGH_UNCERTAINTY, LOW_RELIABILITY} & set(
+                compute_anomaly_flags(p, real_predictions, settings)
+            ))
+        }
         for market, p in predictions.items():
+            if market in blocked_markets:
+                continue
             for quote in quotes:
                 if (quote.market, quote.line, quote.selection) != lookup[market]:
                     continue
@@ -283,6 +308,7 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
             payload={"version": SCHEMA_VERSION, "scheduled_kickoff": match.kickoff_utc.isoformat(),
                      "minimum": minimum, "max_age_minutes": max_age, "universe": len(predictions),
                      "candidate_count": len(candidates), "bands": BANDS, "reason": reason,
+                     "blocked_by_quality_gate": sorted(blocked_markets),
                      "common": list(common.values()), "decisions": decisions, "decision_reasons": passes, **research},
         ).on_conflict_do_nothing(index_elements=["match_id"]).returning(StrategyCapture.match_id))
         captured += result.scalar_one_or_none() is not None

@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 
 import joblib
+import pytest
 
 from backend.app.db.database import session_scope
 from backend.app.db.models.matches import Match
@@ -132,7 +133,12 @@ def test_corner_survival_choice_reaches_the_real_stored_prediction():
             .one()
         )
         expected = correct_probability(stored.model_probability, forced_params, under=False)
-        assert stored.calibrated_probability == expected
+        # pytest.approx, no `==`: la columna `Float` hace un viaje de ida y
+        # vuelta por la BD (nunca garantizado bit-a-bit identico a un
+        # calculo en memoria) -- lo que esta prueba verifica de verdad es el
+        # CABLEADO (ver docstring del fichero), no la precision exacta tras
+        # serializar.
+        assert stored.calibrated_probability == pytest.approx(float(expected))
         assert stored.explanation.get("calibration_source") == forced_params["version"]
 
         # Coherencia over/under preservada (seccion "no rompas lo que ya
