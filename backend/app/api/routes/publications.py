@@ -1,8 +1,10 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import Response
 from sqlalchemy import and_, or_, func, select, union
 from sqlalchemy.orm import Session, joinedload
 
@@ -243,8 +245,19 @@ def strategies(
     band: str = "principal", competition: str | None = None,
     scope: str = Query("primary", pattern="^(primary|experimental|all)$"),
     cohort: str = Query("all", pattern="^(all|baseline|prospective)$"),
+    period: str | None = Query(None, pattern="^(season|latest_round|round|weekend)$"),
+    round_number: int | None = Query(None, ge=1, le=150),
     market: str | None = None, strategy: str | None = None,
     date_from: date | None = None, date_to: date | None = None,
+    view: Literal["results", "comparison", "evolution", "markets", "calibration", "export"] | None = None,
+    focus: str | None = None,
+    history_search: str = Query("", max_length=120),
+    history_market: str | None = Query(None, max_length=100),
+    history_outcome: Literal["won", "lost", "pending", "void"] | None = None,
+    history_sort: Literal["kickoff", "capture", "probability", "price", "ev", "profit_cents"] = "kickoff",
+    history_direction: Literal["asc", "desc"] = "desc",
+    history_page: int = Query(1, ge=1),
+    history_size: int = Query(25),
     db: Session = Depends(get_db),
 ):
     from backend.app.services.strategy_shadow import BANDS, WEIGHTS, strategy_report
@@ -255,8 +268,24 @@ def strategies(
         raise HTTPException(status_code=422, detail="Estrategia desconocida")
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=422, detail="Periodo inválido")
-    return strategy_report(db, band, competition, scope=scope, market=market, strategy=strategy,
-                           date_from=date_from, date_to=date_to, cohort=cohort)
+    if period == "round" and round_number is None:
+        raise HTTPException(status_code=422, detail="Indica un número de jornada")
+    focus = strategy or focus or "original"
+    if focus not in WEIGHTS or history_size not in (25, 50, 100):
+        raise HTTPException(status_code=422, detail="Estrategia o tamaño de página desconocido")
+    dashboard = {"view": view, "focus": focus, "search": history_search, "market": history_market,
+                 "outcome": history_outcome, "sort": history_sort, "direction": history_direction,
+                 "page": history_page, "page_size": history_size} if view else None
+    selected = focus if view in ("results", "markets", "calibration", "export") else strategy
+    report = strategy_report(db, band, competition, scope=scope, market=market, strategy=selected,
+                             date_from=date_from, date_to=date_to, cohort=cohort, period=period, round_number=round_number,
+                             dashboard=dashboard)
+    if view == "export":
+        from backend.app.services.strategy_dashboard import history_csv
+
+        return Response(history_csv(report["rows"]), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="laboratorio-{focus}.csv"'})
+    return report
 
 
 @router.get("/strategies/operations")

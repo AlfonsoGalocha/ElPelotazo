@@ -23,6 +23,7 @@ from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.market_labels import DOUBLE_CHANCE_COMPONENTS
 from backend.app.prediction.opportunities import confirmed_quote_age, ranking_score, valid_probability
 from backend.app.services.publication_service import selection_outcome
+from backend.app.services.strategy_dashboard import round_performance, selection_calibration, selection_history, ticket_profit
 
 from backend.app.normalization.competitions import (
     API_CANDIDATE_COMPETITIONS, CONTINENTAL_CHAMPIONS, EXPERIMENTAL_COMPETITIONS,
@@ -307,18 +308,16 @@ def _probability_metrics(pairs):
     }
 
 
-def economics(rows):
-    from decimal import Decimal, ROUND_HALF_UP
-
+def economics(rows, *, stake_cents=1000):
     settled = [r for r in rows if r["outcome"] in ("won", "lost")]
     running = peak = drawdown = 0
     curve = []
     daily = defaultdict(int)
     by_kickoff = defaultdict(int)
     for r in settled:
-        returned = int((Decimal(str(r["price"])) * 1000).quantize(Decimal(1), rounding=ROUND_HALF_UP)) if r["outcome"] == "won" else 0
-        by_kickoff[r["kickoff"]] += returned-1000
-        daily[r["kickoff"][:10]] += returned-1000
+        profit = ticket_profit(r, stake_cents)
+        by_kickoff[r["kickoff"]] += profit
+        daily[r["kickoff"][:10]] += profit
     for kickoff, value in sorted(by_kickoff.items()):
         running += value
         peak = max(peak, running)
@@ -329,7 +328,7 @@ def economics(rows):
     if len(daily) >= 5:
         rng = random.Random(42)
         blocks = [(daily[day], sum(r["kickoff"].startswith(day) for r in settled)) for day in daily]
-        boot = sorted(sum(v for v,_ in sample)/(1000*sum(k for _,k in sample))
+        boot = sorted(sum(v for v,_ in sample)/(stake_cents*sum(k for _,k in sample))
                       for _ in range(500) if (sample := rng.choices(blocks, k=len(blocks))))
         interval = [boot[12], boot[-13]]
     return {
@@ -340,13 +339,71 @@ def economics(rows):
         "mean_odds": statistics.mean(r["price"] for r in settled) if n else None,
         "mean_probability": statistics.mean(r["probability"] for r in settled) if n else None,
         "mean_ev": statistics.mean(r["ev"] for r in settled) if n else None,
-        "profit_cents": running, "roi": running/(1000*n) if n else None, "drawdown_cents": drawdown,
+        "profit_cents": running, "roi": running/(stake_cents*n) if n else None, "drawdown_cents": drawdown,
         "roi_interval": interval, "curve": curve,
     }
 
 
+def _weekend_dates(now):
+    from zoneinfo import ZoneInfo
+
+    madrid = ZoneInfo("Europe/Madrid")
+    day = now.astimezone(madrid).date()
+    friday = day - dt.timedelta(days=(day.weekday() - 4) % 7)
+    return madrid, friday, friday + dt.timedelta(days=4)
+
+
+def _strategy_period_filter(db, query, competition_codes, period, round_number=None):
+    """Select the season and the last closed round independently for each league."""
+    from sqlalchemy import func
+
+    now = dt.datetime.now(dt.timezone.utc)
+    if period == "weekend":
+        madrid, start, end = _weekend_dates(now)
+        start_utc, end_utc = (
+            dt.datetime.combine(day, dt.time.min, madrid).astimezone(dt.timezone.utc).replace(tzinfo=None)
+            for day in (start, end)
+        )
+        return query.filter(Match.kickoff_utc >= start_utc, Match.kickoff_utc < end_utc)
+
+    ranked = db.query(
+        Match.competition_id.label("competition_id"), Match.season_id.label("season_id"),
+        func.row_number().over(
+            partition_by=Match.competition_id, order_by=(Match.kickoff_utc.desc(), Match.id.desc()),
+        ).label("position"),
+    ).join(Competition).filter(
+        Competition.code.in_(competition_codes), Match.status == "finished",
+        Match.kickoff_utc <= now.replace(tzinfo=None),
+    ).subquery()
+    seasons = db.query(ranked.c.season_id).filter(ranked.c.position == 1)
+    if period in ("season", "round"):
+        query = query.filter(Match.season_id.in_(seasons))
+        return query.filter(Match.matchday == round_number) if period == "round" else query
+
+    from backend.app.services.continuous_learning import closed_round_results
+
+    fixtures = db.query(
+        Match.id, Match.competition_id, Match.season_id, Match.round_name, Match.matchday,
+        Match.status, Match.kickoff_utc, Match.home_goals, Match.away_goals,
+    ).filter(Match.season_id.in_(seasons)).order_by(Match.kickoff_utc.desc(), Match.id.desc()).all()
+    closed = closed_round_results(fixtures)
+    latest = {}
+    for fixture in fixtures:
+        if fixture.id in closed:
+            latest.setdefault(fixture.competition_id, (fixture.season_id, fixture.round_name or fixture.matchday))
+    ids = [fixture.id for fixture in fixtures if latest.get(fixture.competition_id)
+           == (fixture.season_id, fixture.round_name or fixture.matchday)]
+    return query.filter(Match.id.in_(ids))
+
+
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None, cohort="all"):
+                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, dashboard=None):
+    def includes_market(code):
+        if market == "no_corners":
+            return not code.startswith("corners_")
+        return not market or code == market
+
+    stake_cents = 1000
     query = db.query(StrategyCapture, Match, observed_corner_total()).join(
         Match, Match.id == StrategyCapture.match_id,
     ).filter(StrategyCapture.captured_at < Match.kickoff_utc)
@@ -359,12 +416,31 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     if competition:
         codes = CONTINENTAL_CHAMPIONS if competition == "continental_champions" else (competition,)
         query = query.filter(Competition.code.in_(codes))
+        visible.intersection_update(codes)
+    period_fixtures = None
+    if period in ("season", "latest_round", "round", "weekend"):
+        query = _strategy_period_filter(db, query, visible, period, round_number)
+    if period in ("round", "weekend"):
+        schedule = db.query(Match).join(Competition).filter(Competition.code.in_(visible))
+        period_fixtures = _strategy_period_filter(db, schedule, visible, period, round_number)
+        period_fixtures = period_fixtures.order_by(Match.kickoff_utc, Match.id).all()
     if date_from:
         query = query.filter(Match.kickoff_utc >= date_from)
     if date_to:
         query = query.filter(Match.kickoff_utc < date_to + dt.timedelta(days=1))
     strategies = (strategy,) if strategy else tuple(WEIGHTS)
+    if dashboard:
+        query = query.options(joinedload(Match.home_team), joinedload(Match.away_team),
+                              joinedload(Match.competition), joinedload(Match.statistics))
     captures = query.order_by(Match.kickoff_utc, Match.id).all()
+    view = dashboard and dashboard["view"]
+    focused = dashboard and dashboard["focus"]
+    seasons = {}
+    if view == "evolution" and captures:
+        from backend.app.db.models.core import Season
+
+        seasons = dict(db.query(Season.id, Season.label).filter(
+            Season.id.in_({match.season_id for _, match, _ in captures})).all())
     decisions = defaultdict(list)
     comparisons = defaultdict(list)
     quality_by_league = defaultdict(list)
@@ -388,10 +464,17 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         label = f"{match.home_team.canonical_name} – {match.away_team.canonical_name}"
         fixture = {"match_id": match.id, "match": label, "league": match.competition.code,
                    "kickoff": match.kickoff_utc.isoformat()+"Z", "capture": capture.captured_at.isoformat()+"Z"}
+        if view in ("results", "evolution", "export"):
+            fixture["competition"] = match.competition.name
+        if view in ("results", "export"):
+            fixture["teams"] = [{"name": team.canonical_name, "logo_url": team.logo_url}
+                                for team in (match.home_team, match.away_team)]
+        if view == "evolution":
+            fixture.update(season=seasons.get(match.season_id), round=match.round_name or match.matchday)
         tickets = {}
         for name in strategies:
             row = capture.payload["decisions"].get(f"{name}:{band}")
-            if market and row and row["market"] != market:
+            if row and not includes_market(row["market"]):
                 row = None
             tickets[name] = {**fixture, **row, "outcome": outcome(row["market"])} if row else None
             if row:
@@ -399,8 +482,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         history.append({**fixture, "decisions": tickets, "decision_reasons": {
             name: capture.payload.get("decision_reasons", {}).get(f"{name}:{band}") for name in strategies
         }, "bot_observation": capture.payload.get("bot_observation")})
-        for row in capture.payload["common"]:
-            if market and row["market"] != market:
+        for row in (() if view == "export" else capture.payload["common"]):
+            if not includes_market(row["market"]):
                 continue
             result = outcome(row["market"])
             if result in ("won", "lost") and all(name in row["probabilities"] for name in WEIGHTS):
@@ -409,23 +492,58 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                     comparisons[name].append(observation)
                     quality_by_league[name, match.competition.code].append(observation)
 
+    def performance(rows):
+        return economics(rows, stake_cents=stake_cents)
+
+    extras = {}
+    if view in ("results", "export"):
+        page = selection_history(decisions[focused], stake_cents, dashboard, export=view == "export")
+        if view == "export":
+            return page
+        extras["selection_history"] = page
+    elif view == "evolution":
+        extras["rounds"] = {name: round_performance(decisions[name], stake_cents, economics) for name in strategies}
+    elif view == "calibration":
+        extras["selection_calibration"] = selection_calibration(decisions[focused], _probability_metrics)
+
     def breakdown(rows, key):
         groups = defaultdict(list)
         for row in rows:
             groups[key(row)].append(row)
-        return {k: economics(group) for k, group in groups.items()}
+        return {k: performance(group) for k, group in groups.items()}
+
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    upcoming = [row for row in history if dt.datetime.fromisoformat(row["kickoff"].rstrip("Z")) > now]
+    period_summary = None
+    if period_fixtures is not None:
+        stored = {match.id for _, match, _ in captures}
+        missing = [match for match in period_fixtures if match.id not in stored]
+        period_summary = {
+            "scheduled": len(period_fixtures), "captured": len(period_fixtures) - len(missing),
+            "missing": [
+                {"match_id": m.id, "match": f"{m.home_team.canonical_name} – {m.away_team.canonical_name}",
+                 "status": m.status, "kickoff": m.kickoff_utc.isoformat() + "Z"}
+                for m in missing
+            ],
+        }
+        if period == "weekend":
+            _, friday, tuesday = _weekend_dates(now.replace(tzinfo=dt.timezone.utc))
+            period_summary["from"] = friday.isoformat()
+            period_summary["to"] = (tuesday - dt.timedelta(days=1)).isoformat()
 
     return {
+        **extras,
+        "upcoming": upcoming, "stake_cents": stake_cents, "period_summary": period_summary,
         "mode": "prospective_shadow", "active_strategy": "existing_production", "validation": "experimental",
         "band": band, "bands": BANDS, "fixtures": len(captures), "competition_scope": scope,
         "fixtures_by_league": dict(fixture_counts), "cohort": cohort,
         "strategies": {
-            name: {**economics(decisions[name]), "common_quality": _probability_metrics(comparisons[name]),
+            name: {**performance(decisions[name]), "common_quality": _probability_metrics(comparisons[name]),
                    "coverage": len(decisions[name]) / len(captures) if captures else None,
-                   "by_scope": {group: economics([row for row in decisions[name] if row["league"] in
+                   "by_scope": {group: performance([row for row in decisions[name] if row["league"] in
                                                  competition_scope_codes(group)])
                                 for group in ("primary", "experimental")},
-                   "by_league": {code: {**economics([row for row in decisions[name] if row["league"] == code]),
+                   "by_league": {code: {**performance([row for row in decisions[name] if row["league"] == code]),
                                        "fixtures": count,
                                        "common_quality": _probability_metrics(quality_by_league[name, code]),
                                        "coverage": sum(row["league"] == code for row in decisions[name]) / count}
@@ -435,5 +553,5 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                        (b for b in list(BANDS)[1:-1] if in_band(r["price"], b)), "other"))}
             for name in strategies
         },
-        "history": history[-60:][::-1],
+        "history": [] if dashboard else history[-60:][::-1],
     }
