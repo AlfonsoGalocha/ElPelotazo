@@ -6,6 +6,23 @@ const TIER_LABELS: Record<number, string> = {
   1: "Segunda categoría",
   2: "Tercera categoría (p. ej. Primera RFEF)",
   3: "Cuarta categoría (p. ej. Segunda RFEF)",
+  // AFC Champions League Elite: cada tier 10..23 es un PAIS (ver
+  // backend/app/models/cross_category/rating.py::COMPETITION_TIER),
+  // nunca una division dentro del mismo pais como en Copa del Rey.
+  10: "Arabia Saudí (Saudi Pro League)",
+  11: "Emiratos Árabes Unidos (UAE Pro League)",
+  12: "Catar (Qatar Stars League)",
+  13: "Japón (J1 League)",
+  14: "Corea del Sur (K League 1)",
+  15: "China (Chinese Super League)",
+  16: "Tailandia (Thai League 1)",
+  17: "Uzbekistán (Uzbekistan Super League)",
+  18: "Irán (Persian Gulf Pro League)",
+  19: "Australia (A-League)",
+  20: "Vietnam (V.League 1)",
+  21: "Malasia (Malaysia Super League)",
+  22: "Jordania (Jordan Pro League)",
+  23: "Irak (Iraqi Premier League)",
 };
 
 const COVERAGE_LABELS: Record<string, string> = {
@@ -85,9 +102,13 @@ export default function CrossCategoryContext({ context }: { context: CrossCatego
                   </tr>
                 </thead>
                 <tbody>
-                  {Object.entries(context.markets).map(([market, m]) => (
-                    <tr key={market} className="border-t border-surface-border/60">
-                      <td className="p-1.5">{MARKET_DISPLAY_NAMES[market] ?? market}</td>
+                  {Object.entries(context.markets).map(([key, m]) => {
+                    const [market, selection] = key.split(":");
+                    const label = MARKET_DISPLAY_NAMES[market] ?? market;
+                    const suffix = selection === "home" ? " (local)" : selection === "away" ? " (visitante)" : "";
+                    return (
+                    <tr key={key} className="border-t border-surface-border/60">
+                      <td className="p-1.5">{label}{suffix}</td>
                       <td className="p-1.5">{(m.probability * 100).toFixed(1)} %</td>
                       <td className="p-1.5 text-slate-400">{(m.confidence * 100).toFixed(0)} %</td>
                       <td className="p-1.5 text-slate-400">
@@ -96,7 +117,8 @@ export default function CrossCategoryContext({ context }: { context: CrossCatego
                           : "—"}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

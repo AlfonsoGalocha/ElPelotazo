@@ -340,9 +340,16 @@ def get_cross_category_context(match_id: int, db: Session = Depends(get_db)) -> 
         # mercado, que es la mas reciente; un dict comprehension normal
         # haria justo lo contrario (la ultima escritura gana, es decir,
         # la mas ANTIGUA en una lista ya ordenada DESC).
+        # Mercados de una sola seleccion util (home_win, over_2_5...) se
+        # indexan por nombre de mercado; "advances_to_next_round" tiene
+        # DOS filas reales (home Y away, ver cross_category_predictions.py)
+        # que antes se pisaban entre si con una clave compartida -- ahora
+        # ambas se conservan, con clave "mercado:seleccion".
+        MULTI_SELECTION_MARKETS = {"advances_to_next_round"}
         by_market: dict[str, Prediction] = {}
         for p in predictions:
-            by_market.setdefault(p.market, p)
+            key = f"{p.market}:{p.selection}" if p.market in MULTI_SELECTION_MARKETS else p.market
+            by_market.setdefault(key, p)
         latest_version = predictions[0].model_version
         # "home_win" siempre lleva los campos de tier/elo (ver
         # cross_category_predictions.py) -- los mercados de goles/BTTS
@@ -368,20 +375,23 @@ def get_cross_category_context(match_id: int, db: Session = Depends(get_db)) -> 
             "experimental": latest_version.is_active is not True,
         }
 
-    # Sin prediccion todavia: si es una competicion cruzada conocida,
-    # calcula en vivo (solo lectura, nunca escribe) por que se abstuvo.
+    # Sin prediccion todavia: si es una competicion cruzada conocida
+    # (cualquiera en CUP_CONFIG -- Copa del Rey o AFC, nunca una lista
+    # separada que se desincronice de la real), calcula en vivo (solo
+    # lectura, nunca escribe) por que se abstuvo.
     from backend.app.models.cross_category.predict import eligible
     from backend.app.models.cross_category.rating import TIER_UNKNOWN, global_goal_baseline, rate_team
     from backend.app.models.cross_category.tier_offsets import fit_tier_offsets
-    from backend.app.services.cross_category_predictions import DOMESTIC_CODES
-    from backend.app.services.experimental_leagues import CROSS_CATEGORY_COMPETITIONS
+    from backend.app.services.cross_category_predictions import CUP_CONFIG
 
-    if match.competition.code not in CROSS_CATEGORY_COMPETITIONS:
+    config = CUP_CONFIG.get(match.competition.code)
+    if config is None:
         return {"available": False}
+    domestic_codes = config["domestic_codes"]
 
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-    baseline = global_goal_baseline(db, DOMESTIC_CODES, now)
-    offsets, _, _, _ = fit_tier_offsets(db, match.competition.code, DOMESTIC_CODES, now)
+    baseline = global_goal_baseline(db, domestic_codes, now)
+    offsets, _, _, _ = fit_tier_offsets(db, match.competition.code, domestic_codes, now)
     rh = rate_team(db, match.home_team_id, now, baseline)
     ra = rate_team(db, match.away_team_id, now, baseline)
     ok, reason = eligible(rh, ra, offsets.get(rh.tier), offsets.get(ra.tier))

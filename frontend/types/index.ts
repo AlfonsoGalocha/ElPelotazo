@@ -428,6 +428,7 @@ export const MARKET_DISPLAY_NAMES: Record<string, string> = {
   corners_over_9_5: "Más de 9.5 córners",
   corners_over_10_5: "Más de 10.5 córners",
   corners_under_9_5: "Menos de 9.5 córners",
+  advances_to_next_round: "Pasa de ronda",
 };
 
 export const GOALS_MARKETS = [

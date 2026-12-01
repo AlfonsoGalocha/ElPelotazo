@@ -182,7 +182,7 @@ def run_fold(db, cup_code: str, domestic_codes: tuple[str, ...], cutoff: dt.date
                        if group_of is not None else [None] * len(eval_matches))
 
     model_probs, model_y, naive_probs, home_adv_probs, freq_probs, elo_probs, hier_probs = [], [], [], [], [], [], []
-    tier_crossing_flags, coverage_flags = [], []
+    tier_crossing_flags, coverage_flags, favorite_flags, round_flags = [], [], [], []
     abstained = 0
     for idx_m, m in enumerate(eval_matches):
         rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline)
@@ -209,6 +209,15 @@ def run_fold(db, cup_code: str, domestic_codes: tuple[str, ...], cutoff: dt.date
         hier_probs.append(hier_probs_all[idx_m] or (1 / 3, 1 / 3, 1 / 3))
         tier_crossing_flags.append(rh.tier != ra.tier)
         coverage_flags.append(min(rh.n_matches, ra.n_matches) < 20)
+        # "Favorito claro" (seccion 3 fase 3): el lado con mayor probabilidad
+        # supera 0.60 -- nunca un umbral elegido para que el modelo quede
+        # bien, el mismo 0.60 se usa en todos los folds.
+        favorite_flags.append(max(ph / tot, pdraw / tot, pa / tot) >= 0.60)
+        # Primeras rondas (Dieciseisavos/Round of 64/32) vs. eliminatorias
+        # avanzadas -- a partir del propio `round_name` real ingerido, nunca
+        # inferido. "of 64"/"of 32" cuentan como primeras rondas.
+        round_name = (m.round_name or "").lower()
+        round_flags.append("64" in round_name or "32" in round_name)
 
     report = {"fold": label, "cutoff": cutoff.isoformat(), "eval_until": eval_until.isoformat(),
               "cup_dampening": cup_dampening, "tier_dampening": tier_dampening,
@@ -234,6 +243,41 @@ def run_fold(db, cup_code: str, domestic_codes: tuple[str, ...], cutoff: dt.date
                 report[f"brier_{name}"] = b
                 report[f"logloss_{name}"] = l
                 report[f"n_{name}"] = len(idx)
+        favorite = [i for i, f in enumerate(favorite_flags) if f]
+        early_round = [i for i, f in enumerate(round_flags) if f]
+        late_round = [i for i, f in enumerate(round_flags) if not f]
+        for name, idx in (("favorito_claro", favorite), ("primera_ronda", early_round), ("ronda_avanzada", late_round)):
+            if idx:
+                bp = [model_probs[i] for i in idx]
+                by = [model_y[i] for i in idx]
+                b, l = brier_and_logloss(bp, by)
+                report[f"brier_{name}"], report[f"logloss_{name}"], report[f"n_{name}"] = b, l, len(idx)
+        # Mercados de goles/BTTS, en los MISMOS partidos (seccion 3: no
+        # solo 1X2) -- probabilidad vs resultado real, sin referencias
+        # ingenuas (esas solo se calcularon para el 1X2 de 3 salidas).
+        for market, outcome_fn in (
+            ("over_2_5", lambda m: (m.home_goals + m.away_goals) > 2.5 if m.home_goals is not None else None),
+            ("btts", lambda m: m.home_goals > 0 and m.away_goals > 0 if m.home_goals is not None else None),
+        ):
+            probs_market, y_market = [], []
+            for m in eval_matches:
+                rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline)
+                ra = rate_team(db, m.away_team_id, m.kickoff_utc, baseline)
+                outs = predict_match_markets(rh, ra, baseline, adv, offsets, offsets_se, cup_dampening, tier_dampening)
+                by = {o.market: o for o in outs}
+                if market not in by:
+                    continue
+                outcome = outcome_fn(m)
+                if outcome is None:
+                    continue
+                probs_market.append(by[market].probability)
+                y_market.append(1.0 if outcome else 0.0)
+            if probs_market:
+                briers = [(p - y) ** 2 for p, y in zip(probs_market, y_market)]
+                logs = [-math.log(max(p if y else 1 - p, 1e-9)) for p, y in zip(probs_market, y_market)]
+                report[f"brier_{market}"] = float(np.mean(briers))
+                report[f"logloss_{market}"] = float(np.mean(logs))
+                report[f"n_{market}"] = len(probs_market)
     return report
 
 
@@ -262,6 +306,27 @@ def main():
     print(f"\n=== {report_final['fold']} ===")
     for k, v in report_final.items():
         print(f"  {k}: {v}")
+
+    # Seccion 3 fase 3: "el fold final de 33 partidos sigue siendo
+    # pequenho... multiples evaluaciones walk-forward por temporadas".
+    # Cada par de abajo tiene su PROPIO ajuste independiente -- nunca se
+    # reutiliza el dampening de 2025/26 para otra temporada, y nunca se
+    # usa el MISMO fold para elegir Y para puntuar (seccion 3: "no
+    # reutilices repetidamente el mismo fold final para seleccionar
+    # modelos").
+    for tune_c, tune_u, eval_c, eval_u, season_label in [
+        (dt.datetime(2022, 7, 1), dt.datetime(2023, 7, 1), dt.datetime(2023, 7, 1), dt.datetime(2024, 7, 1), "2023/24"),
+        (dt.datetime(2023, 7, 1), dt.datetime(2024, 7, 1), dt.datetime(2024, 7, 1), dt.datetime(2025, 7, 1), "2024/25"),
+    ]:
+        o, se, _, _ = fit_tier_offsets(db, CUP, DOMESTIC, tune_c)
+        b = global_goal_baseline(db, DOMESTIC, tune_c)
+        a = cup_home_advantage(db, CUP, tune_c, b) or home_advantage(db, DOMESTIC, tune_c)
+        t, c = tune_cup_dampening(db, CUP, tune_c, tune_u, o, se, b, a)
+        rep = run_fold(db, CUP, DOMESTIC, eval_c, eval_u,
+                        f"{season_label} (fold INDEPENDIENTE: ajustado en la temporada anterior, nunca en este)", t, c)
+        print(f"\n=== {rep['fold']} (dampening propio: equipo={t} categoria={c}) ===")
+        for k, v in rep.items():
+            print(f"  {k}: {v}")
 
     # Parametros reales para desplegar HOY (todo el historico disponible).
     offsets_deploy, se_deploy, n_obs_deploy, pairs_deploy = fit_tier_offsets(db, CUP, DOMESTIC, now)
