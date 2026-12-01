@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from backend.app.db.models.core import Competition
 from backend.app.db.models.matches import Match
 from backend.app.models.cross_category.rating import (
-    TIER_UNKNOWN, global_goal_baseline, home_advantage, rate_team,
+    TIER_UNKNOWN, cup_home_advantage, global_goal_baseline, home_advantage, rate_team,
 )
 
 N_TIERS = 4  # 0..3, ver COMPETITION_TIER
@@ -46,7 +46,15 @@ def fit_tier_offsets(db: Session, cup_code: str, domestic_codes: tuple[str, ...]
     """
     matches = _cup_matches(db, cup_code, as_of)
     baseline = global_goal_baseline(db, domestic_codes, as_of)
-    adv = home_advantage(db, domestic_codes, as_of)
+    # Ventaja de campo propia de la cup (cruces de la MISMA categoria,
+    # ver cup_home_advantage) -- nunca la de liga domestica, que mide
+    # algo distinto aqui dado el sesgo de quien hace de local en los
+    # cruces entre categorias. Si no hay suficientes cruces de la misma
+    # categoria todavia, se cae a la de liga como ultimo recurso (nunca
+    # se inventa un valor).
+    adv = cup_home_advantage(db, cup_code, as_of, baseline)
+    if adv is None:
+        adv = home_advantage(db, domestic_codes, as_of)
 
     rows_X, rows_y, pairs_seen = [], [], set()
     for m in matches:

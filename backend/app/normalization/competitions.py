@@ -118,7 +118,33 @@ AUXILIARY_CATALOG = {
     "segunda_rfef_g1": ("Segunda División RFEF - Grupo 1", "Spain", 875),
     "segunda_rfef_g2": ("Segunda División RFEF - Grupo 2", "Spain", 876),
     "segunda_rfef_g5": ("Segunda División RFEF - Grupo 5", "Spain", 879),
+    # v3.1 fase 2 -- ligas nacionales de los 36 equipos que realmente
+    # participan en AFC Champions League Elite 2026/27 (auditado contra
+    # /leagues?country=... el 2026-12-01, nunca un id de memoria). Igual
+    # que las RFEF: solo historico/ratings, nunca en el scheduler
+    # recurrente ni en predicciones automaticas.
+    "saudi_pro_league": ("Saudi Pro League", "Saudi Arabia", 307),
+    "uae_pro_league": ("UAE Pro League", "United Arab Emirates", 301),
+    "qatar_stars_league": ("Qatar Stars League", "Qatar", 305),
+    "japan_j1_league": ("J1 League", "Japan", 98),
+    "korea_k_league_1": ("K League 1", "South Korea", 292),
+    "china_super_league": ("Chinese Super League", "China", 169),
+    "thailand_league_1": ("Thai League 1", "Thailand", 296),
+    "uzbekistan_super_league": ("Uzbekistan Super League", "Uzbekistan", 369),
+    "iran_persian_gulf_pro_league": ("Persian Gulf Pro League", "Iran", 290),
+    "australia_a_league": ("A-League", "Australia", 188),
+    "vietnam_v_league_1": ("V.League 1", "Vietnam", 340),
+    "malaysia_super_league": ("Malaysia Super League", "Malaysia", 278),
+    "jordan_pro_league": ("Jordan Pro League", "Jordan", 387),
+    "iraq_premier_league": ("Iraqi Premier League", "Iraq", 542),
 }
+# J1 League y V.League 1 etiquetan su temporada con UN SOLO anho natural
+# (no "YYYY/YY" como el resto) -- igual que eliteserien/brasileirao_serie_a
+# en EXPERIMENTAL_CATALOG. Nunca hizo falta una lista propia tipo
+# CALENDAR_YEAR_EXPERIMENTS: `update-auxiliary` siempre pasa la
+# season_label habitual, y el "year" que usa la API es solo el primer
+# trozo antes de "/", que sigue siendo el anho real correcto para
+# ambas convenciones.
 AUXILIARY_COMPETITIONS = tuple(AUXILIARY_CATALOG)
 COMPETITIONS.update({code: entry[:2] for code, entry in AUXILIARY_CATALOG.items()})
 

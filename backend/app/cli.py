@@ -647,6 +647,40 @@ def experimental_refresh(
         raise typer.Exit(code=1)
 
 
+@app.command("update-auxiliary")
+def update_auxiliary(competition: str = typer.Option(None)) -> None:
+    """v3.1 fase 2 -- refresca SOLO fixtures/resultados (nunca predicciones)
+    de las competiciones AUXILIARY (historico para el motor de fuerza
+    entre categorias). Pensado para un bucle propio, independiente y
+    mucho menos frecuente que el scheduler principal -- nunca genera
+    predicciones, nunca entra en el selector ni en los bots.
+
+    Reingiere solo la temporada EN CURSO de cada competicion (donde
+    pueden aparecer resultados nuevos); las temporadas ya cerradas,
+    ingeridas una vez en el despliegue inicial, no se repiten -- evita
+    descargas duplicadas y controla el consumo de API."""
+    from backend.app.normalization.competitions import AUXILIARY_COMPETITIONS
+    from backend.app.services.experimental_leagues import provider_budget
+
+    if competition and competition not in AUXILIARY_COMPETITIONS:
+        raise typer.BadParameter("Competición fuera del catálogo AUXILIARY")
+    init_db()
+    provider = ApiFootballMatchProvider()
+    season_label = season_label_from_date(dt.date.today())
+    codes = (competition,) if competition else AUXILIARY_COMPETITIONS
+    with session_scope() as db:
+        if not provider_budget(provider, len(codes) + 5):
+            typer.echo("[update-auxiliary] presupuesto de API/disco insuficiente, se aplaza")
+            return
+        for code in codes:
+            try:
+                n = ingest_matches(db, provider, code, season_label, operation="update_auxiliary")
+                typer.echo(f"[update-auxiliary] {code} {season_label}: {n} partidos actualizados")
+            except Exception as exc:  # noqa: BLE001
+                typer.echo(f"[update-auxiliary] {code} {season_label}: ERROR {exc}")
+                db.rollback()
+
+
 @app.command("cross-category-predict")
 def cross_category_predict(competition: str = typer.Option("copa_del_rey")) -> None:
     """v3.1 -- genera predicciones experimentales (Elo-Poisson entre categorias,

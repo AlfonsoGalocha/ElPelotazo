@@ -89,6 +89,41 @@ def home_advantage(db: Session, competition_codes: tuple[str, ...], as_of: dt.da
     return float(np.log(home_mean / away_mean))
 
 
+def cup_home_advantage(db: Session, cup_code: str, as_of: dt.datetime, baseline_goals: float) -> float:
+    """Ventaja de campo propia de la cup, SOLO de cruces de la MISMA
+    categoria -- nunca de toda la cup mezclada.
+
+    Hallazgo real (auditoria 2026-12-01): en Copa del Rey el equipo de
+    categoria inferior juega en casa en 329 de 333 cruces entre
+    categorias (regla del sorteo, no ventaja de campo real) -- medir la
+    ventaja de campo sobre TODOS los partidos de la cup mezcla "jugar en
+    casa" con "ser el equipo mas debil" y da una ventaja de campo
+    NEGATIVA (-0.60 en escala log) que es puramente ese sesgo de
+    seleccion. Restringido a los cruces de la MISMA categoria (sin ese
+    sesgo), la ventaja de campo real es positiva y de magnitud normal de
+    futbol (+0.11, frente al +0.20-0.23 tipico de liga domestica
+    mezclada -- los partidos de copa, con menos presion de clasificacion
+    para muchos equipos, parecen tener algo menos de ventaja de campo
+    que la liga, no mas)."""
+    rows = db.query(Match).join(Competition).filter(
+        Competition.code == cup_code, Match.home_goals.isnot(None),
+        Match.away_goals.isnot(None), Match.kickoff_utc < as_of,
+    ).all()
+    same_tier_home, same_tier_away = [], []
+    for m in rows:
+        rh = rate_team(db, m.home_team_id, m.kickoff_utc, baseline_goals)
+        ra = rate_team(db, m.away_team_id, m.kickoff_utc, baseline_goals)
+        if rh.tier != TIER_UNKNOWN and rh.tier == ra.tier:
+            same_tier_home.append(m.home_goals)
+            same_tier_away.append(m.away_goals)
+    if len(same_tier_home) < 30:
+        return None  # no hay suficientes cruces de la misma categoria sin sesgo -- nunca se inventa
+    home_mean, away_mean = np.mean(same_tier_home), np.mean(same_tier_away)
+    if away_mean <= 0:
+        return None
+    return float(np.log(home_mean / away_mean))
+
+
 def _coverage_tier(n: int) -> str:
     if n >= 30:
         return "A"

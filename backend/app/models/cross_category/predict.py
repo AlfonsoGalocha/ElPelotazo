@@ -43,16 +43,19 @@ def _poisson_pmf_grid(lam_h: float, lam_a: float):
 
 
 def expected_goals(rating_home: TeamRating, rating_away: TeamRating, baseline: float, home_adv: float,
-                    tier_offset_home: float, tier_offset_away: float, cup_dampening: float = 1.0):
-    """`cup_dampening` < 1 reduce el peso del hueco de calidad (equipo +
-    categoria) antes de exponenciar -- nunca la ventaja de campo, que es
-    un efecto distinto. Justificado y ajustado en validate.py: las
-    eliminatorias a partido unico tienen mas sorpresas de las que un
-    modelo de liga (gap de calidad = ventaja proporcional directa) por
-    si solo predice -- sin este freno, el v1 resulto sobreconfiado
-    (ver `docs` del backtest, seccion 'cup_dampening')."""
-    gap_h = (rating_home.attack - rating_away.defense + tier_offset_home - tier_offset_away) * cup_dampening
-    gap_a = (rating_away.attack - rating_home.defense + tier_offset_away - tier_offset_home) * cup_dampening
+                    tier_offset_home: float, tier_offset_away: float, cup_dampening: float = 1.0,
+                    tier_dampening: float | None = None):
+    """`cup_dampening` < 1 reduce el peso del hueco de calidad POR EQUIPO
+    (ataque/defensa) antes de exponenciar; `tier_dampening` (si se da)
+    aplica un segundo freno SOLO al desnivel de categoria, que tiene su
+    propio error estandar separado (ver tier_offsets.py) y puede
+    necesitar mas o menos atenuacion que el hueco por equipo. Si no se
+    da, usa el mismo valor que `cup_dampening`. Nunca afecta a la
+    ventaja de campo, que es un efecto distinto. Justificado y ajustado
+    en validate.py."""
+    tier_damp = cup_dampening if tier_dampening is None else tier_dampening
+    gap_h = (rating_home.attack - rating_away.defense) * cup_dampening + (tier_offset_home - tier_offset_away) * tier_damp
+    gap_a = (rating_away.attack - rating_home.defense) * cup_dampening + (tier_offset_away - tier_offset_home) * tier_damp
     lam_h = baseline * math.exp(gap_h + home_adv)
     lam_a = baseline * math.exp(gap_a)
     return max(lam_h, 0.05), max(lam_a, 0.05)
@@ -85,14 +88,15 @@ def eligible(rh: TeamRating, ra: TeamRating, tier_offset_home, tier_offset_away)
 
 
 def predict_match_markets(rh: TeamRating, ra: TeamRating, baseline: float, home_adv: float,
-                           tier_offsets: dict, tier_offsets_se: dict, cup_dampening: float = 1.0) -> list[MarketOutput]:
+                           tier_offsets: dict, tier_offsets_se: dict, cup_dampening: float = 1.0,
+                           tier_dampening: float | None = None) -> list[MarketOutput]:
     ok, reason = eligible(rh, ra, tier_offsets.get(rh.tier), tier_offsets.get(ra.tier))
     if not ok:
         return []
 
     off_h, off_a = (tier_offsets.get(rh.tier) or 0.0), (tier_offsets.get(ra.tier) or 0.0)
     se_h, se_a = (tier_offsets_se.get(rh.tier) or 0.0), (tier_offsets_se.get(ra.tier) or 0.0)
-    lam_h, lam_a = expected_goals(rh, ra, baseline, home_adv, off_h, off_a, cup_dampening)
+    lam_h, lam_a = expected_goals(rh, ra, baseline, home_adv, off_h, off_a, cup_dampening, tier_dampening)
     confidence, data_quality = _confidence_and_quality(rh, ra)
     combined_se = _combined_uncertainty(rh, ra, se_h, se_a)
 

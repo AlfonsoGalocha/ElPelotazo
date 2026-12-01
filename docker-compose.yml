@@ -201,6 +201,20 @@ services:
             sleep 600;
           done) &
         fi;
+        # v3.1 fase 2 -- bucle propio, ligero e INDEPENDIENTE del principal:
+        # solo refresca fixtures/resultados de las competiciones AUXILIARY
+        # (historico para el motor de fuerza entre categorias), nunca
+        # predicciones. Cadencia de 6h a proposito (la forma reciente de un
+        # equipo no cambia partido a partido en minutos) -- controla el
+        # consumo de API frente al bucle principal, que si corre cada
+        # pocos minutos.
+        (sleep 300; while true; do
+          aux_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
+          if [ "$$aux_free_mb" -ge 5000 ]; then
+            nice -n 15 timeout 300 football-edge update-auxiliary || echo "[scheduler] fallo refresco auxiliar";
+          fi;
+          sleep 21600;
+        done) &
         (while true; do
           timeout 900 football-edge learning-capture || echo "[scheduler] fallo o tiempo agotado: comparación de modelos";
           sleep 600;

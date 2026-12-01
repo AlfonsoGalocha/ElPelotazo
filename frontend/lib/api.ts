@@ -233,6 +233,42 @@ export function getMatchForm(matchId: number, limit = 5): Promise<MatchForm> {
   return apiFetch<MatchForm>(`/matches/${matchId}/form?limit=${limit}`);
 }
 
+export interface CrossCategoryTeamContext {
+  n_matches: number | null;
+  tier: number | null;
+  coverage: "A" | "B" | "C" | "D" | null;
+  elo?: number | null;
+}
+
+export interface CrossCategoryMarketContext {
+  probability: number;
+  confidence: number;
+  data_quality: number;
+  uncertainty_low: number | null;
+  uncertainty_high: number | null;
+}
+
+export interface CrossCategoryContext {
+  available: boolean;
+  abstained?: boolean;
+  abstain_reason?: string | null;
+  model_name?: string;
+  model_dataset_version?: string;
+  generated_at?: string;
+  home_team?: CrossCategoryTeamContext;
+  away_team?: CrossCategoryTeamContext;
+  tier_offset_home?: number | null;
+  tier_offset_away?: number | null;
+  elo_blend_weight?: number | null;
+  markets?: Record<string, CrossCategoryMarketContext>;
+  validation_note?: string | null;
+  experimental?: boolean;
+}
+
+export function getCrossCategoryContext(matchId: number): Promise<CrossCategoryContext> {
+  return apiFetch<CrossCategoryContext>(`/matches/${matchId}/cross-category-context`);
+}
+
 export function searchMatches(query: string): Promise<Match[]> {
   return apiFetch<Match[]>(`/matches?search=${encodeURIComponent(query)}&status=scheduled`);
 }
@@ -669,6 +705,8 @@ export type ShadowEconomics = {
 };
 
 export type ShadowReport = {
+  period_summary?: {scheduled: number; captured: number; from?: string; to?: string;
+    missing: {match_id: number; match: string; status: string; kickoff: string}[] } | null;
   mode: "prospective_shadow";
   fixtures: number;
   band: string;
@@ -682,6 +720,8 @@ export type ShadowReport = {
     by_market: Record<string, ShadowEconomics>;
     by_odds: Record<string, ShadowEconomics>;
   }>;
+  upcoming?: ShadowReport["history"];
+  stake_cents?: number;
   history: {
     match_id: number; match: string; capture: string; kickoff?: string; league?: string;
     decision_reasons: Record<string, string | null>;
@@ -692,7 +732,16 @@ export type ShadowReport = {
   }[];
 };
 
-export type ShadowFilters = { cohort?: string; scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string };
+export type FixedStrategyReport = ShadowReport & {
+  baseline?: Pick<ShadowReport, "fixtures" | "strategies" | "history">;
+  next_windows: { match_id: number; match: string; kickoff: string; opens: string; deadline_passed: boolean }[];
+};
+
+export function getFixedStrategyBots() {
+  return apiFetch<FixedStrategyReport>("/publications/bot-bankroll/fixed-strategies");
+}
+
+export type ShadowFilters = { period?: string; round_number?: string; cohort?: string; scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string };
 
 export function getShadowReport(band = "principal", competition?: string, filters: ShadowFilters = {}) {
   const params = new URLSearchParams({ band });

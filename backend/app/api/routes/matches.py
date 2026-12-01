@@ -11,7 +11,7 @@ from backend.app.api.routes.predictions import _category_cache_for_predictions, 
 from backend.app.db.database import get_db
 from backend.app.db.models.core import Competition, Team
 from backend.app.db.models.matches import Match
-from backend.app.db.models.modeling import Prediction
+from backend.app.db.models.modeling import ModelVersion, Prediction
 from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS
 from backend.app.prediction.anomaly import best_prediction_per_match, compute_anomaly_flags
 from backend.app.schemas.match import MatchFormOut, MatchOut, TeamHeadToHeadOut
@@ -315,6 +315,82 @@ def get_match_predictions(match_id: int, db: Session = Depends(get_db)) -> list[
         )
         for p in predictions
     ]
+
+
+@router.get("/{match_id}/cross-category-context")
+def get_cross_category_context(match_id: int, db: Session = Depends(get_db)) -> dict:
+    """v3.1 fase 2 -- contexto del motor de fuerza entre categorias
+    (Copa del Rey hoy) para la ficha del partido: rating/cobertura de
+    cada equipo, desnivel de categoria, mezcla con Elo, estado
+    experimental y motivo de abstencion si no hay prediccion. Nunca
+    toca ninguna fila: si el partido no es de una competicion cruzada
+    entre categorias (o no hay prediccion todavia), devuelve
+    `available: false` -- el frontend decide si mostrar algo."""
+    match = db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Partido no encontrado")
+
+    predictions = db.query(Prediction).join(ModelVersion).filter(
+        Prediction.match_id == match_id, ModelVersion.dataset_version.like(f"{match.competition.code}:cross_category_v%"),
+    ).order_by(Prediction.created_at.desc()).all()
+
+    if predictions:
+        # `predictions` esta ordenado por created_at DESC (lo mas reciente
+        # primero) -- setdefault se queda con la PRIMERA fila vista por
+        # mercado, que es la mas reciente; un dict comprehension normal
+        # haria justo lo contrario (la ultima escritura gana, es decir,
+        # la mas ANTIGUA en una lista ya ordenada DESC).
+        by_market: dict[str, Prediction] = {}
+        for p in predictions:
+            by_market.setdefault(p.market, p)
+        latest_version = predictions[0].model_version
+        # "home_win" siempre lleva los campos de tier/elo (ver
+        # cross_category_predictions.py) -- los mercados de goles/BTTS
+        # comparten tier_home/tier_away pero nunca los campos de Elo,
+        # asi que nunca se usa un mercado "cualquiera" como muestra.
+        explanation = (by_market.get("home_win") or next(iter(by_market.values()))).explanation or {}
+        return {
+            "available": True, "abstained": False, "model_name": latest_version.name,
+            "model_dataset_version": latest_version.dataset_version,
+            "generated_at": predictions[0].created_at.isoformat() + "Z",
+            "home_team": {"n_matches": explanation.get("n_matches_home"), "tier": explanation.get("tier_home"),
+                          "coverage": explanation.get("coverage_home"), "elo": explanation.get("elo_home")},
+            "away_team": {"n_matches": explanation.get("n_matches_away"), "tier": explanation.get("tier_away"),
+                          "coverage": explanation.get("coverage_away"), "elo": explanation.get("elo_away")},
+            "tier_offset_home": explanation.get("tier_offset_home"), "tier_offset_away": explanation.get("tier_offset_away"),
+            "elo_blend_weight": explanation.get("elo_blend_weight"),
+            "markets": {
+                market: {"probability": p.model_probability, "confidence": p.confidence, "data_quality": p.data_quality,
+                         "uncertainty_low": p.uncertainty_low, "uncertainty_high": p.uncertainty_high}
+                for market, p in by_market.items()
+            },
+            "validation_note": (latest_version.metrics or {}).get("note"),
+            "experimental": latest_version.is_active is not True,
+        }
+
+    # Sin prediccion todavia: si es una competicion cruzada conocida,
+    # calcula en vivo (solo lectura, nunca escribe) por que se abstuvo.
+    from backend.app.models.cross_category.predict import eligible
+    from backend.app.models.cross_category.rating import TIER_UNKNOWN, global_goal_baseline, rate_team
+    from backend.app.models.cross_category.tier_offsets import fit_tier_offsets
+    from backend.app.services.cross_category_predictions import DOMESTIC_CODES
+    from backend.app.services.experimental_leagues import CROSS_CATEGORY_COMPETITIONS
+
+    if match.competition.code not in CROSS_CATEGORY_COMPETITIONS:
+        return {"available": False}
+
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    baseline = global_goal_baseline(db, DOMESTIC_CODES, now)
+    offsets, _, _, _ = fit_tier_offsets(db, match.competition.code, DOMESTIC_CODES, now)
+    rh = rate_team(db, match.home_team_id, now, baseline)
+    ra = rate_team(db, match.away_team_id, now, baseline)
+    ok, reason = eligible(rh, ra, offsets.get(rh.tier), offsets.get(ra.tier))
+    return {
+        "available": True, "abstained": not ok, "abstain_reason": None if ok else reason,
+        "home_team": {"n_matches": rh.n_matches, "tier": None if rh.tier == TIER_UNKNOWN else rh.tier, "coverage": rh.coverage_tier},
+        "away_team": {"n_matches": ra.n_matches, "tier": None if ra.tier == TIER_UNKNOWN else ra.tier, "coverage": ra.coverage_tier},
+        "experimental": True,
+    }
 
 
 @router.get("/{match_id}/preview")

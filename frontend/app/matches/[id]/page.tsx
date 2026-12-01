@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { Bot, Trophy, CircleDot, Flag, ChevronDown } from "lucide-react";
-import { getMatch, getMatchPredictions, getMatchPreview, getPreMatchForecast, type PreMatchForecast } from "@/lib/api";
+import { getMatch, getMatchPredictions, getMatchPreview, getPreMatchForecast, getCrossCategoryContext, type PreMatchForecast } from "@/lib/api";
+import CrossCategoryContext from "@/components/CrossCategoryContext";
 import { formatMatchDateTime } from "@/lib/dates";
 import type { Prediction } from "@/types";
 import { CORNERS_MARKETS, GOALS_MARKETS, MARKET_DISPLAY_NAMES, MATCH_RESULT_MARKETS } from "@/types";
@@ -155,9 +156,10 @@ export default async function MatchDetailPage({ params }: { params: { id: string
   const matchId = Number(params.id);
   if (Number.isNaN(matchId)) notFound();
 
-  const [match, predictions] = await Promise.all([
+  const [match, predictions, crossCategoryContext] = await Promise.all([
     getMatch(matchId).catch(() => null),
     getMatchPredictions(matchId).catch(() => []),
+    getCrossCategoryContext(matchId).catch(() => null),
   ]);
 
   if (!match) notFound();
@@ -209,6 +211,8 @@ export default async function MatchDetailPage({ params }: { params: { id: string
           </div>
         </section>
       )}
+      {crossCategoryContext?.available && <CrossCategoryContext context={crossCategoryContext} />}
+
       <MatchTopPicks predictions={predictions} />
 
       {mainPrediction && (
