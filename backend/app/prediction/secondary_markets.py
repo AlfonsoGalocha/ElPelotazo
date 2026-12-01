@@ -123,6 +123,24 @@ class TotalCountPoissonModel:
         self.alpha = alpha
         self.feature_cols_: list[str] = []
         self.pipeline_ = None
+        # Causa raiz real (incidencia 2026-12-01, partido 30243): un
+        # PoissonRegressor con link log es matematicamente NO ACOTADO por
+        # arriba -- con ~200 features sobre unas pocas miles de filas,
+        # una combinacion de features poco vista en el entrenamiento
+        # puede extrapolar a una lambda absurda (se verifico: hasta 59.6
+        # corners totales predichos, cuando el maximo REAL observado en
+        # 1324 partidos con dato real de corners era 21). Esto nunca lo
+        # arregla ningun calibrador de probabilidad posterior porque el
+        # problema esta en el PARAMETRO, antes de convertirlo a
+        # probabilidad -- de ahi que corners_over_8_5 nunca mejorara con
+        # isotonica (se media CONTRA una CDF ya rota) ni cambiando el
+        # wiring de corner_survival. `lambda_cap_` se fija al entrenar a
+        # partir del maximo REAL ya observado para esta familia de
+        # estadistica en esta competicion (nunca un numero inventado ni
+        # compartido entre competiciones), con margen para no recortar
+        # un partido genuinamente alto en corners que simplemente supere
+        # lo visto hasta ahora.
+        self.lambda_cap_: float | None = None
 
     def fit(self, table: pd.DataFrame) -> TotalCountPoissonModel:
         finished = table.dropna(subset=["home_goals", "away_goals"])
@@ -138,6 +156,7 @@ class TotalCountPoissonModel:
             )
         self.feature_cols_ = feature_columns(finished)
         target = compute_total_column(finished, self.stat_family)
+        self.lambda_cap_ = float(target.max()) * 1.3
 
         self.pipeline_ = make_pipeline(
             SimpleImputer(strategy="median"),
@@ -147,7 +166,17 @@ class TotalCountPoissonModel:
         return self
 
     def predict_lambda(self, table: pd.DataFrame) -> np.ndarray:
-        return self.pipeline_.predict(table[self.feature_cols_])
+        lam = self.pipeline_.predict(table[self.feature_cols_])
+        # getattr, nunca self.lambda_cap_ directo: un TotalCountPoissonModel
+        # ya serializado (joblib) ANTES de este campo no lo tiene en su
+        # __dict__ -- __init__ no se vuelve a ejecutar al deserializar,
+        # asi que el acceso directo lanzaria AttributeError en cualquier
+        # artefacto ya guardado, justo el tipo de regresion silenciosa
+        # que esta incidencia ya demostro que pasa desapercibida.
+        lambda_cap = getattr(self, "lambda_cap_", None)
+        if lambda_cap is not None:
+            lam = np.clip(lam, None, lambda_cap)
+        return lam
 
     def predict_market_probabilities(self, table: pd.DataFrame) -> dict[str, np.ndarray]:
         lam = np.clip(self.predict_lambda(table), 1e-6, None)
