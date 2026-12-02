@@ -20,12 +20,20 @@ export const METHOD_LABELS: Record<string, string> = {
   pct_alta_5: "% capital — alta (5 %, estrés)", reinversion_estandar: "Reinversión de beneficios",
   reserva_50: "Capital protegido (reserva 50 %)", kelly_prudente: "Kelly fraccionado — prudente",
   kelly_moderado: "Kelly fraccionado — moderado",
+  optima_retrospectiva: "Capitalización Matemática Optimizada",
 };
 export const METHOD_FAMILY: Record<string, string> = {
   fijo_10: "fixed", pct_baja_1: "percent", pct_media_2: "percent", pct_alta_5: "percent",
   reinversion_estandar: "reinvestment", reserva_50: "reserve", kelly_prudente: "kelly", kelly_moderado: "kelly",
+  optima_retrospectiva: "optimal_fraction",
 };
 export const STRESS_TEST_METHODS = new Set(["pct_alta_5"]);
+// Identificador reservado (nunca una fila real de CapitalMethodConfig):
+// "calcula la fraccion optima ahora, sobre los filtros activos". Las
+// configuraciones congeladas (modo B) tienen su propio nombre y aparecen
+// solas en `custom_methods`.
+export const OPTIMAL_RETROSPECTIVE_METHOD_NAME = "optima_retrospectiva";
+export const HYPOTHETICAL_ACCURACY_RATES = [0.60, 0.65, 0.70, 0.72, 0.73, 0.735, 0.74, 0.75, 0.77, 0.80];
 
 export const tabs = {
   simulator: "Resumen", comparison: "Comparativa", evolution: "Evolución de banca",
@@ -62,12 +70,24 @@ export type RiskResult = {
   evidence_by_sample_size?: Record<string, {n: number; accuracy: number; profit_cents: number; roi: number}>;
   deterioration_scenarios?: string[];
 };
+export type OptimalCapitalizationAnalysis = {
+  fraction: number | null; p_hat: number | null; n: number; wins: number; losses: number; voids: number;
+  mean_price: number | null; degenerate: string[];
+  breakeven_fixed: number | null; breakeven_compound: number | null;
+  curve: {fraction: number; final_capital_cents: number}[];
+  sensitivity: Record<string, {
+    label: string; hypothetical_accuracy: number; median_final_capital_cents: number; median_profit_cents: number;
+    median_growth_pct: number; median_max_drawdown_cents: number; median_min_capital_cents: number;
+    median_worst_losing_streak: number; median_volume_cents: number; median_single_bet_commitment_cents: number;
+  }>;
+};
 export type CapitalReport = {
   mode: string; bankroll_mode: string; strategy: string; method: string; band: string; market_scope: string;
   method_family: string; is_stress_test: boolean; summary: CapitalSummary;
   history?: CapitalHistoryPage; equity_curve?: EquityPoint[];
   chart_curve?: (EquityPoint & {before_cents:number;kind:string;count?:number;match?:string|null;round?:string|null})[];
   chart_clock?: "hypothetical_kickoff" | "ledger_settlement"; custom_methods?: string[];
+  optimal_capitalization?: OptimalCapitalizationAnalysis; needs_freeze?: boolean;
   comparison?: {compare_by: string; note: string; rows: ComparisonRow[]};
   risk?: RiskResult;
   live?: {created_at: string | null; updated_at?: string | null; ledger_exists: boolean; recent_tickets: CapitalTicket[];

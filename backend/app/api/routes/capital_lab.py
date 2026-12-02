@@ -94,3 +94,38 @@ def create_custom_config_route(
     )
     db.commit()
     return {"config_id": config.id, "ledger_id": ledger.id, "created_at": ledger.created_at.isoformat() + "Z"}
+
+
+@router.post("/optimal-fraction/freeze")
+def freeze_optimal_fraction_route(
+    strategy: str = Query(..., pattern="^(" + "|".join(WEIGHTS) + ")$"),
+    band: str = "principal",
+    market_scope: str = "all",
+    bankroll_mode: Literal["cumulative", "per_round"] = "cumulative",
+    scope: str = Query("primary", pattern="^(primary|experimental|all)$"),
+    competition: str | None = None,
+    period: str | None = Query(None, pattern="^(season|latest_round|round|weekend|last_7_days|last_30_days|custom)$"),
+    round_number: int | None = Query(None, ge=1, le=150),
+    cohort: str = Query("all", pattern="^(all|baseline|prospective)$"),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    initial_capital_cents: int = Query(30_000, ge=100),
+    db: Session = Depends(get_db),
+):
+    """Validacion prospectiva virtual (Capitalizacion Matematica Optimizada):
+    calcula la fraccion optima AHORA sobre los filtros dados y la congela
+    como una configuracion normal, con su propio seguimiento prospectivo."""
+    from backend.app.services.capital_lab import freeze_optimal_capitalization
+
+    if band not in BANDS:
+        raise HTTPException(status_code=422, detail="Rango de cuota desconocido")
+    if period == "round" and round_number is None:
+        raise HTTPException(status_code=422, detail="Indica un numero de jornada")
+    config, ledger = freeze_optimal_capitalization(
+        db, strategy=strategy, band=band, market_scope=market_scope, scope=scope, competition=competition,
+        period=period, round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
+        initial_capital_cents=initial_capital_cents, bankroll_mode=bankroll_mode,
+    )
+    db.commit()
+    return {"config_id": config.id, "ledger_id": ledger.id, "name": config.name,
+           "fraction": config.params["fraction"], "created_at": ledger.created_at.isoformat() + "Z"}

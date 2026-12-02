@@ -5,9 +5,11 @@ import {formatMatchDateTime} from "@/lib/dates";
 import Filters from "./Filters";
 import History from "./History";
 import CapitalCurve from "./CapitalCurve";
+import OptimalCapitalization from "./OptimalCapitalization";
+import FreezeButton from "./FreezeButton";
 import {ComparisonTable, LiveTracking, RiskPanel} from "./Panels";
-import {METHOD_LABELS, METHOD_FAMILY, STRATEGY_LABELS, STRATEGY_SHORT, money, rate, tone, panel, reportQuery, tabs, url,
-  type CapitalReport, type CapitalSummary, type Search, type View} from "./dashboard";
+import {METHOD_LABELS, METHOD_FAMILY, OPTIMAL_RETROSPECTIVE_METHOD_NAME, STRATEGY_LABELS, STRATEGY_SHORT, money, rate,
+  tone, panel, reportQuery, tabs, url, type CapitalReport, type CapitalSummary, type Search, type View} from "./dashboard";
 import "../opportunity-performance/strategies/lab.css";
 import "./capital.css";
 
@@ -18,6 +20,7 @@ const descriptions: Record<string,string> = {
   reinvestment:"Aplica la regla de reinversión del escenario sobre los beneficios.",
   reserve:"Mantiene una reserva protegida separada del capital disponible.",
   kelly:"Aplica la fracción de Kelly configurada, con los límites de exposición del escenario.",
+  optimal_fraction:"Calcula matemáticamente qué porcentaje constante habría maximizado el crecimiento compuesto sobre los resultados ya conocidos. Óptimo retrospectivo dentro de muestra -- nunca una predicción.",
 };
 
 function CapitalSummaryCard({s}:{s:CapitalSummary}) {
@@ -95,10 +98,14 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
       {prospective && <p className="text-xs text-slate-400">Escenario persistido. Ámbito, competición, periodo y capital inicial del formulario corresponden a la simulación histórica.</p>}
       <CapitalSummaryCard s={report.summary}/>
       {view==="simulator" && <div className="lab-panels">
-        <div className="min-w-0 space-y-3"><CapitalCurve key={url(filters)} report={report}/><CompactStats s={report.summary}/></div>
+        <div className="min-w-0 space-y-3">
+          <CapitalCurve key={url(filters)} report={report}/><CompactStats s={report.summary}/>
+          {report.optimal_capitalization && <OptimalCapitalization data={report.optimal_capitalization}/>}
+        </div>
         {report.history && <History page={report.history} search={search}/>}
       </div>}
-      {view==="evolution" && <><CapitalCurve key={url(filters)} report={report}/><CompactStats s={report.summary}/></>}
+      {view==="evolution" && <><CapitalCurve key={url(filters)} report={report}/><CompactStats s={report.summary}/>
+        {report.optimal_capitalization && <OptimalCapitalization data={report.optimal_capitalization}/>}</>}
       {view==="comparison" && report.comparison && <div className="space-y-3">
         <nav className="lab-secondary-nav" aria-label="Eje de comparación">
           {([["method","Por método"],["strategy","Por estrategia"]] as const).map(([key,label])=><Link key={key} href={url({...search,compare_by:key})}
@@ -109,10 +116,19 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
       </div>}
       {view==="risk" && <><CompactStats s={report.summary}/>{report.risk && <RiskPanel risk={report.risk}/>}</>}
       {view==="live" && <>
-        <p className="text-sm text-slate-300">{report.live?.ledger_exists ?
-          `Inicio ${formatMatchDateTime(report.live.created_at!)} · Última actualización ${formatMatchDateTime(report.live.updated_at!)} · Banda ${report.band} · ${report.summary.sample_size} liquidadas` :
-          "Sin ledger acumulado para esta combinación. El seguimiento por jornada depende de la existencia del ledger de cada competición y jornada."}</p>
-        <LiveTracking report={report}/>
+        {method===OPTIMAL_RETROSPECTIVE_METHOD_NAME ? <section className={panel}>
+          <p className="mb-3 text-sm text-slate-300">
+            Este es el cálculo retrospectivo que se recalcula cada vez -- nunca tiene su propio seguimiento en
+            directo. Congela una configuración concreta para que empiece a seguir las próximas selecciones con su
+            propio capital virtual, a partir de este momento.
+          </p>
+          <FreezeButton search={{...filters, tab: "live", strategy, method}}/>
+        </section> : <>
+          <p className="text-sm text-slate-300">{report.live?.ledger_exists ?
+            `Inicio ${formatMatchDateTime(report.live.created_at!)} · Última actualización ${formatMatchDateTime(report.live.updated_at!)} · Banda ${report.band} · ${report.summary.sample_size} liquidadas` :
+            "Sin ledger acumulado para esta combinación. El seguimiento por jornada depende de la existencia del ledger de cada competición y jornada."}</p>
+          <LiveTracking report={report}/>
+        </>}
         {report.history && <History page={report.history} search={search}/>}
       </>}
     </>}

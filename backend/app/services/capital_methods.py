@@ -138,6 +138,10 @@ METHOD_SIZERS = {
     "reinvestment": size_reinvestment,
     "reserve": size_reserve,
     "kelly": size_kelly,
+    # Capitalizacion Matematica Optimizada (capital_math.py calcula la
+    # fraccion; una vez fijada, dimensionar la apuesta es exactamente el
+    # metodo B -- alias directo, cero logica nueva.
+    "optimal_fraction": size_percent,
 }
 
 

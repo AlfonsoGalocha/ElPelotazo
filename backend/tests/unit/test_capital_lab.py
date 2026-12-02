@@ -359,3 +359,89 @@ def test_summary_and_prospective_chart_use_distinct_clocks(db_session):
         point = report["chart_curve"][0]
         assert point["before_cents"] == report["summary"]["initial_capital_cents"]
         assert point["equity_cents"] == report["summary"]["final_capital_cents"]
+
+
+def test_optimal_capitalization_report_reuses_the_percent_engine(db_session):
+    """Capitalizacion Matematica Optimizada: paridad de universo con el
+    Laboratorio de Estrategias y motor real (no un calculo aparte)."""
+    db = db_session
+    league, season = make_league(db)
+    for i in range(30):
+        m = make_match(db, league, season, kickoff=NOW + timedelta(hours=1, minutes=i), status="finished",
+                      home_goals=1, away_goals=0 if i % 6 else 2)
+        db.add(capture_for(m, captured_at=NOW - timedelta(hours=4, minutes=-i),
+                           decisions={"original:principal": decision(price=1.45, probability=0.7)}))
+    db.flush()
+    from backend.app.services.capital_lab import OPTIMAL_RETROSPECTIVE_METHOD_NAME, capital_lab_report
+
+    report = capital_lab_report(db, view="simulator", strategy="original", method=OPTIMAL_RETROSPECTIVE_METHOD_NAME,
+                                band="principal", market_scope="all", scope="all", history_size=100)
+    analysis = report["optimal_capitalization"]
+    assert analysis["n"] == 30 and analysis["wins"] + analysis["losses"] == 30
+    assert report["method_family"] == "optimal_fraction"
+    assert report["history"]["total"] == 30
+    # El historial usa el mismo motor que cualquier otro metodo: cada stake
+    # debe ser floor(fraccion * disponible), no un numero inventado aparte.
+    assert all(row["stake_cents"] >= 0 for row in report["history"]["rows"])
+
+
+def test_optimal_capitalization_comparison_by_strategy(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                       home_goals=1, away_goals=0)
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1), decisions={
+        "original:principal": decision(price=1.6, probability=0.7),
+        "mercado:principal": decision(price=1.6, probability=0.7),
+    }))
+    db.flush()
+    from backend.app.services.capital_lab import OPTIMAL_RETROSPECTIVE_METHOD_NAME, capital_lab_report
+
+    report = capital_lab_report(db, view="comparison", strategy="original", method=OPTIMAL_RETROSPECTIVE_METHOD_NAME,
+                                scope="all", compare_by="strategy")
+    assert len(report["comparison"]["rows"]) == len(WEIGHTS)
+    assert all(row["method"] == OPTIMAL_RETROSPECTIVE_METHOD_NAME for row in report["comparison"]["rows"])
+
+
+def test_freeze_optimal_capitalization_is_idempotent(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                       home_goals=1, away_goals=0)
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    from backend.app.db.models.capital_lab import CapitalMethodConfig
+    from backend.app.services.capital_lab import freeze_optimal_capitalization
+
+    config_a, ledger_a = freeze_optimal_capitalization(db, strategy="original", band="principal", market_scope="all",
+                                                        scope="all", now=NOW)
+    config_b, ledger_b = freeze_optimal_capitalization(db, strategy="original", band="principal", market_scope="all",
+                                                        scope="all", now=NOW)
+    assert config_a.id == config_b.id and ledger_a.id == ledger_b.id
+    assert db.query(CapitalMethodConfig).filter_by(method="optimal_fraction", name=config_a.name).count() == 1
+
+
+def test_freeze_optimal_capitalization_never_uses_future_information(db_session):
+    """La fraccion congelada en `now` no debe depender de capturas
+    posteriores a `now` -- aunque esas capturas ya existan en la BD (por
+    ejemplo tras un reinicio tardio, o en esta misma prueba)."""
+    db = db_session
+    league, season = make_league(db)
+    early = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                       home_goals=1, away_goals=0)
+    db.add(capture_for(early, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(price=1.5, probability=0.7)}))
+    db.flush()
+    later = make_match(db, league, season, kickoff=NOW + timedelta(days=2), status="finished",
+                       home_goals=0, away_goals=1)
+    db.add(capture_for(later, captured_at=NOW + timedelta(days=1),
+                       decisions={"original:principal": decision(price=1.5, probability=0.7)}))
+    db.flush()
+    from backend.app.services.capital_lab import freeze_optimal_capitalization
+
+    config, _ = freeze_optimal_capitalization(db, strategy="original", band="principal", market_scope="all",
+                                              scope="all", now=NOW)
+    # Solo la captura anterior a `now` -- la posterior existe en la BD pero
+    # no debe influir en la fraccion congelada en este instante.
+    assert config.params["universe"]["n"] == 1

@@ -27,6 +27,7 @@ for (const [name, family] of Object.entries(METHOD_FAMILY)) (methodsByFamily[fam
 const familyLabel: Record<string, string> = {
   fixed: "A · Importe fijo", percent: "B · Porcentaje del capital disponible", reinvestment: "C · Reinversión de beneficios",
   reserve: "D · Capital protegido", kelly: "E · Kelly fraccionado",
+  optimal_fraction: "F · Capitalización Matemática Optimizada",
 };
 
 export default function Filters({filters, competitions, tab, customMethods}: {filters: CapitalFilters; competitions: Competition[]; tab: string; customMethods: string[]}) {

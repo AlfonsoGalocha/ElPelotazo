@@ -34,12 +34,20 @@ from backend.app.db.models.matches import Match
 from backend.app.db.models.modeling import Prediction
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.prediction.eligibility import observed_corner_total
-from backend.app.services import strategy_shadow
+from backend.app.services import capital_math, strategy_shadow
 from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS, REFERENCE_METHOD_SEEDS
 from backend.app.services.publication_service import selection_outcome
 
 DEFAULT_INITIAL_CAPITAL_CENTS = 30_000
 CAPITAL_LAB_ADVISORY_LOCK_ID = 391780241
+
+# Capitalizacion Matematica Optimizada: identificador reservado para "calcula
+# la fraccion optima ahora mismo, sobre los filtros activos" -- nunca una
+# fila real de `CapitalMethodConfig` (esas se generan solo al congelar, ver
+# `freeze_optimal_capitalization`, con nombres propios que SI resuelven por
+# el camino normal de `resolve_method_config`).
+OPTIMAL_RETROSPECTIVE_METHOD_NAME = "optima_retrospectiva"
+SENSITIVITY_HYPOTHETICAL_RATES = (0.60, 0.65, 0.70, 0.72, 0.73, 0.735, 0.74, 0.75, 0.77, 0.80)
 
 
 def _market_scope_matches(market, scope):
@@ -379,6 +387,122 @@ def replay_historical(db, *, strategy, method, params, band="principal", market_
     result.tickets = list(pending.values())
     result.fixtures_considered = len(rows)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Capitalizacion Matematica Optimizada: calcula, sobre las mismas decisiones
+# ya congeladas que usa `replay_historical`, la fraccion constante que habria
+# maximizado el crecimiento compuesto -- nunca una fuente de datos nueva.
+# ---------------------------------------------------------------------------
+
+def _strategy_price_outcome_pairs(db, *, strategy, band="principal", market_scope="all", scope="primary",
+                                  market=None, competition=None, period=None, round_number=None, cohort="all",
+                                  date_from=None, date_to=None, as_of=None):
+    """Mismos filtros y misma fuente (`strategy_shadow.strategy_report`) que
+    `replay_historical` -- garantiza paridad exacta con el Laboratorio de
+    Estrategias (spec 6). Solo decisiones YA liquidadas (won/lost/void):
+    el calculo retrospectivo nunca usa una operacion pendiente, porque su
+    resultado todavia no existe -- no se inventa.
+
+    `as_of`: si se da, excluye decisiones congeladas DESPUES de ese instante
+    -- necesario para `freeze_optimal_capitalization` (spec 11.B: "no
+    introducir informacion futura en experimentos prospectivos"), donde
+    `now` puede ser (en pruebas, o tras un reinicio tardio) anterior a
+    capturas que ya existen en la base de datos."""
+    report = strategy_shadow.strategy_report(
+        db, band=band, competition=competition, scope=scope, market=market, strategy=strategy,
+        date_from=date_from, date_to=date_to, cohort=cohort, period=period, round_number=round_number,
+        history_limit=None,
+    )
+    as_of_iso = as_of.isoformat() + "Z" if as_of else None
+    pairs = []
+    for row in report["history"]:
+        if as_of_iso and row["capture"] > as_of_iso:
+            continue
+        decision = row["decisions"].get(strategy)
+        if not decision or not _market_scope_matches(decision["market"], market_scope):
+            continue
+        outcome = decision["outcome"]
+        if outcome in ("pending", "unverified"):
+            continue
+        pairs.append((decision["price"], outcome))
+    return pairs
+
+
+def compute_optimal_capitalization(db, *, strategy, band="principal", market_scope="all", scope="primary",
+                                   competition=None, period=None, round_number=None, cohort="all",
+                                   date_from=None, date_to=None, initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CENTS,
+                                   bankroll_mode="cumulative"):
+    """Devuelve (ReplayResult, analisis) -- el replay usa EXACTAMENTE el
+    motor de porcentaje ya existente (`size_percent`, via el alias
+    `optimal_fraction` en `METHOD_SIZERS`) con la fraccion recien calculada,
+    para que Historial/gráfica de evolucion cronologica sean el mismo camino
+    de codigo que cualquier otro metodo -- nunca un motor nuevo."""
+    pairs = _strategy_price_outcome_pairs(
+        db, strategy=strategy, band=band, market_scope=market_scope, scope=scope, competition=competition,
+        period=period, round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
+    )
+    optimization = capital_math.optimize_fraction(pairs)
+    fraction = optimization.fraction or 0.0
+    replay = replay_historical(
+        db, strategy=strategy, method="optimal_fraction", params={"fraction": fraction}, band=band,
+        market_scope=market_scope, initial_capital_cents=initial_capital_cents, scope=scope, competition=competition,
+        period=period, round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
+        bankroll_mode=bankroll_mode,
+    )
+    settled_prices = [price for price, outcome in pairs if outcome in ("won", "lost")]
+    mean_price = statistics.mean(settled_prices) if settled_prices else None
+    analysis = {
+        "fraction": optimization.fraction, "p_hat": optimization.p_hat, "n": optimization.n,
+        "wins": optimization.wins, "losses": optimization.losses, "voids": optimization.voids,
+        "mean_price": mean_price, "degenerate": optimization.degenerate,
+        "breakeven_fixed": capital_math.breakeven_fixed(mean_price) if mean_price else None,
+        "breakeven_compound": capital_math.breakeven_compound(fraction, pairs) if optimization.fraction else None,
+        "curve": capital_math.capitalization_curve(pairs, initial_capital_cents) if pairs else [],
+        "sensitivity": capital_math.sensitivity_scenarios(
+            pairs, fraction, initial_capital_cents, list(SENSITIVITY_HYPOTHETICAL_RATES),
+        ) if pairs and optimization.fraction else {},
+    }
+    return replay, analysis
+
+
+def freeze_optimal_capitalization(db, *, strategy, band="principal", market_scope="all", scope="primary",
+                                  competition=None, period=None, round_number=None, cohort="all", date_from=None,
+                                  date_to=None, initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CENTS,
+                                  bankroll_mode="cumulative", now=None):
+    """Validacion prospectiva virtual (spec 11.B): congela la fraccion optima
+    calculada EN ESTE INSTANTE como una `CapitalMethodConfig` normal (nunca
+    retroactiva, nunca recalculada despues) y le crea un ledger propio --
+    reutiliza integramente `create_custom_config`/`create_custom_ledger`, el
+    mismo camino que cualquier configuracion personalizada existente."""
+    now = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    pairs = _strategy_price_outcome_pairs(
+        db, strategy=strategy, band=band, market_scope=market_scope, scope=scope, competition=competition,
+        period=period, round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to, as_of=now,
+    )
+    optimization = capital_math.optimize_fraction(pairs)
+    fraction = optimization.fraction or 0.0
+    name = f"optima_{strategy}_{band}_{market_scope}_{now:%Y%m%dT%H%M}"
+    existing = db.query(CapitalMethodConfig).filter_by(method="optimal_fraction", name=name).one_or_none()
+    if existing is not None:
+        # Idempotente de verdad (spec 13): pulsar "congelar" dos veces en el
+        # mismo minuto nunca lanza un error de restriccion unica al usuario.
+        ledger = db.query(CapitalLabLedger).filter_by(
+            mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy, band=band, market_scope=market_scope,
+            method_config_id=existing.id, scope_key="",
+        ).one()
+        return existing, ledger
+    config = create_custom_config(db, method="optimal_fraction", name=name, params={
+        "fraction": fraction, "computed_at": now.isoformat(),
+        "universe": {"n": optimization.n, "wins": optimization.wins, "losses": optimization.losses,
+                    "p_hat": optimization.p_hat, "degenerate": optimization.degenerate, "scope": scope,
+                    "competition": competition, "period": period, "cohort": cohort},
+    }, now=now)
+    ledger = create_custom_ledger(
+        db, config=config, strategy=strategy, band=band, market_scope=market_scope, bankroll_mode=bankroll_mode,
+        initial_capital_cents=initial_capital_cents, now=now,
+    )
+    return config, ledger
 
 
 # ---------------------------------------------------------------------------
@@ -819,30 +943,61 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
                        date_from=None, date_to=None, compare_by=None, seed=7, n_paths=10_000,
                        history_search="", history_status=None, history_sort="kickoff", history_direction="desc",
                        history_page=1, history_size=25):
-    config = resolve_method_config(db, method)
+    optimal_analysis = None
 
-    if mode == "prospective":
-        ledger = db.query(CapitalLabLedger).filter_by(
-            mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy, band=band, market_scope=market_scope,
-            method_config_id=config.id, scope_key="",
-        ).one_or_none()
-        tickets = _tickets_from_ledger(db, ledger) if ledger else []
-        equity_curve = _equity_curve_from_tickets(tickets)
-        available = ledger.available_cents if ledger else initial_capital_cents
-        committed = ledger.committed_cents if ledger else 0
-        reserve = ledger.protected_reserve_cents if ledger else 0
-        initial = ledger.initial_capital_cents if ledger else initial_capital_cents
-    else:
-        replay = replay_historical(
-            db, strategy=strategy, method=config.method, params=config.params, band=band, market_scope=market_scope,
-            initial_capital_cents=initial_capital_cents, scope=scope, competition=competition, period=period,
-            round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
-            bankroll_mode=bankroll_mode,
+    if method == OPTIMAL_RETROSPECTIVE_METHOD_NAME:
+        if mode == "prospective":
+            # El identificador generico "calcula ahora" nunca tiene un
+            # ledger propio -- hay que congelar una configuracion concreta
+            # primero (ver POST /optimal-fraction/freeze); eso si resuelve
+            # por el camino normal, con su propio nombre.
+            return {
+                "mode": mode, "bankroll_mode": bankroll_mode, "strategy": strategy, "method": method, "band": band,
+                "market_scope": market_scope, "method_family": "optimal_fraction", "is_stress_test": False,
+                "summary": summarize([], [], initial_capital_cents, initial_capital_cents, 0, 0),
+                "history": capital_lab_history([], page=1, page_size=history_size),
+                "needs_freeze": True,
+                "custom_methods": sorted({item.name for item in db.query(CapitalMethodConfig.name).filter(
+                    CapitalMethodConfig.is_reference.is_(False), CapitalMethodConfig.retired_at.is_(None))}),
+            }
+        replay, optimal_analysis = compute_optimal_capitalization(
+            db, strategy=strategy, band=band, market_scope=market_scope, scope=scope, competition=competition,
+            period=period, round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
+            initial_capital_cents=initial_capital_cents, bankroll_mode=bankroll_mode,
         )
         tickets, equity_curve = replay.tickets, replay.equity_curve
         available, committed, reserve, initial = (
             replay.available_cents, replay.committed_cents, replay.protected_reserve_cents, replay.initial_capital_cents,
         )
+        config_method_family, config_is_stress_test, config_id = "optimal_fraction", False, None
+        config_params = {"fraction": optimal_analysis["fraction"] or 0.0}
+    else:
+        config = resolve_method_config(db, method)
+        config_method_family, config_is_stress_test, config_id = config.method, config.is_stress_test, config.id
+        config_params = config.params
+
+        if mode == "prospective":
+            ledger = db.query(CapitalLabLedger).filter_by(
+                mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy, band=band,
+                market_scope=market_scope, method_config_id=config.id, scope_key="",
+            ).one_or_none()
+            tickets = _tickets_from_ledger(db, ledger) if ledger else []
+            equity_curve = _equity_curve_from_tickets(tickets)
+            available = ledger.available_cents if ledger else initial_capital_cents
+            committed = ledger.committed_cents if ledger else 0
+            reserve = ledger.protected_reserve_cents if ledger else 0
+            initial = ledger.initial_capital_cents if ledger else initial_capital_cents
+        else:
+            replay = replay_historical(
+                db, strategy=strategy, method=config.method, params=config.params, band=band, market_scope=market_scope,
+                initial_capital_cents=initial_capital_cents, scope=scope, competition=competition, period=period,
+                round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
+                bankroll_mode=bankroll_mode,
+            )
+            tickets, equity_curve = replay.tickets, replay.equity_curve
+            available, committed, reserve, initial = (
+                replay.available_cents, replay.committed_cents, replay.protected_reserve_cents, replay.initial_capital_cents,
+            )
 
     if view == "export":
         page = capital_lab_history(tickets, search=history_search, status=history_status, sort=history_sort,
@@ -851,7 +1006,7 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
 
     payload = {
         "mode": mode, "bankroll_mode": bankroll_mode, "strategy": strategy, "method": method, "band": band,
-        "market_scope": market_scope, "method_family": config.method, "is_stress_test": config.is_stress_test,
+        "market_scope": market_scope, "method_family": config_method_family, "is_stress_test": config_is_stress_test,
         "summary": summarize(tickets, equity_curve, initial, available, committed, reserve),
         # El historial completo (spec 13) se muestra siempre, en cualquier
         # pestaña -- no solo en "Simulador" -- igual que la disposicion de
@@ -874,6 +1029,8 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
                                 for team in (match.home_team, match.away_team)]
     payload["custom_methods"] = sorted({item.name for item in db.query(CapitalMethodConfig.name).filter(
         CapitalMethodConfig.is_reference.is_(False), CapitalMethodConfig.retired_at.is_(None))})
+    if optimal_analysis is not None:
+        payload["optimal_capitalization"] = optimal_analysis
     if view in ("simulator", "evolution"):
         if mode == "historical":
             payload["chart_curve"] = replay.accounting_curve
@@ -894,12 +1051,28 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
         if view == "evolution":
             payload["equity_curve"] = equity_curve
     elif view == "comparison":
-        others = (strategy_shadow.WEIGHTS if compare_by == "strategy" else
-                  [s["name"] for s in REFERENCE_METHOD_SEEDS])
+        others = (list(strategy_shadow.WEIGHTS) if compare_by == "strategy" else
+                  [s["name"] for s in REFERENCE_METHOD_SEEDS] + [OPTIMAL_RETROSPECTIVE_METHOD_NAME])
         rows = []
         for other in others:
             other_strategy = strategy if compare_by != "strategy" else other
             other_method = other if compare_by != "strategy" else method
+            if other_method == OPTIMAL_RETROSPECTIVE_METHOD_NAME:
+                # La fraccion optima depende de la estrategia/filtros concretos
+                # -- siempre se recalcula por fila, nunca se reutiliza una
+                # config estatica (no la hay para este metodo).
+                if mode == "prospective":
+                    row_summary = summarize([], [], initial_capital_cents, initial_capital_cents, 0, 0)
+                else:
+                    other_replay, _ = compute_optimal_capitalization(
+                        db, strategy=other_strategy, band=band, market_scope=market_scope, scope=scope,
+                        competition=competition, period=period, round_number=round_number, cohort=cohort,
+                        date_from=date_from, date_to=date_to, initial_capital_cents=initial_capital_cents,
+                        bankroll_mode=bankroll_mode,
+                    )
+                    row_summary = other_replay.summary()
+                rows.append({"strategy": other_strategy, "method": other_method, **row_summary})
+                continue
             other_config = resolve_method_config(db, other_method)
             if mode == "prospective":
                 other_ledger = db.query(CapitalLabLedger).filter_by(
@@ -932,14 +1105,14 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
         }
     elif view == "risk":
         payload["risk"] = risk_simulation(
-            db, strategy=strategy, method=config.method, params=config.params, band=band, market_scope=market_scope,
-            initial_capital_cents=initial_capital_cents, scope=scope, period=period, competition=competition,
-            cohort=cohort, seed=seed, n_paths=n_paths,
+            db, strategy=strategy, method=config_method_family, params=config_params, band=band,
+            market_scope=market_scope, initial_capital_cents=initial_capital_cents, scope=scope, period=period,
+            competition=competition, cohort=cohort, seed=seed, n_paths=n_paths,
         )
     elif view == "live":
         live_ledger = ledger if mode == "prospective" else None
         related = db.query(CapitalLabLedger).filter_by(mode="prospective", bankroll_mode=bankroll_mode,
-            strategy=strategy, band=band, market_scope=market_scope, method_config_id=config.id).order_by(
+            strategy=strategy, band=band, market_scope=market_scope, method_config_id=config_id).order_by(
                 CapitalLabLedger.created_at.desc(), CapitalLabLedger.id.desc()).all() if mode == "prospective" else []
         from sqlalchemy import func
 
