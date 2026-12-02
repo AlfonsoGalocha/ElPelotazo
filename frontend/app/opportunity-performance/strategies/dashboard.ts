@@ -8,11 +8,11 @@ export const labels: Record<string, string> = {
   mixta_20_80: "Mezcla 20/80", mercado: "Mercado independiente",
 };
 export const short = ["Original", "Corregida", "80/20", "65/35", "50/50", "35/65", "20/80", "Mercado"];
-export const tabs = {results: "Resultados", comparison: "Comparativa", evolution: "Evolución",
+export const tabs = {upcoming: "Próximos partidos", results: "Resultados", history: "Historial", comparison: "Comparativa", evolution: "Evolución",
   markets: "Análisis por mercado", calibration: "Calibración"};
 export type View = keyof typeof tabs;
 export type Search = StrategyFilters & {
-  tab?: View; focus?: string; history_search?: string; history_market?: string; history_outcome?: string;
+  tab?: View; focus?: string; upcoming_page?: string; history_search?: string; history_market?: string; history_outcome?: string;
   history_sort?: string; history_direction?: string; history_page?: string; history_size?: string;
   compare_sort?: string; compare_direction?: string;
 };
@@ -54,13 +54,13 @@ export function reportQuery(search: Search, view: View | "export", focus: string
   const period = search.period === "latest_round" || search.period === "weekend" ? "weekend" :
     search.period === "round" ? "round" :
     search.period === "custom" || (!search.period && (search.date_from || search.date_to || search.cohort)) ? "custom" : "season";
-  const values = {band: search.band, competition: search.competition, scope: search.scope, strategy: search.strategy,
+  const values = {band: search.band, competition: search.competition, scope: search.scope, strategy: view === "upcoming" ? undefined : search.strategy,
     cohort: search.cohort, market: search.market, period: period === "custom" ? undefined : period,
     round_number: period === "round" ? search.round_number : undefined,
     date_from: period === "custom" ? search.date_from : undefined, date_to: period === "custom" ? search.date_to : undefined,
     history_search: search.history_search, history_market: search.history_market, history_outcome: search.history_outcome,
     history_sort: search.history_sort, history_direction: search.history_direction,
-    history_page: search.history_page, history_size: search.history_size, focus, view};
+    history_page: search.history_page, history_size: search.history_size, focus, view: view === "upcoming" ? "comparison" : view === "history" ? "results" : view};
   return {query: new URLSearchParams(Object.entries(values).filter((entry): entry is [string, string] =>
     typeof entry[1] === "string" && entry[1] !== "")), period};
 }

@@ -1,0 +1,93 @@
+body:has(.lab-shell) { background: #0b0e1c; }
+main:has(> div > .lab-shell) > div { max-width: none; padding: 0 24px 24px; }
+body:has(.lab-shell) aside { background: linear-gradient(165deg,#111429 60%,#1d1037); border-color:#34324f; }
+body:has(.lab-shell) aside a[aria-current="page"] { background:linear-gradient(100deg,#401772,#6224a2); box-shadow:inset 0 0 0 1px #8660bf70; color:#fff; }
+body:has(.lab-shell) aside a[aria-current="page"] svg {color:#eddcff}
+.lab-shell { --lab-line:#403858; --lab-ink:#f1f5f9; --lab-muted:#adb4ca; display:flex; flex-direction:column; gap:20px; color:var(--lab-ink); min-width:0; }
+.lab-hero { position:relative; isolation:isolate; min-height:114px; padding:10px 0 13px 4px; }
+.lab-hero::before { content:""; position:absolute; z-index:-1; inset:0 -24px 0 24%; background:linear-gradient(90deg,#0b0e1c 0%,transparent 42%),linear-gradient(0deg,#0b0e1c,transparent 37%),url("/strategy-stadium.webp") right center / auto 240% no-repeat; pointer-events:none; }
+.lab-breadcrumb { font-size:12px; color:#d5cdec; }
+.lab-breadcrumb span { padding:0 6px; color:#9c85cd; }
+.lab-heading { display:flex; align-items:center; gap:16px; margin-top:7px; }
+.lab-heading h1 { font-size:clamp(23px,2.1vw,38px); line-height:1.08; font-weight:750; letter-spacing:-.025em; }
+.lab-heading p { margin-top:5px; color:#c4c6df; font-size:15px; }
+.lab-flask,.lab-strategy-icon { display:grid; place-items:center; flex:none; width:59px; height:59px; background:linear-gradient(140deg,#331461,#7222b1); color:#e7d2ff; }
+.lab-flask { border-radius:50%; }.lab-flask svg,.lab-strategy-icon svg { width:32px;height:32px; }
+.lab-filters { border:1px solid #2b2b48; border-radius:13px; padding:8px; background:#15182b; margin-top:-17px; }
+.lab-filter-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)) auto auto; gap:8px; }
+.lab-field,.lab-reset,.lab-apply { display:flex; align-items:center; gap:7px; min-height:40px; border:1px solid #403d60; border-radius:9px; background:linear-gradient(155deg,#23243c,#171a30); padding:0 9px; min-width:0; }
+.lab-field svg,.lab-apply svg { width:17px;height:17px; flex:none; color:#c8b9e8; }
+.lab-field select,.lab-extra input { color:inherit; width:100%; min-width:0; background:#1b1e33; font-size:13px; }
+.lab-extra {display:inline-flex;align-items:center;gap:8px;margin:8px 0 0;font-size:13px;color:var(--lab-muted)}
+.lab-extra input {border:1px solid var(--lab-line);border-radius:6px;padding:4px 8px;width:auto}
+.lab-apply,.lab-strategy-selector a[aria-current="page"] { background:linear-gradient(155deg,#7435c4,#481376 52%,#6e25b5); border:1px solid #a369e4; color:white; box-shadow:inset 0 0 10px #ae64ff36; font-weight:650; }
+.lab-apply {font-size:13px;justify-content:center;white-space:nowrap;padding-inline:12px}
+.lab-strategy-selector {display:grid;grid-template-columns:repeat(8,minmax(90px,1fr));gap:12px;overflow-x:auto;padding:2px 0}
+.lab-strategy-selector a {text-align:center;white-space:nowrap;border:1px solid #474466;background:linear-gradient(160deg,#1b1c34,#14172b);border-radius:9px;padding:9px 10px;font-size:14px;transition:background .18s,border-color .18s}
+.lab-strategy-selector a:hover,.lab-secondary-nav a:hover,.lab-panel footer a:hover {border-color:#a769e4;color:white}
+.lab-secondary-nav {display:flex;gap:7px;overflow-x:auto;padding-bottom:3px}
+.lab-secondary-nav a {display:flex;align-items:center;gap:5px;flex:none;border:1px solid #33304b;border-radius:6px;padding:5px 8px;color:#b5b6d0;font-size:12px}
+.lab-secondary-nav svg {width:14px;height:14px}.lab-secondary-nav a[aria-current="page"] {background:#302049;color:#f5eaff;border-color:#60428a}
+.lab-secondary-footer {order:10}
+.lab-overview {display:grid;gap:24px;min-width:0}
+.lab-summary {display:grid;grid-template-columns:1.55fr 1fr 1fr .85fr 1fr;align-items:stretch;border:1px solid #654f89;border-radius:15px;padding:20px 14px;background:radial-gradient(ellipse at 86% 30%,#3b245866,transparent 45%),linear-gradient(105deg,#251b3b,#171931 56%,#271b3d); }
+.lab-summary>div,.lab-summary dl {display:flex;align-items:center;min-width:0;gap:12px;padding:0 clamp(8px,1.3vw,24px)}
+.lab-summary dl {border-left:1px solid #574c75}
+.lab-summary dl>svg {width:31px;height:31px;flex:none;color:#bca2f2}
+.lab-summary dl:nth-child(-n+4)>svg {color:#22e6a0}
+.lab-summary h2 {font-size:clamp(20px,1.55vw,31px);font-weight:730;line-height:1.15}
+.lab-summary p,.lab-summary dt,.lab-summary dl span {font-size:13px;color:#d2c9e6}
+.lab-summary p {margin-top:5px}.lab-summary dl span {font-size:11px}.lab-summary dd {font-size:clamp(21px,1.7vw,34px);line-height:1.2;font-weight:720;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lab-positive,.lab-shell .text-emerald-400 {color:#22e6a0}.lab-shell .text-red-400 {color:#ff657a}
+.lab-strategy-icon {border-radius:13px}
+.lab-panels {display:grid;grid-template-columns:minmax(0,.93fr) minmax(0,1.07fr);gap:20px}
+.lab-panel {min-width:0;display:flex;flex-direction:column;min-height:402px;border:1px solid #5b497d;border-radius:15px;background:radial-gradient(ellipse at top,#3825539c,transparent 70%),linear-gradient(145deg,#191a33,#111426);overflow:hidden}
+.lab-panel h2 {display:flex;align-items:center;gap:10px;padding:14px 17px;border-bottom:1px solid #413759;font-size:clamp(17px,1.2vw,24px);font-weight:680;line-height:1.2}
+.lab-panel h2 svg {width:24px;height:24px;color:#d3bee9;flex:none}
+.lab-panel footer {margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 15px;border-top:1px solid #413759;font-size:12px;color:#cbd0e1}
+.lab-panel footer a {display:inline-flex;align-items:center;gap:7px;border:1px solid #6f5599;border-radius:8px;background:#282044;padding:8px 10px;color:#f1e8ff}
+.lab-panel footer svg {width:16px;height:16px;flex:none}
+.lab-picks {margin:0 14px;padding:0}
+.lab-picks li+li,.lab-history-preview tbody tr+tr {border-top:1px solid #34314c}
+.lab-pick {padding:8px 2px;display:grid;align-items:center;grid-template-columns:minmax(84px,.72fr) minmax(0,1.5fr) auto;gap:9px;font-size:13px}
+.lab-pick:hover,.lab-history-preview tbody tr:hover {background:#9e68e00c}
+.lab-league {display:grid;gap:2px;color:#e3def2;font-size:12px;font-weight:600}
+.lab-league time,.lab-match small {color:var(--lab-muted);font-size:11px}
+.lab-match,.lab-crests {display:flex;align-items:center;gap:5px;min-width:0}
+.lab-crests {gap:2px;flex:none}.lab-crests:empty {display:none}.lab-match strong {display:block;font-weight:640;line-height:1.2}
+.lab-match span:not(.lab-crests),.lab-match small {display:block;margin-top:3px}
+.lab-pick-prices {display:flex;border:1px solid #474360;border-radius:9px;padding:5px 4px;background:#252640;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lab-pick-prices div {padding:0 7px}.lab-pick-prices div+div {border-left:1px solid #474360}.lab-pick-prices dt {font-size:10px;color:#c9c4dd}.lab-pick-prices dd {font-weight:660}
+.lab-history-preview {padding:0 12px}.lab-history-preview table {width:100%;text-align:left;font-size:12px;font-variant-numeric:tabular-nums}
+.lab-history-preview th,.lab-history-preview td {padding:9px 5px}
+.lab-history-preview th {color:#ddd7ed;font-size:11px;border-bottom:1px solid #413759}
+.lab-history-preview td:not(:nth-child(2)):not(:nth-child(3)) {white-space:nowrap}
+.lab-history-preview .lab-crests {gap:0}.lab-history-preview .lab-crests>* {width:17px;height:17px}
+.lab-empty {display:grid;justify-items:center;align-content:center;min-height:220px;flex:1;gap:8px;padding:20px;text-align:center}
+.lab-empty svg {width:28px;height:28px;color:#b494eb}.lab-empty p {font-weight:620}.lab-empty span {font-size:13px;color:var(--lab-muted)}
+@media(max-width:1400px) {.lab-filter-grid{gap:6px}.lab-field{padding-inline:6px}.lab-summary dl>svg{width:24px;height:24px}.lab-summary>div,.lab-summary dl{gap:8px}.lab-pick .lab-crests>*{width:19px;height:19px}}
+@media(max-width:1120px) {.lab-filter-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.lab-reset{justify-content:center}.lab-panels{grid-template-columns:1fr}.lab-summary{grid-template-columns:1.3fr repeat(4,1fr)}.lab-summary dl>svg{display:none}}
+@media(max-width:680px) {
+ main:has(> div > .lab-shell)>div{padding-inline:12px}.lab-shell{gap:13px}.lab-hero::before{inset-inline:6% -12px;opacity:.6;background-size:auto 155%}.lab-hero{min-height:108px;padding-top:12px}.lab-heading{gap:9px}.lab-heading p{font-size:12px}.lab-flask{width:43px;height:43px}.lab-flask svg{width:25px;height:25px}
+ .lab-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.lab-filters{margin-top:-13px}.lab-strategy-selector{gap:6px}
+ .lab-summary{grid-template-columns:1fr 1fr;padding:10px;gap:8px}.lab-summary>div,.lab-summary>dl{padding:7px}.lab-summary .lab-identity{grid-column:1/-1;border-bottom:1px solid #574c75}.lab-summary dl{border:0}.lab-summary dl>svg{display:block;width:21px;height:21px}.lab-strategy-icon{width:40px;height:40px}.lab-strategy-icon svg{width:23px;height:23px}
+ .lab-overview,.lab-panels{gap:14px}.lab-panel{min-height:0}.lab-panel h2{padding:12px}.lab-panel footer{padding:10px 12px}.lab-picks{margin-inline:9px}.lab-pick{grid-template-columns:minmax(0,1fr) auto}.lab-league{grid-column:1/-1;display:flex;justify-content:space-between}.lab-pick-prices div{padding-inline:5px}
+ .lab-history-preview thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.lab-history-preview tr{display:grid;grid-template-columns:1.35fr .8fr .6fr 1fr;align-items:center;padding:6px 0}.lab-history-preview td{padding:3px 4px}.lab-history-preview td:nth-child(2){grid-column:1/-1;order:-2}.lab-history-preview td:nth-child(3){grid-column:1/-1;order:-1}.lab-history-preview td:last-child{text-align:right}
+}
+/* Blend the artwork at its actual edges, regardless of viewport width. */
+.lab-hero::before {
+  background:linear-gradient(0deg,#0b0e1c,transparent 34%),url("/strategy-stadium.webp") right center / auto 200% no-repeat;
+  mask-image:linear-gradient(90deg,transparent 26%,#000 68%);
+}
+.lab-shell .text-amber-300 {color:#ffd27d}
+@media(min-width:1121px) {
+  body:has(.lab-shell) aside {
+    background:linear-gradient(180deg,#111429 66%,#1a1135 80%,#150e2aea 100%),url("/strategy-stadium.webp") 83% bottom / auto 190px no-repeat;
+  }
+  .lab-history-preview table {font-size:13px}
+  .lab-history-preview th {font-size:12px}
+  .lab-pick {padding-block:10px;font-size:14px}
+}
+@media(max-width:680px) {
+  .lab-hero::before {background-size:auto 155%;mask-image:linear-gradient(90deg,transparent 23%,#000 92%)}
+}

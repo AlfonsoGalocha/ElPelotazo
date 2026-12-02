@@ -1,0 +1,105 @@
+import Link from "next/link";
+import {ArrowRight, CalendarDays, Coins, Flag, FlaskConical, Layers3, Target, TrendingUp} from "lucide-react";
+import CompetitionBadge from "@/components/CompetitionBadge";
+import TeamLogo from "@/components/TeamLogo";
+import {getMatch, type ShadowEconomics} from "@/lib/api";
+import {formatMatchDateTime} from "@/lib/dates";
+import {MARKET_DISPLAY_NAMES, type Competition, type Match} from "@/types";
+import {labels, money, number, outcomes, rate, tone, url, type Dashboard, type Search} from "./dashboard";
+
+const shortDate = (time: string) => formatMatchDateTime(time, {day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"});
+const market = (code: string) => MARKET_DISPLAY_NAMES[code] ?? code;
+const descriptions: Record<string, string> = {
+  original: "Probabilidad original del modelo",
+  corregida: "Probabilidad ajustada con la calibración disponible",
+  mercado: "Referencia independiente de mercado sin margen",
+};
+
+export function FootballHeader() {
+  return <header className="lab-hero">
+    <Link href="/model" className="lab-breadcrumb">‹ Inteligencia Artificial <span>›</span> Laboratorio de estrategias</Link>
+    <div className="lab-heading">
+      <span className="lab-flask"><FlaskConical aria-hidden/></span>
+      <div><h1>Laboratorio de estrategias</h1><p>Resultados y selecciones de cada estrategia</p></div>
+    </div>
+  </header>;
+}
+
+function Summary({stats, focus}: {stats: ShadowEconomics; focus: string}) {
+  const pending = stats.selections - stats.settled - stats.void;
+  const [, model, reference] = focus.split("_");
+  return <section className="lab-summary" aria-label="Indicadores de la estrategia">
+    <div className="lab-identity"><span className="lab-strategy-icon"><Layers3 aria-hidden/></span>
+      <div><h2>{labels[focus]}</h2><p>{descriptions[focus] ?? `${model} % modelo original · ${reference} % mercado`}</p></div>
+    </div>
+    <dl><Target aria-hidden/><div><dt>Acierto</dt><dd className={stats.settled ? "lab-positive" : ""}>{rate(stats.accuracy)}</dd>
+      <span>{stats.wins} aciertos · {stats.losses} fallos</span></div></dl>
+    <dl><Coins aria-hidden/><div><dt>Beneficio virtual</dt><dd className={tone(stats.settled ? stats.profit_cents : null)}>{money(stats.settled ? stats.profit_cents : null)}</dd></div></dl>
+    <dl><TrendingUp aria-hidden/><div><dt>ROI</dt><dd className={tone(stats.roi)}>{rate(stats.roi)}</dd></div></dl>
+    <dl><Layers3 aria-hidden/><div><dt>Selecciones</dt><dd>{stats.selections}</dd><span>{stats.settled} liquidadas{pending ? ` · ${pending} pendientes` : ""}{stats.void ? ` · ${stats.void} anuladas` : ""}</span></div></dl>
+  </section>;
+}
+
+function Crests({teams}: {teams: {name: string; logo_url: string | null}[]}) {
+  return <span className="lab-crests">{teams.map((team, index) => team.logo_url &&
+    <TeamLogo size="sm" key={index} name={team.name} logoUrl={team.logo_url}/>)}</span>;
+}
+const teamsFor = (match?: Match) => match ? [match.home_team, match.away_team].map(team => ({name: team.canonical_name, logo_url: team.logo_url})) : [];
+
+export default async function ResultsOverview({report, stats, focus, search, competitions}: {
+  report: Dashboard; stats: ShadowEconomics; focus: string; search: Search; competitions: Competition[];
+}) {
+  const upcoming = (report.upcoming ?? []).filter(row => row.kickoff && Date.parse(row.kickoff) > Date.now() && row.decisions[focus])
+    .sort((a, b) => Date.parse(a.kickoff!) - Date.parse(b.kickoff!));
+  const picks = upcoming.slice(0, 5);
+  const upcomingIds = new Set(upcoming.map(row => row.match_id));
+  const history = (report.selection_history?.rows ?? []).filter(row => !upcomingIds.has(row.match_id)).slice(0, 5);
+  const matches = new Map(await Promise.all([...new Set([...picks, ...history].map(row => row.match_id))].map(async id =>
+    [id, await getMatch(id).catch(() => undefined)] as const)));
+  const historyUrl = url({...search, tab: "history", history_page: undefined});
+  const upcomingUrl = url({...search, tab: "upcoming", upcoming_page: undefined});
+  const historyTotal = report.selection_history?.total ?? stats.selections;
+  return <div className="lab-overview">
+    <Summary stats={stats} focus={focus}/>
+    <div className="lab-panels">
+      <section className="lab-panel">
+        <h2><CalendarDays aria-hidden/>Próximas selecciones ({upcoming.length})</h2>
+        {picks.length ? <ul className="lab-picks">{picks.map(row => {
+          const pick = row.decisions[focus]!;
+          const match = matches.get(row.match_id);
+          const competition = competitions.find(item => item.code === row.league);
+          return <li key={row.match_id}><Link href={`/matches/${row.match_id}`} prefetch={false} className="lab-pick">
+            <div className="lab-league"><CompetitionBadge name={competition?.name ?? row.league ?? ""} country={competition?.country}/>
+              <time dateTime={row.kickoff}>{shortDate(row.kickoff!)}</time></div>
+            <div className="lab-match"><Crests teams={teamsFor(match)}/><div><strong>{row.match}</strong>
+              <span>{market(pick.market)}</span><small>{match?.status === "live" ? "En directo · corte guardado" : "Corte confirmado"}</small></div></div>
+            <dl className="lab-pick-prices"><div><dt>Prob.</dt><dd>{rate(pick.probability)}</dd></div><div><dt>Cuota</dt><dd>{number(pick.price, 2)}</dd></div></dl>
+          </Link></li>;
+        })}</ul> : <div className="lab-empty"><CalendarDays aria-hidden/><p>Sin próximas selecciones confirmadas</p>
+          <span>Por ahora, esta estrategia no tiene selecciones capturadas para los filtros activos.</span></div>}
+        <footer><span>{upcoming.length > picks.length ? `Mostrando ${picks.length} de ${upcoming.length}` : "Ventana desde 5 h antes del inicio"}</span>
+          <Link href={upcomingUrl} prefetch={false}>Ver próximos partidos <ArrowRight aria-hidden/></Link></footer>
+      </section>
+      <section className="lab-panel">
+        <h2><Flag aria-hidden/>Historial de selecciones ({historyTotal})</h2>
+        {history.length ? <div className="lab-history-preview">
+          <table><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
+          <tbody>{history.map(row => {
+            const result = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
+            const match = matches.get(row.match_id);
+            const score = match?.status === "finished" && match.home_goals != null && match.away_goals != null ? ` · ${match.home_goals}–${match.away_goals}` : "";
+            return <tr key={row.match_id}>
+              <td><time dateTime={row.kickoff}>{shortDate(row.kickoff)}</time></td>
+              <td><Link href={`/matches/${row.match_id}`} prefetch={false} className="lab-match"><Crests teams={row.teams}/><div><strong>{row.match}</strong>
+                <small className={result[1]}>{result[0]}{score}</small></div></Link></td>
+              <td>{market(row.market)}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
+              <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
+            </tr>;
+          })}</tbody></table>
+        </div> : <div className="lab-empty"><Flag aria-hidden/><p>Sin selecciones en este periodo</p><span>Prueba otro periodo, mercado o rango de cuota.</span></div>}
+        <footer><span>Mostrando {history.length} de {historyTotal} selecciones</span>
+          <Link href={historyUrl} prefetch={false}>Ver historial completo <ArrowRight aria-hidden/></Link></footer>
+      </section>
+    </div>
+  </div>;
+}

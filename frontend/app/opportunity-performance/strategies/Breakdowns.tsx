@@ -73,10 +73,10 @@ export function MarketBreakdown({stats, names, search}: {
   const sections = [
     {title: "Por mercado", label: "Mercado", rows: stats.by_market,
       display: (key: string) => MARKET_DISPLAY_NAMES[key] ?? key,
-      link: (key: string) => url({...search, tab: "results", history_market: key, history_page: undefined})},
+      link: (key: string) => url({...search, tab: "history", history_market: key, history_page: undefined})},
     {title: "Por competición", label: "Competición", rows: Object.fromEntries(Object.entries(stats.by_league).filter(([, row]) => row.selections)),
       display: (key: string) => names[key] ?? key,
-      link: (key: string) => url({...search, tab: "results", competition: key, history_page: undefined})},
+      link: (key: string) => url({...search, tab: "history", competition: key, history_page: undefined})},
   ];
   return <div className="space-y-4">{sections.map(section =>
     <section key={section.title} className={panel}>
