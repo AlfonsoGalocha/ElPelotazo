@@ -9,7 +9,7 @@ export const labels: Record<string, string> = {
 };
 export const short = ["Original", "Corregida", "80/20", "65/35", "50/50", "35/65", "20/80", "Mercado"];
 export const tabs = {upcoming: "Próximos partidos", results: "Resultados", history: "Historial", comparison: "Comparativa", evolution: "Evolución",
-  markets: "Análisis por mercado", calibration: "Calibración"};
+  markets: "Análisis por mercado", calibration: "Calibración", consensus: "Investigación de consenso"};
 export type View = keyof typeof tabs;
 export type Search = StrategyFilters & {
   tab?: View; focus?: string; upcoming_page?: string; history_search?: string; history_market?: string; history_outcome?: string;
@@ -60,7 +60,7 @@ export function reportQuery(search: Search, view: View | "export", focus: string
     date_from: period === "custom" ? search.date_from : undefined, date_to: period === "custom" ? search.date_to : undefined,
     history_search: search.history_search, history_market: search.history_market, history_outcome: search.history_outcome,
     history_sort: search.history_sort, history_direction: search.history_direction,
-    history_page: search.history_page, history_size: search.history_size, focus, view: view === "upcoming" ? "comparison" : view === "history" ? "results" : view};
+    history_page: search.history_page, history_size: search.history_size, focus, view: view === "upcoming" || view === "consensus" ? "comparison" : view === "history" ? "results" : view};
   return {query: new URLSearchParams(Object.entries(values).filter((entry): entry is [string, string] =>
     typeof entry[1] === "string" && entry[1] !== "")), period};
 }

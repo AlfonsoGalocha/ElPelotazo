@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { Activity, BarChart3, CalendarClock, ChartNoAxesCombined, Gauge, ListChecks, ScrollText } from "lucide-react";
+import { Activity, BarChart3, CalendarClock, ChartNoAxesCombined, Gauge, Layers3, ListChecks, ScrollText } from "lucide-react";
 import { apiFetch, getCompetitions, getShadowOperations } from "@/lib/api";
 import { formatMatchDateTime } from "@/lib/dates";
+import ConsensusResearch from "./ConsensusResearch";
 import NextMatches from "./NextMatches";
 import Operations from "./Operations";
 import Filters from "./Filters";
@@ -12,7 +13,7 @@ import { Equity, Reliability } from "./Charts";
 import { Comparison, MarketBreakdown, Metrics } from "./Breakdowns";
 import {active, chip, idle, labels, panel, rate, reportQuery, short, tabs, url, type Dashboard, type Search, type View} from "./dashboard";
 
-const icons = {upcoming: CalendarClock, results: ListChecks, history: ScrollText, comparison: BarChart3, evolution: ChartNoAxesCombined, markets: Activity, calibration: Gauge};
+const icons = {upcoming: CalendarClock, results: ListChecks, history: ScrollText, comparison: BarChart3, evolution: ChartNoAxesCombined, markets: Activity, calibration: Gauge, consensus: Layers3};
 
 export default async function StrategiesPage({searchParams}: {searchParams: Search}) {
   const view = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab! : "results";
@@ -36,7 +37,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
     <FootballHeader/>
     <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
       band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1})}/>
-    {view !== "upcoming" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
+    {view !== "upcoming" && view !== "consensus" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
       {Object.keys(labels).map((key, index) => <Link key={key} href={url({...search, focus: key,
         strategy: search.strategy ? key : undefined, history_page: undefined})} prefetch={false} scroll={false}
         aria-current={focus === key ? "page" : undefined} title={labels[key]}>{short[index]}</Link>)}
@@ -88,6 +89,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
           {experimentalOperations && <Operations report={experimentalOperations} title="Experimentales"/>}
         </details>
       </>}
+      {view === "consensus" && <ConsensusResearch search={search}/>}
       {view === "comparison" && <Comparison report={report} search={search}/>}
       {view === "evolution" && <><Equity key={focus} selected={focus} strategies={report.strategies} rounds={report.rounds ?? {}}/><Metrics stats={stats}/></>}
       {view === "markets" && <>

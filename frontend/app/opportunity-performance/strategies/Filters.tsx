@@ -43,8 +43,8 @@ export default function Filters({filters, competitions, strategies, band, bands}
         {available.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
       </select></label>
       <label className="lab-field"><span className="sr-only">Mercado</span><ChartNoAxesColumn aria-hidden/><select name="market" defaultValue={filters.market ?? ""}>
-        <option value="">Todos los mercados</option><option value="no_corners">Sin córners</option>
-        <optgroup label="Solo córners · por línea">{markets.filter(([key]) => key.startsWith("corners_")).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>
+        <option value="">Todos los mercados</option><option value="no_corners">Sin córners</option><option value="only_corners">Solo córners</option>
+        <optgroup label="Córners por línea">{markets.filter(([key]) => key.startsWith("corners_")).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>
         {markets.filter(([key]) => !key.startsWith("corners_")).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
       <label className="lab-field"><span className="sr-only">Rango de cuota</span><Target aria-hidden/><select name="band" defaultValue={band}>

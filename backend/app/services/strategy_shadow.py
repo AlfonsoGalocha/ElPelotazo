@@ -24,6 +24,7 @@ from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.market_labels import DOUBLE_CHANCE_COMPONENTS
 from backend.app.prediction.opportunities import confirmed_quote_age, ranking_score, valid_probability
 from backend.app.services.publication_service import selection_outcome
+from backend.app.services.strategy_consensus import market_in_variant, research_report
 from backend.app.services.strategy_dashboard import round_performance, selection_calibration, selection_history, ticket_profit
 
 from backend.app.normalization.competitions import (
@@ -114,7 +115,7 @@ def choose(candidates, strategy, band, minimum):
     return {**record, "probability": probability, "ev": ev_plus_one-1, "score": score}
 
 
-def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None):
+def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, preview_decisions=False):
     from backend.app.services.model_service import load_model_artifact
     from backend.app.services.prediction_service import (
         ALL_MARKET_TO_ODDS_LOOKUP as lookup, _market_line_and_selection, score_api_candidate, score_champions_candidate, shadow_result_forecasts,
@@ -258,6 +259,10 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                     "corrected_model_version_id": version.id if t and source in ("joint_temperature", "coherent_1x2") else p.model_version_id,
                     "prediction_id": p.id, "prediction_source": f"{match.competition.code.removesuffix('_league')}_candidate" if candidate_only else "stored_prediction",
                     "prediction_at": p.created_at.isoformat(), "model_version_id": p.model_version_id,
+                    "research_quality": {"data_quality": p.data_quality, "confidence": p.confidence,
+                                         "uncertainty_low": p.uncertainty_low, "uncertainty_high": p.uncertainty_high,
+                                         "quote_confirmation_age_minutes": age,
+                                         "calibration_source": getattr(p, "calibration_source", None)},
                 })
         common = {}
         for row in sorted(candidates, key=lambda r: (-r["price"], r["quote_id"])):
@@ -279,6 +284,8 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                 "predictions": len(predictions), "verified_quotes": len(quotes),
                 "candidates": len(candidates), "reason": reason, "decision_reasons": passes,
             }
+            if preview_decisions:
+                previews[match.id]["decisions"] = decisions
             continue
         # Give the regular refresh another chance when its inputs are absent.
         if reason in ("no_prediction", "no_valid_quotes") and match.kickoff_utc-cutoff > dt.timedelta(minutes=15):
@@ -424,11 +431,6 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
                     strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, dashboard=None):
-    def includes_market(code):
-        if market == "no_corners":
-            return not code.startswith("corners_")
-        return not market or code == market
-
     stake_cents = 1000
     query = db.query(StrategyCapture, Match, observed_corner_total()).join(
         Match, Match.id == StrategyCapture.match_id,
@@ -490,6 +492,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         label = f"{match.home_team.canonical_name} – {match.away_team.canonical_name}"
         fixture = {"match_id": match.id, "match": label, "league": match.competition.code,
                    "kickoff": match.kickoff_utc.isoformat()+"Z", "capture": capture.captured_at.isoformat()+"Z"}
+        if view == "home":
+            fixture["quality_gate_blocked"] = capture.payload.get("blocked_by_quality_gate")
         if view in ("results", "evolution", "export"):
             fixture["competition"] = match.competition.name
         if view in ("results", "export"):
@@ -500,7 +504,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         tickets = {}
         for name in strategies:
             row = capture.payload["decisions"].get(f"{name}:{band}")
-            if row and not includes_market(row["market"]):
+            if row and not market_in_variant(row["market"], market):
                 row = None
             tickets[name] = {**fixture, **row, "outcome": outcome(row["market"])} if row else None
             if row:
@@ -508,8 +512,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         history.append({**fixture, "decisions": tickets, "decision_reasons": {
             name: capture.payload.get("decision_reasons", {}).get(f"{name}:{band}") for name in strategies
         }, "bot_observation": capture.payload.get("bot_observation")})
-        for row in (() if view == "export" else capture.payload["common"]):
-            if not includes_market(row["market"]):
+        for row in (() if view in ("export", "home", "consensus") else capture.payload["common"]):
+            if not market_in_variant(row["market"], market):
                 continue
             result = outcome(row["market"])
             if result in ("won", "lost") and all(name in row["probabilities"] for name in WEIGHTS):
@@ -517,6 +521,12 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                     observation = (row["probabilities"][name], result == "won", fixture["kickoff"])
                     comparisons[name].append(observation)
                     quality_by_league[name, match.competition.code].append(observation)
+
+    if view == "home":
+        return {"history": history, "bands": BANDS, "band": band, "strategies": list(strategies)}
+    if view == "consensus":
+        return research_report(history[::-1], band, market, economics, _probability_metrics,
+                               selection_calibration, stake_cents)
 
     def performance(rows):
         return economics(rows, stake_cents=stake_cents)

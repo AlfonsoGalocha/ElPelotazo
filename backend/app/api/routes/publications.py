@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from sqlalchemy import and_, or_, func, select, union
 from sqlalchemy.orm import Session, joinedload
 
+from backend.app.api.routes.strategy_consensus import router as strategy_consensus_router
 from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS, EXPERIMENTAL_CATALOG
 from backend.app.db.database import get_db
 from backend.app.db.models.core import Competition, Season
@@ -19,6 +20,7 @@ from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.services.publication_service import latest_model_picks, publication_report, selection_outcome
 
 router = APIRouter(prefix="/publications", tags=["publications"])
+router.include_router(strategy_consensus_router)
 
 
 @router.get("")
