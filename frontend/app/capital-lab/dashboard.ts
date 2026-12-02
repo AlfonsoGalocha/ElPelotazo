@@ -28,7 +28,7 @@ export const METHOD_FAMILY: Record<string, string> = {
 export const STRESS_TEST_METHODS = new Set(["pct_alta_5"]);
 
 export const tabs = {
-  simulator: "Simulador", comparison: "Comparativa", evolution: "Evolución de banca",
+  simulator: "Resumen", comparison: "Comparativa", evolution: "Evolución de banca",
   risk: "Análisis de riesgo", live: "Seguimiento en directo",
 };
 export type View = keyof typeof tabs;
@@ -49,7 +49,7 @@ export type CapitalTicket = {
   match_id: number; match: string; league: string; competition: string; kickoff: string; decision_at: string;
   market: string | null; probability: number | null; price: number | null; bookmaker: string | null;
   stake_cents: number; status: string; profit_cents: number | null; capital_before_cents: number;
-  capital_after_cents: number; reason: string;
+  capital_after_cents: number; reason: string; settled_at?: string | null; teams?: {name:string;logo_url:string|null}[];
 };
 export type CapitalHistoryPage = {rows: CapitalTicket[]; total: number; page: number; page_size: number};
 export type EquityPoint = {at: string; equity_cents: number};
@@ -66,9 +66,14 @@ export type CapitalReport = {
   mode: string; bankroll_mode: string; strategy: string; method: string; band: string; market_scope: string;
   method_family: string; is_stress_test: boolean; summary: CapitalSummary;
   history?: CapitalHistoryPage; equity_curve?: EquityPoint[];
+  chart_curve?: (EquityPoint & {before_cents:number;kind:string;count?:number;match?:string|null;round?:string|null})[];
+  chart_clock?: "hypothetical_kickoff" | "ledger_settlement"; custom_methods?: string[];
   comparison?: {compare_by: string; note: string; rows: ComparisonRow[]};
   risk?: RiskResult;
-  live?: {created_at: string | null; ledger_exists: boolean; recent_tickets: CapitalTicket[]};
+  live?: {created_at: string | null; updated_at?: string | null; ledger_exists: boolean; recent_tickets: CapitalTicket[];
+    scenarios?: {id:number;scope:string;created_at:string;updated_at:string;initial_capital_cents:number;
+      available_cents:number;committed_cents:number;protected_reserve_cents:number;equity_cents:number;
+      selected:number;settled:number}[]};
 };
 
 export const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4 sm:p-5";

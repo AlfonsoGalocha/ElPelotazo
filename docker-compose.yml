@@ -177,10 +177,9 @@ services:
     # como un "$" normal.
     # Cada paso del bucle del bot lleva `timeout`: un paso colgado (p.ej. la base de datos
     # no disponible) nunca debe bloquear durante horas los cortes del bot ni el archivo
-    # prepartido. Ojo: dentro del bloque `>` de abajo NO se pueden poner comentarios `#` al
-    # nivel base de indentacion -- YAML une esas lineas y el comentario se traga el resto.
+    # prepartido. El bloque literal conserva los saltos de línea de los comentarios del shell.
     command:
-      - >
+      - |-
         (while true; do
           timeout 300 football-edge refresh-recent-results || echo "[scheduler] fallo o tiempo agotado: resultados recientes";
           timeout 600 football-edge archive-forecasts || echo "[scheduler] fallo o tiempo agotado: archivo de previsiones";

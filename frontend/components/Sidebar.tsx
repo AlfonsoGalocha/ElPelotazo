@@ -37,7 +37,6 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/", label: "Hoy", icon: LayoutDashboard, related: ["/signals"] },
       { href: "/matches", label: "Partidos", icon: CalendarDays, related: ["/selecciones"] },
-      { href: "/top-signals", label: "Mejores predicciones", icon: Star, related: [] },
       { href: "/explorer", label: "Explorador estadístico", icon: Compass, related: [] },
       { href: "/competitions", label: "Competiciones", icon: Trophy, related: [] },
       { href: "/teams", label: "Equipos", icon: Users, related: [] },
@@ -47,16 +46,16 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Inteligencia artificial",
     items: [
-      { href: "/model", label: "Rendimiento del modelo", icon: Gauge, related: [] },
       { href: "/opportunity-performance/strategies", label: "Laboratorio de estrategias", icon: FlaskConical, related: [] },
-      { href: "/capital-lab", label: "Laboratorio de Capital", icon: PiggyBank, related: [] },
-      { href: "/opportunity-performance/learning", label: "Aprendizaje continuo", icon: Brain, related: [] },
+      { href: "/capital-lab", label: "Laboratorio de capital", icon: PiggyBank, related: [] },
       { href: "/bot-bankroll", label: "Banca del bot", icon: Wallet, related: [] },
     ],
   },
 ];
 
 const MORE_ITEMS: NavItem[] = [
+  { href: "/technical", label: "Administración técnica", icon: Gauge,
+    related: ["/model", "/opportunity-performance/learning", "/top-signals"] },
   { href: "/ai-analyst", label: "Analista IA", icon: Bot, related: [] },
   { href: "/settings", label: "Configuración", icon: Settings, related: [] },
 ];

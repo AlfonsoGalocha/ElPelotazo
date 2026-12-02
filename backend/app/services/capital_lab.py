@@ -182,6 +182,7 @@ def _size(method, params, ledger_state, decision, *, db=None, competition_code=N
 class ReplayResult:
     tickets: list = field(default_factory=list)
     equity_curve: list = field(default_factory=list)
+    accounting_curve: list = field(default_factory=list)
     initial_capital_cents: int = 0
     available_cents: int = 0
     committed_cents: int = 0
@@ -298,6 +299,9 @@ def replay_historical(db, *, strategy, method, params, band="principal", market_
             if bankroll_mode == "per_round":
                 key = round_keys.get(event["match_id"])
                 if last_round_key is not None and key != last_round_key:
+                    result.accounting_curve.append({"at": event["at"].isoformat() + "Z", "kind": "reset",
+                        "before_cents": result.equity_cents, "equity_cents": initial_capital_cents,
+                        "match": event["row"]["match"], "round": str(key) if key else None})
                     result.available_cents = initial_capital_cents - reserve
                     result.committed_cents = 0
                     result.realized_profit_cents = 0
@@ -349,6 +353,7 @@ def replay_historical(db, *, strategy, method, params, band="principal", market_
                 profit = round(stake * (ticket["price"] - 1))
             else:
                 profit = -stake
+            equity_before_settlement = result.equity_cents
             result.available_cents += stake + profit
             result.committed_cents -= stake
             if profit >= 0:
@@ -364,6 +369,9 @@ def replay_historical(db, *, strategy, method, params, band="principal", market_
             ticket["capital_available_after_cents"] = result.available_cents
             ticket["capital_committed_after_cents"] = result.committed_cents
             ticket["capital_after_cents"] = ticket["capital_before_cents"] + profit
+            result.accounting_curve.append({"at": event["at"].isoformat() + "Z", "kind": "settlement",
+                "before_cents": equity_before_settlement, "equity_cents": result.equity_cents,
+                "match": ticket["match"], "round": str(round_keys.get(event["match_id"])) if event["match_id"] in round_keys else None})
             result.equity_curve.append({"at": event["at"].isoformat() + "Z",
                                         "equity_cents": ticket["capital_after_cents"]})
             settled_count += 1
@@ -766,6 +774,8 @@ def _tickets_from_ledger(db, ledger):
         capital_after = (settlement.capital_available_after_cents + settlement.capital_committed_after_cents
                          + ledger.protected_reserve_cents) if settlement else capital_before
         tickets.append({
+            "settled_at": settlement.settled_at.isoformat() + "Z" if settlement else None,
+            "ticket_id": ticket.id,
             "match_id": ticket.match_id, "match": f"{match.home_team.canonical_name} - {match.away_team.canonical_name}",
             "league": match.competition.code, "competition": match.competition.code,
             "kickoff": ticket.kickoff_utc.isoformat() + "Z", "decision_at": ticket.decision_at.isoformat() + "Z",
@@ -849,8 +859,40 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
         "history": capital_lab_history(tickets, search=history_search, status=history_status, sort=history_sort,
                                        direction=history_direction, page=history_page, page_size=history_size),
     }
-    if view == "evolution":
-        payload["equity_curve"] = equity_curve
+    from sqlalchemy.orm import joinedload
+
+    table_rows = payload["history"]["rows"]
+    if table_rows:
+        fixtures = {match.id: match for match in db.query(Match).options(joinedload(Match.home_team),
+            joinedload(Match.away_team), joinedload(Match.competition)).filter(
+                Match.id.in_({row["match_id"] for row in table_rows})).all()}
+        for row in table_rows:
+            match = fixtures.get(row["match_id"])
+            if match:
+                row["competition"] = match.competition.name
+                row["teams"] = [{"name": team.canonical_name, "logo_url": team.logo_url}
+                                for team in (match.home_team, match.away_team)]
+    payload["custom_methods"] = sorted({item.name for item in db.query(CapitalMethodConfig.name).filter(
+        CapitalMethodConfig.is_reference.is_(False), CapitalMethodConfig.retired_at.is_(None))})
+    if view in ("simulator", "evolution"):
+        if mode == "historical":
+            payload["chart_curve"] = replay.accounting_curve
+        else:
+            by_timestamp = defaultdict(list)
+            for ticket in tickets:
+                if ticket["settled_at"]:
+                    by_timestamp[ticket["settled_at"]].append(ticket)
+            equity = initial
+            payload["chart_curve"] = []
+            for timestamp, batch in sorted(by_timestamp.items()):
+                before = equity
+                equity += sum(ticket["profit_cents"] for ticket in batch)
+                payload["chart_curve"].append({"at": timestamp, "kind": "settlement",
+                    "equity_cents": equity, "before_cents": before,
+                    "match": batch[0]["match"] if len(batch) == 1 else None, "count": len(batch)})
+        payload["chart_clock"] = "hypothetical_kickoff" if mode == "historical" else "ledger_settlement"
+        if view == "evolution":
+            payload["equity_curve"] = equity_curve
     elif view == "comparison":
         others = (strategy_shadow.WEIGHTS if compare_by == "strategy" else
                   [s["name"] for s in REFERENCE_METHOD_SEEDS])
@@ -895,13 +937,29 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
             cohort=cohort, seed=seed, n_paths=n_paths,
         )
     elif view == "live":
+        live_ledger = ledger if mode == "prospective" else None
+        related = db.query(CapitalLabLedger).filter_by(mode="prospective", bankroll_mode=bankroll_mode,
+            strategy=strategy, band=band, market_scope=market_scope, method_config_id=config.id).order_by(
+                CapitalLabLedger.created_at.desc(), CapitalLabLedger.id.desc()).all() if mode == "prospective" else []
+        from sqlalchemy import func
+
+        counts = {ledger_id: (selected, settled) for ledger_id, selected, settled in db.query(
+            CapitalLabTicket.ledger_id, func.count(), func.count(CapitalLabSettlement.ticket_id)
+        ).outerjoin(CapitalLabSettlement, CapitalLabSettlement.ticket_id == CapitalLabTicket.id).filter(
+            CapitalLabTicket.ledger_id.in_([item.id for item in related]),
+            CapitalLabTicket.decision == "selected").group_by(CapitalLabTicket.ledger_id)} if related else {}
         payload["live"] = {
-            "created_at": None, "ledger_exists": mode == "prospective" and bool(tickets) or (
-                mode == "prospective" and db.query(CapitalLabLedger).filter_by(
-                    mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy, band=band,
-                    market_scope=market_scope, method_config_id=config.id, scope_key="").first() is not None
-            ),
-            "recent_tickets": sorted(tickets, key=lambda t: t["decision_at"], reverse=True)[:20],
+            "scenarios": [{"id": item.id, "scope": item.scope_key, "created_at": item.created_at.isoformat() + "Z",
+                "updated_at": item.updated_at.isoformat() + "Z", "initial_capital_cents": item.initial_capital_cents,
+                "available_cents": item.available_cents, "committed_cents": item.committed_cents,
+                "protected_reserve_cents": item.protected_reserve_cents,
+                "equity_cents": item.available_cents + item.committed_cents + item.protected_reserve_cents,
+                "selected": counts.get(item.id, (0, 0))[0], "settled": counts.get(item.id, (0, 0))[1]}
+                for item in related],
+            "created_at": live_ledger.created_at.isoformat() + "Z" if live_ledger else None,
+            "updated_at": live_ledger.updated_at.isoformat() + "Z" if live_ledger else None,
+            "ledger_exists": live_ledger is not None,
+            "recent_tickets": sorted(tickets, key=lambda t: t["decision_at"], reverse=True)[:20] if live_ledger else [],
         }
     return payload
 

@@ -7,7 +7,7 @@ export default function TodayPage() {
     <main className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-slate-100">Hoy · selector anterior</h1>
-        <Link href="/top-signals" className="rounded-lg border border-accent/40 px-3 py-2 text-sm text-accent hover:bg-accent/10">
+        <Link href="/technical?tab=opportunities" className="rounded-lg border border-accent/40 px-3 py-2 text-sm text-accent hover:bg-accent/10">
           Ver ranking completo
         </Link>
       </div>

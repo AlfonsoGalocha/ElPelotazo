@@ -334,3 +334,28 @@ def test_no_se_suman_escenarios_en_la_comparativa(db_session):
     assert "comparison" in report
     assert "nunca se suman" in report["comparison"]["note"].lower() or "pueden compartir" in report["comparison"]["note"].lower()
     assert len(report["comparison"]["rows"]) == len(WEIGHTS)
+
+
+def test_summary_and_prospective_chart_use_distinct_clocks(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1), decisions={
+        "original:principal": decision(price=1.6)}))
+    db.flush()
+    assert capture_capital_lab_due(db, now=NOW, bankroll_modes=("cumulative",)) > 0
+    match.status, match.home_goals, match.away_goals = "finished", 2, 0
+    db.flush()
+    actual = NOW + timedelta(hours=3)
+    assert settle_capital_lab_due(db, now=actual) > 0
+    common = dict(view="simulator", strategy="original", method="fijo_10")
+    historical = capital_lab.capital_lab_report(db, **common)
+    future = capital_lab.capital_lab_report(db, mode="prospective", **common)
+    assert historical["chart_clock"] == "hypothetical_kickoff"
+    assert historical["chart_curve"][0]["at"] == match.kickoff_utc.isoformat() + "Z"
+    assert future["chart_clock"] == "ledger_settlement"
+    assert future["chart_curve"][0]["at"] == actual.isoformat() + "Z"
+    for report in (historical, future):
+        point = report["chart_curve"][0]
+        assert point["before_cents"] == report["summary"]["initial_capital_cents"]
+        assert point["equity_cents"] == report["summary"]["final_capital_cents"]

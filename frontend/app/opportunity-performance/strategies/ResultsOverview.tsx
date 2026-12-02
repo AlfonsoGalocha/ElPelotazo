@@ -17,7 +17,7 @@ const descriptions: Record<string, string> = {
 
 export function FootballHeader() {
   return <header className="lab-hero">
-    <Link href="/model" className="lab-breadcrumb">‹ Inteligencia Artificial <span>›</span> Laboratorio de estrategias</Link>
+    <Link href="/technical?tab=research" className="lab-breadcrumb">‹ Inteligencia Artificial <span>›</span> Laboratorio de estrategias</Link>
     <div className="lab-heading">
       <span className="lab-flask"><FlaskConical aria-hidden/></span>
       <div><h1>Laboratorio de estrategias</h1><p>Resultados y selecciones de cada estrategia</p></div>

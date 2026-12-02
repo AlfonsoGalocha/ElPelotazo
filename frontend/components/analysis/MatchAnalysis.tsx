@@ -219,7 +219,7 @@ function Corners({ data }: { data: Analysis }) {
       <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-200">
         El modelo de córners (Poisson sobre el total) ha mostrado sobreconfianza y calibración insuficiente en el seguimiento oficial.
         Compara siempre su probabilidad con las frecuencias reales y consulta su calibración en{" "}
-        <Link href="/model" className="underline">Rendimiento del modelo</Link>.
+        <Link href="/technical?tab=research" className="underline">Rendimiento del modelo</Link>.
         {cornerModels.some(([, v]) => v.model!.calibrated != null && v.model!.original != null && Math.abs(v.model!.calibrated - v.model!.original) > .1) &&
           " En este partido la calibración corrige más de 10 puntos alguna probabilidad original."}
       </div>

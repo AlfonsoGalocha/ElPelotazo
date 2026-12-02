@@ -60,7 +60,7 @@ export function ComparisonTable({comparison, labelFor}: {
     <h2 className="font-semibold">Comparativa {comparison.compare_by === "strategy" ? "entre estrategias" : "entre métodos de capital"}</h2>
     <p className="my-2 text-xs text-amber-300">{comparison.note}</p>
     <table className="w-full min-w-[820px] whitespace-nowrap text-left text-sm">
-      <thead><tr>{["Escenario", "Capital inicial", "Capital final", "Beneficio neto", "Crecimiento", "ROI", "Volumen",
+      <thead><tr>{["Escenario", "Capital inicial", "Capital final", "Beneficio neto", "Crecimiento", "ROI", "Volumen liquidado", "Comprometido",
         "Operaciones", "Abstenciones", "Muestra", "Caída máxima"].map(label =>
         <th key={label} scope="col" className="px-2 py-2 text-xs text-slate-400">{label}</th>)}</tr></thead>
       <tbody className="divide-y divide-surface-border">{comparison.rows.map(row => <tr key={labelFor(row)} className="[&>td]:px-2 [&>td]:py-2">
@@ -69,7 +69,7 @@ export function ComparisonTable({comparison, labelFor}: {
         <td>{money(row.initial_capital_cents)}</td><td>{money(row.final_capital_cents)}</td>
         <td className={tone(row.net_profit_cents)}>{money(row.net_profit_cents)}</td>
         <td className={tone(row.growth_pct)}>{rate(row.growth_pct)}</td><td className={tone(row.roi)}>{rate(row.roi)}</td>
-        <td>{money(row.volume_cents)}</td><td>{row.operations}</td><td>{row.abstained}</td><td>{row.sample_size}</td>
+        <td>{money(row.volume_cents)}</td><td>{money(row.committed_cents)}</td><td>{row.operations}</td><td>{row.abstained}</td><td>{row.sample_size}</td>
         <td>{money(row.max_drawdown_cents)}</td>
       </tr>)}</tbody>
     </table>
@@ -118,9 +118,9 @@ export function LiveTracking({report}: {report: CapitalReport}) {
   return <section className={panel + " space-y-3"}>
     <h2 className="font-semibold">Seguimiento en directo</h2>
     <p className="text-xs text-slate-400">
-      {live?.created_at ? `Configuración personalizada activa desde ${new Date(live.created_at).toLocaleString("es-ES")}.` :
-        "Escenario de referencia: 8 estrategias × 8 métodos × 6 bandas × 3 ámbitos de mercado, siempre acumulado."}
-      {" "}Las decisiones se congelan antes de cada partido y se liquidan automáticamente cuando hay resultado.
+      {live?.created_at ? `Inicio del escenario ${new Date(live.created_at).toLocaleString("es-ES",{timeZone:"Europe/Madrid"})}.` :
+        "La tabla muestra los escenarios persistidos para esta combinación."}
+      {" "}Cada escenario conserva su capital y sus decisiones.
     </p>
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Capital disponible</dt>
@@ -132,6 +132,15 @@ export function LiveTracking({report}: {report: CapitalReport}) {
       <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Pendientes</dt>
         <dd className="mt-1 text-lg font-semibold">{report.summary.pending}</dd></div>
     </div>
+    {!!live?.scenarios?.length && <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left text-xs">
+      <thead><tr>{["Escenario","Inicio","Última actualización","Inicial","Actual","Disponible","Comprometido","Neto","Pendientes","Liquidadas","Estado"].map(c=><th className="p-2" key={c}>{c}</th>)}</tr></thead>
+      <tbody>{live.scenarios.map(row=><tr key={row.id} className="border-t border-surface-border">
+        {[row.scope||"Acumulado",new Date(row.created_at).toLocaleString("es-ES",{timeZone:"Europe/Madrid"}),
+          new Date(row.updated_at).toLocaleString("es-ES",{timeZone:"Europe/Madrid"}),money(row.initial_capital_cents),
+          money(row.equity_cents),money(row.available_cents),money(row.committed_cents),money(row.equity_cents-row.initial_capital_cents),
+          row.selected-row.settled,row.settled,row.selected?"Con operaciones":"En espera"].map((item,i)=><td key={i} className="p-2">{item}</td>)}
+      </tr>)}</tbody>
+    </table></div>}
     <div>
       <h3 className="mb-1 font-medium">Decisiones recientes</h3>
       {live?.recent_tickets.length ? <ul className="space-y-1 text-sm">
