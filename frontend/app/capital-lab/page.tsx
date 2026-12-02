@@ -5,6 +5,7 @@ import {formatMatchDateTime} from "@/lib/dates";
 import Filters from "./Filters";
 import History from "./History";
 import CapitalCurve from "./CapitalCurve";
+import CapitalWorkbench from "./CapitalWorkbench";
 import OptimalCapitalization from "./OptimalCapitalization";
 import FreezeButton from "./FreezeButton";
 import {ComparisonTable, LiveTracking, RiskPanel} from "./Panels";
@@ -59,10 +60,13 @@ function CompactStats({s}:{s:CapitalSummary}) {
 }
 
 export default async function CapitalLabPage({searchParams}: {searchParams: Search}) {
-  const view = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab! : "simulator";
+  const legacyView = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab : undefined;
+  const overview = !searchParams.tab;
+  const view = legacyView ?? "simulator";
   const search: Search = {...searchParams, tab:view, mode: searchParams.mode ?? (view==="live" ? "prospective" : undefined)};
   const [report, competitions] = await Promise.all([
-    apiFetch<CapitalReport>(`/capital-lab/report?${reportQuery(search,view)}`).catch(() => null),
+    apiFetch<CapitalReport>(`/capital-lab/report?${overview
+      ? reportQuery({mode:"prospective"},"evolution") : reportQuery(search,view)}`).catch(() => null),
     getCompetitions().catch(() => []),
   ]);
   const {history_search, history_status, history_sort, history_direction, history_page, history_size, tab, ...filters} = search;
@@ -73,11 +77,16 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
     <header className="lab-hero"><Link href="/opportunity-performance/strategies" className="lab-breadcrumb">Laboratorio de estrategias ↗</Link>
       <div className="lab-heading"><span className="lab-flask"><PiggyBank aria-hidden/></span><div>
         <h1>Laboratorio de capital</h1><p>Simulación y evolución del capital virtual.</p></div></div></header>
-    <nav aria-label="Estrategias de Capital" className="lab-strategy-selector">
+    <nav className="capital-main-nav" aria-label="Vistas de Capital">
+      <Link href={url({...search,tab:undefined})} prefetch={false} aria-current={overview ? "page" : undefined}><BarChart3 size={17} aria-hidden/> Comparativa</Link>
+      <Link href={url({...search,tab:"simulator"})} prefetch={false} aria-current={!overview ? "page" : undefined}><Activity size={17} aria-hidden/> Análisis detallado</Link>
+    </nav>
+    {!overview && <nav aria-label="Estrategias de Capital" className="lab-strategy-selector">
       {Object.keys(STRATEGY_LABELS).map((key,i)=><Link key={key} href={url({...search,strategy:key,history_page:undefined})}
         aria-current={key===strategy?"page":undefined} prefetch={false} scroll={false}>{STRATEGY_SHORT[i]}</Link>)}
-    </nav>
-    <Filters key={url(filters)} filters={filters} competitions={competitions} tab={view} customMethods={report?.custom_methods??[]}/>
+    </nav>}
+    <Filters key={url(filters)} filters={filters} competitions={competitions} tab={overview ? "" : view} customMethods={report?.custom_methods??[]}/>
+    {overview ? <CapitalWorkbench key={url(filters)} search={filters} customMethods={report?.custom_methods??[]}/> : <>
     <nav aria-label="Pestañas del Laboratorio de Capital" className="lab-secondary-nav">
       {(Object.entries(tabs) as [View,string][]).map(([key,title])=>{
         const Icon=icons[key];
@@ -114,7 +123,10 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
         <ComparisonTable comparison={report.comparison} labelFor={row => report.comparison!.compare_by==="strategy" ?
           STRATEGY_LABELS[row.strategy]??row.strategy : METHOD_LABELS[row.method]??row.method}/>
       </div>}
-      {view==="risk" && <><CompactStats s={report.summary}/>{report.risk && <RiskPanel risk={report.risk}/>}</>}
+      {view==="risk" && <><CompactStats s={report.summary}/>
+        {(prospective || search.bankroll_mode==="per_round" || search.period==="round" || search.date_from || search.date_to) &&
+          <p className="capital-note">El simulador de riesgo existente utiliza un replay histórico acumulado. Su cálculo no aplica las fechas personalizadas ni el número de jornada.</p>}
+        {report.risk && <RiskPanel risk={report.risk}/>}</>}
       {view==="live" && <>
         {method===OPTIMAL_RETROSPECTIVE_METHOD_NAME ? <section className={panel}>
           <p className="mb-3 text-sm text-slate-300">
@@ -131,6 +143,7 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
         </>}
         {report.history && <History page={report.history} search={search}/>}
       </>}
+    </>}
     </>}
   </main>;
 }

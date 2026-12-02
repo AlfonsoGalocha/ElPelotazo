@@ -35,6 +35,10 @@ export const STRESS_TEST_METHODS = new Set(["pct_alta_5"]);
 export const OPTIMAL_RETROSPECTIVE_METHOD_NAME = "optima_retrospectiva";
 export const HYPOTHETICAL_ACCURACY_RATES = [0.60, 0.65, 0.70, 0.72, 0.73, 0.735, 0.74, 0.75, 0.77, 0.80];
 
+export const CAPITAL_BANDS = ["principal", "1.20-1.34", "1.35-1.50", "1.51-1.70", "1.71-1.90", "1.20-1.90"];
+export const bandLabel = (band: string) => band === "principal" ? "Principal · 1,35–1,90" :
+  (band === "1.20-1.90" ? "Amplio · " : "") + band.replaceAll(".", ",").replace("-", "–");
+
 export const tabs = {
   simulator: "Resumen", comparison: "Comparativa", evolution: "Evolución de banca",
   risk: "Análisis de riesgo", live: "Seguimiento en directo",

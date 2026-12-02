@@ -3,11 +3,11 @@
 import {useState} from "react";
 import Link from "next/link";
 import {
-  Banknote, CalendarRange, ChartNoAxesColumn, Filter, Globe2, Layers, PiggyBank, RotateCcw, Target, Trophy,
+  Filter, RotateCcw, SlidersHorizontal,
 } from "lucide-react";
 import {inCompetitionScope, type CompetitionScope} from "@/components/CompetitionScope";
 import {MARKET_DISPLAY_NAMES, type Competition} from "@/types";
-import {METHOD_FAMILY, METHOD_LABELS, route} from "./dashboard";
+import {bandLabel, CAPITAL_BANDS, METHOD_FAMILY, METHOD_LABELS, route} from "./dashboard";
 
 export type CapitalFilters = {
   strategy?: string; method?: string; band?: string; market_scope?: string; bankroll_mode?: string; mode?: string;
@@ -20,7 +20,6 @@ const periodOptions = {
   last_7_days: "Últimos 7 días", last_30_days: "Últimos 30 días", custom: "Fechas personalizadas",
 };
 const scopes = {primary: "Principales", experimental: "Experimentales", all: "Todas las ligas"};
-const bands = ["principal", "1.20-1.34", "1.35-1.50", "1.51-1.70", "1.71-1.90", "1.20-1.90"];
 const markets = Object.entries(MARKET_DISPLAY_NAMES).filter(([key]) => !key.startsWith("cards_"));
 const methodsByFamily: Record<string, string[]> = {};
 for (const [name, family] of Object.entries(METHOD_FAMILY)) (methodsByFamily[family] ??= []).push(name);
@@ -45,12 +44,9 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
     Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
   return <form action={route} className="flex flex-col gap-3 rounded-xl border border-surface-border bg-card p-4"
     aria-label="Filtros del Laboratorio de Capital">
-    <input type="hidden" name="tab" value={tab}/>
+    {tab && <input type="hidden" name="tab" value={tab}/>}
     <input type="hidden" name="strategy" value={filters.strategy ?? "original"}/>
     <div className="capital-primary-filters">
-      <label>Escenario<select name="mode" defaultValue={filters.mode ?? "historical"}>
-        <option value="historical">Simulación histórica</option><option value="prospective">Seguimiento prospectivo</option>
-      </select></label>
       <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
         <span>Método de gestión</span>
         <select name="method" defaultValue={filters.method ?? "fijo_10"} className="w-full bg-transparent">
@@ -65,11 +61,33 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
         <input type="number" name="initial_capital_eur" min={1} step={1} defaultValue={filters.initial_capital_eur ?? "300"}
           className="w-full bg-transparent" title="Capital inicial virtual, en euros"/>
       </label>
+      <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
+        <span>Periodo</span>
+        <select name="period" value={period} className="w-full bg-transparent" onChange={event => setPeriod(event.target.value)}>
+          {options(periodOptions)}
+        </select>
+      </label>
+      <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
+        <span>Rango de cuota</span>
+        <select name="band" defaultValue={filters.band ?? "principal"} className="w-full bg-transparent">
+          {CAPITAL_BANDS.map(value => <option key={value} value={value}>
+            {bandLabel(value)}
+          </option>)}
+        </select>
+      </label>
+    </div>
+    <details className="capital-filter-disclosure">
+      <summary><SlidersHorizontal size={16} aria-hidden/> Filtros avanzados
+        <span>{scopes[filters.scope as keyof typeof scopes] ?? scopes.primary} · {competitions.find(item => item.code === filters.competition)?.name ?? (filters.competition === "continental_champions" ? "Champions UEFA y AFC Elite" : "Todas las competiciones")} · {new Map(markets).get(filters.market_scope ?? "") ?? (filters.market_scope === "no_corners" ? "Sin córners" : filters.market_scope === "corners_only" ? "Solo córners" : "Todos los mercados")} · {filters.mode === "prospective" ? "Prospectivo" : "Histórico"} · {filters.bankroll_mode === "per_round" ? "Por jornada" : "Acumulado"}</span>
+      </summary>
+      <div className="capital-extra-filters">
+      <label>Escenario<select name="mode" defaultValue={filters.mode ?? "historical"}>
+        <option value="historical">Simulación histórica</option><option value="prospective">Seguimiento prospectivo</option>
+      </select></label>
       <label>Modo de banca<select name="bankroll_mode" defaultValue={filters.bankroll_mode ?? "cumulative"}>
         <option value="cumulative">Acumulado</option><option value="per_round">Por jornada</option>
       </select></label>
-    </div>
-    <div className="capital-extra-filters">
+
       <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
         <span>Ámbito</span>
         <select name="scope" value={scope} className="w-full bg-transparent" onChange={event => {
@@ -89,12 +107,6 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
         </select>
       </label>
       <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
-        <span>Periodo</span>
-        <select name="period" value={period} className="w-full bg-transparent" onChange={event => setPeriod(event.target.value)}>
-          {options(periodOptions)}
-        </select>
-      </label>
-      <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
         <span>Mercado</span>
         <select value={marketMode} className="w-full bg-transparent" onChange={event => setMarketMode(event.target.value)}>
           <option value="all">Todos los mercados</option>
@@ -111,14 +123,9 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
           {markets.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
         </select>
       </label> : <input type="hidden" name="market_scope" value={marketMode}/>}
-      <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
-        <span>Rango de cuota</span>
-        <select name="band" defaultValue={filters.band ?? "principal"} className="w-full bg-transparent">
-          {bands.map(value => <option key={value} value={value}>
-            {value === "principal" ? "Principal · 1,35–1,90" : value.replaceAll(".", ",").replace("-", "–")}
-          </option>)}
-        </select>
-      </label>
+      </div>
+    </details>
+    <div className="capital-filter-actions">
       <button type="submit" className="flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-accent/70 bg-accent/20 px-3 text-sm font-medium text-white hover:bg-accent/30">
         <Filter className="h-4 w-4" aria-hidden/>Aplicar filtros
       </button>
