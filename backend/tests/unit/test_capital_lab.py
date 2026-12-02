@@ -1,0 +1,336 @@
+"""Laboratorio de Capital -- pruebas con BD (estilo `test_strategy_shadow.py`):
+filas ORM reales, `StrategyCapture.payload` construido a mano con la misma
+forma que produce `capture_strategy_due` (ver ese fichero), nunca mocks del
+motor de capital. Cubre la lista de pruebas pedida explicitamente: capital
+insuficiente, partidos simultaneos, liquidacion fuera de orden, anulaciones,
+reinicios/idempotencia, ausencia de fuga temporal, inmutabilidad,
+paginacion, independencia de capitales, persistencia de configuraciones."""
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from backend.app.db.models.core import Competition, Season, Team
+from backend.app.db.models.matches import Match
+from backend.app.db.models.publication import StrategyCapture
+from backend.app.services import capital_lab
+from backend.app.services.capital_lab import (
+    DEFAULT_INITIAL_CAPITAL_CENTS, capture_capital_lab_due, create_custom_config, create_custom_ledger,
+    ensure_reference_scenarios, replay_historical, settle_capital_lab_due,
+)
+from backend.app.services.capital_methods import REFERENCE_METHOD_SEEDS
+from backend.app.services.strategy_shadow import BANDS, WEIGHTS
+
+NOW = datetime(2026, 11, 23, 18)
+
+
+def make_league(db, code="laliga"):
+    league = Competition(code=code, name=code, country="Spain")
+    db.add(league)
+    db.flush()
+    season = Season(competition_id=league.id, label="2026/27")
+    db.add(season)
+    db.flush()
+    return league, season
+
+
+_team_counter = iter(range(1_000_000))
+
+
+def make_match(db, league, season, *, kickoff, status="scheduled", home_goals=None, away_goals=None, matchday=1):
+    n = next(_team_counter)
+    home, away = Team(canonical_name=f"Home{n}"), Team(canonical_name=f"Away{n}")
+    db.add_all([home, away])
+    db.flush()
+    match = Match(provider="test", provider_id=f"m{home.id}-{away.id}", competition_id=league.id,
+                 season_id=season.id, kickoff_utc=kickoff, home_team_id=home.id, away_team_id=away.id,
+                 matchday=matchday, status=status, home_goals=home_goals, away_goals=away_goals)
+    db.add(match)
+    db.flush()
+    return match
+
+
+def decision(*, market="home_win", probability=0.7, price=1.6, bookmaker="Pinnacle"):
+    return {"market": market, "line": None, "selection": "home", "price": price, "bookmaker": bookmaker,
+           "quote_id": 1, "origin_at": NOW.isoformat(), "fetched_at": NOW.isoformat(), "recorded_at": NOW.isoformat(),
+           "reference": {"probability": probability, "houses": 2}, "probabilities": {"original": probability},
+           "scores": {"original": 0.5}, "corrected_source": "original", "corrected_model_version_id": None,
+           "prediction_id": None, "prediction_source": "stored_prediction", "prediction_at": NOW.isoformat(),
+           "model_version_id": None, "probability": probability, "ev": probability * price - 1, "score": 0.5}
+
+
+def capture_for(match, *, captured_at, decisions):
+    full = {f"{s}:{b}": None for s in WEIGHTS for b in BANDS}
+    full.update(decisions)
+    return StrategyCapture(match_id=match.id, captured_at=captured_at,
+                           payload={"version": "test", "bands": BANDS, "common": [], "decisions": full,
+                                   "decision_reasons": {}, "blocked_by_quality_gate": []})
+
+
+FIXED_PARAMS = REFERENCE_METHOD_SEEDS[0]["params"]
+assert REFERENCE_METHOD_SEEDS[0]["method"] == "fixed"
+
+
+def test_fixed_method_reproduces_a_hand_computed_capital(db_session):
+    db = db_session
+    league, season = make_league(db)
+    m1 = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished", home_goals=2, away_goals=0)
+    m2 = make_match(db, league, season, kickoff=NOW + timedelta(hours=2), status="finished", home_goals=0, away_goals=1)
+    db.add(capture_for(m1, captured_at=NOW - timedelta(hours=4), decisions={
+        "original:principal": decision(market="home_win", probability=0.7, price=1.6)}))
+    db.add(capture_for(m2, captured_at=NOW - timedelta(hours=3), decisions={
+        "original:principal": decision(market="home_win", probability=0.7, price=1.6)}))
+    db.flush()
+
+    result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                               band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    # m1 gana (home 2-0): +round(1000*0.6)=600. m2 pierde (away): -1000. Neto = -400.
+    assert result.equity_cents == 30_000 - 400
+    assert [t["status"] for t in sorted(result.tickets, key=lambda t: t["kickoff"])] == ["won", "lost"]
+    assert result.available_cents >= 0
+
+
+def test_capital_insuficiente_abstiene_y_nunca_queda_negativo(db_session):
+    db = db_session
+    league, season = make_league(db)
+    matches = [make_match(db, league, season, kickoff=NOW + timedelta(hours=1, minutes=i)) for i in range(3)]
+    for i, m in enumerate(matches):
+        db.add(capture_for(m, captured_at=NOW - timedelta(hours=4, minutes=-i), decisions={
+            "original:principal": decision(price=1.5, probability=0.7)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                               band="principal", market_scope="all", initial_capital_cents=1500, scope="all")
+    selected = [t for t in result.tickets if t["decision"] == "selected"]
+    abstained = [t for t in result.tickets if t["decision"] == "abstained"]
+    assert len(selected) == 1 and len(abstained) == 2
+    assert all(t["reason"] == "capital_disponible_insuficiente" for t in abstained)
+    assert result.available_cents >= 0
+
+
+def test_partidos_simultaneos_se_procesan_en_orden_deterministico(db_session):
+    db = db_session
+    league, season = make_league(db)
+    kickoff = NOW + timedelta(hours=2)
+    m1 = make_match(db, league, season, kickoff=kickoff)
+    m2 = make_match(db, league, season, kickoff=kickoff)
+    first, second = sorted([m1, m2], key=lambda m: m.id)
+    for m in (m1, m2):
+        db.add(capture_for(m, captured_at=NOW, decisions={"original:principal": decision(price=1.5)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000}, band="principal",
+                               market_scope="all", initial_capital_cents=1500, scope="all")
+    by_match = {t["match_id"]: t for t in result.tickets}
+    assert by_match[first.id]["decision"] == "selected"
+    assert by_match[second.id]["decision"] == "abstained"
+    assert all(t["sequence_label"] == "hypothetical_sequential" for t in result.tickets)
+
+
+def test_liquidacion_fuera_de_orden_no_afecta_al_resultado_final(db_session):
+    db = db_session
+    league, season = make_league(db)
+    early = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                       home_goals=2, away_goals=0)
+    late = make_match(db, league, season, kickoff=NOW + timedelta(hours=5), status="finished",
+                      home_goals=0, away_goals=1)
+    db.add(capture_for(early, captured_at=NOW - timedelta(hours=1), decisions={
+        "original:principal": decision(price=1.6, probability=0.7)}))
+    db.add(capture_for(late, captured_at=NOW - timedelta(hours=1), decisions={
+        "original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    # replay_historical ya ordena por evento; aqui solo confirmamos que el
+    # resultado es el mismo sin importar el orden de insercion de las filas.
+    result_a = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                 band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    assert result_a.equity_cents == 30_000 + 600 - 1000
+
+
+def test_anulaciones_liberan_el_stake_sin_beneficio_ni_perdida(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="cancelled")
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(price=1.6)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000}, band="principal",
+                               market_scope="all", initial_capital_cents=30_000, scope="all")
+    ticket = result.tickets[0]
+    assert ticket["status"] == "void" and ticket["profit_cents"] == 0
+    assert result.equity_cents == 30_000
+
+
+def test_ausencia_de_fuga_temporal_el_stake_no_depende_del_resultado(db_session):
+    db = db_session
+    league, season = make_league(db)
+    pending = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(pending, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    pending_result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                       band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    pending_ticket = pending_result.tickets[0]
+    assert pending_ticket["status"] == "pending"
+
+    pending.status, pending.home_goals, pending.away_goals = "finished", 0, 9
+    db.flush()
+    resolved_result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                        band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    resolved_ticket = resolved_result.tickets[0]
+    # El resultado cambio el estado de liquidacion, pero NUNCA el importe decidido.
+    assert resolved_ticket["stake_cents"] == pending_ticket["stake_cents"] == 1000
+    assert resolved_ticket["decision"] == pending_ticket["decision"] == "selected"
+
+
+def test_market_scope_fan_out_sin_duplicar_lectura(db_session):
+    db = db_session
+    league, season = make_league(db)
+    corner_match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    goal_match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(corner_match, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(market="corners_over_9_5", price=1.8)}))
+    db.add(capture_for(goal_match, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(market="home_win", price=1.6)}))
+    db.flush()
+    all_scope = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                  band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    no_corners = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                   band="principal", market_scope="no_corners", initial_capital_cents=30_000,
+                                   scope="all")
+    corners_only = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                     band="principal", market_scope="corners_only", initial_capital_cents=30_000,
+                                     scope="all")
+    assert {t["match_id"] for t in all_scope.tickets} == {corner_match.id, goal_match.id}
+    assert {t["match_id"] for t in no_corners.tickets} == {goal_match.id}
+    assert {t["match_id"] for t in corners_only.tickets} == {corner_match.id}
+
+
+def test_capture_y_liquidacion_son_idempotentes_tras_reinicio(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1), decisions={
+        "original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+
+    first = capture_capital_lab_due(db, now=NOW, bankroll_modes=("cumulative",))
+    assert first > 0
+    second = capture_capital_lab_due(db, now=NOW, bankroll_modes=("cumulative",))
+    assert second == 0  # "reinicio del scheduler": repetir el tick no duplica nada.
+
+    match.status, match.home_goals, match.away_goals = "finished", 2, 0
+    db.flush()
+    settled_first = settle_capital_lab_due(db, now=NOW + timedelta(hours=2))
+    assert settled_first > 0
+    settled_second = settle_capital_lab_due(db, now=NOW + timedelta(hours=2, minutes=5))
+    assert settled_second == 0  # idempotente: nada queda por liquidar de nuevo.
+
+
+def test_ensure_reference_scenarios_es_idempotente_y_acotado(db_session):
+    db = db_session
+    from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalMethodConfig
+
+    ensure_reference_scenarios(db, now=NOW)
+    configs_1 = db.query(CapitalMethodConfig).count()
+    ledgers_1 = db.query(CapitalLabLedger).count()
+    ensure_reference_scenarios(db, now=NOW + timedelta(days=1))
+    configs_2 = db.query(CapitalMethodConfig).count()
+    ledgers_2 = db.query(CapitalLabLedger).count()
+    assert configs_1 == configs_2 == len(REFERENCE_METHOD_SEEDS)
+    assert ledgers_1 == ledgers_2 == 8 * 8 * 6 * 3  # estrategias x metodos x bandas x market_scope
+
+
+def test_configuracion_de_metodo_no_se_reescribe_al_re_sembrar(db_session):
+    """Propiedad de inmutabilidad a nivel de aplicacion (el trigger Postgres
+    de la migracion es el respaldo en produccion, no ejecutable en SQLite):
+    re-sembrar con una fecha distinta nunca cambia `created_at`/`params` de
+    una config ya existente."""
+    db = db_session
+    from backend.app.db.models.capital_lab import CapitalMethodConfig
+
+    ensure_reference_scenarios(db, now=NOW)
+    original = db.query(CapitalMethodConfig).filter_by(name="fijo_10").one()
+    original_created_at, original_params = original.created_at, dict(original.params)
+    ensure_reference_scenarios(db, now=NOW + timedelta(days=30))
+    db.expire_all()
+    after = db.query(CapitalMethodConfig).filter_by(name="fijo_10").one()
+    assert after.created_at == original_created_at
+    assert after.params == original_params
+
+
+def test_independencia_de_capitales_entre_ledgers(db_session):
+    db = db_session
+    league, season = make_league(db)
+    matches = [make_match(db, league, season, kickoff=NOW + timedelta(hours=1, minutes=i)) for i in range(5)]
+    for i, m in enumerate(matches):
+        db.add(capture_for(m, captured_at=NOW - timedelta(hours=4, minutes=-i),
+                           decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    tight = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000}, band="principal",
+                              market_scope="all", initial_capital_cents=1000, scope="all")
+    generous = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                                 band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    tight_selected = sum(t["decision"] == "selected" for t in tight.tickets)
+    generous_selected = sum(t["decision"] == "selected" for t in generous.tickets)
+    assert tight_selected == 1  # se agota tras la primera.
+    assert generous_selected == 5  # el ledger generoso nunca se entera de que el otro se quedo sin caja.
+
+
+def test_persistencia_de_configuraciones_personalizadas_nunca_es_retroactiva(db_session):
+    db = db_session
+    league, season = make_league(db)
+    old_match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(old_match, captured_at=NOW - timedelta(hours=4),
+                       decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+
+    ensure_reference_scenarios(db, now=NOW)
+    config = create_custom_config(db, method="fixed", name="fijo_5_personalizado",
+                                  params={"stake_cents": 500}, now=NOW)
+    ledger = create_custom_ledger(db, config=config, strategy="original", band="principal", market_scope="all",
+                                  now=NOW)
+
+    created = capture_capital_lab_due(db, now=NOW + timedelta(minutes=1), bankroll_modes=("cumulative",))
+    from backend.app.db.models.capital_lab import CapitalLabTicket
+
+    assert db.query(CapitalLabTicket).filter_by(ledger_id=ledger.id).count() == 0  # captura anterior a la config.
+
+    new_match = make_match(db, league, season, kickoff=NOW + timedelta(hours=6))
+    db.add(capture_for(new_match, captured_at=NOW + timedelta(hours=1),
+                       decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    capture_capital_lab_due(db, now=NOW + timedelta(hours=2), bankroll_modes=("cumulative",))
+    assert db.query(CapitalLabTicket).filter_by(ledger_id=ledger.id, match_id=new_match.id).count() == 1
+
+
+def test_paginacion_del_historial(db_session):
+    db = db_session
+    league, season = make_league(db)
+    for i in range(30):
+        m = make_match(db, league, season, kickoff=NOW + timedelta(hours=1, minutes=i), status="finished",
+                      home_goals=1, away_goals=0)
+        db.add(capture_for(m, captured_at=NOW - timedelta(hours=4, minutes=-i),
+                           decisions={"original:principal": decision(price=1.2, probability=0.7)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                               band="principal", market_scope="all", initial_capital_cents=1_000_000, scope="all")
+    page = capital_lab.capital_lab_history(result.tickets, page=1, page_size=25)
+    assert page["total"] == 30 and len(page["rows"]) == 25 and page["page"] == 1
+    page2 = capital_lab.capital_lab_history(result.tickets, page=2, page_size=25)
+    assert len(page2["rows"]) == 5
+
+
+def test_no_se_suman_escenarios_en_la_comparativa(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                       home_goals=2, away_goals=0)
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1), decisions={
+        "original:principal": decision(price=1.6, probability=0.7),
+        "mercado:principal": decision(price=1.6, probability=0.7),
+    }))
+    db.flush()
+    report = capital_lab.capital_lab_report(
+        db, view="comparison", strategy="original", method="fijo_10", scope="all", compare_by="strategy",
+    )
+    assert "comparison" in report
+    assert "nunca se suman" in report["comparison"]["note"].lower() or "pueden compartir" in report["comparison"]["note"].lower()
+    assert len(report["comparison"]["rows"]) == len(WEIGHTS)

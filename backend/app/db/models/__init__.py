@@ -11,6 +11,12 @@ from backend.app.db.models.core import (  # noqa: F401
 )
 from backend.app.db.models.features import TeamMatchFeatures  # noqa: F401
 from backend.app.db.models.publication import FixturePublication  # noqa: F401
+from backend.app.db.models.capital_lab import (  # noqa: F401
+    CapitalLabLedger,
+    CapitalLabSettlement,
+    CapitalLabTicket,
+    CapitalMethodConfig,
+)
 from backend.app.db.models.standings import StandingsSnapshot  # noqa: F401
 from backend.app.db.models.matches import (  # noqa: F401
     Match,
@@ -46,4 +52,8 @@ __all__ = [
     "Backtest",
     "SelectorDecisionSnapshot",
     "SelectorDecisionCandidate",
+    "CapitalMethodConfig",
+    "CapitalLabLedger",
+    "CapitalLabTicket",
+    "CapitalLabSettlement",
 ]

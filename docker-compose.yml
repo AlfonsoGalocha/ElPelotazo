@@ -192,6 +192,11 @@ services:
           if [ "$$free_mb" -lt 5000 ]; then echo "[scheduler] AVISO: solo $${free_mb} MB libres en disco"; fi;
           sleep 600;
         done) &
+        (while true; do
+          timeout 300 football-edge capture-capital-lab || echo "[scheduler] fallo captura Laboratorio de Capital";
+          timeout 300 football-edge settle-capital-lab || echo "[scheduler] fallo liquidacion Laboratorio de Capital";
+          sleep 300;
+        done) &
         if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
           (sleep 90; while true; do
             exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');

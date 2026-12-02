@@ -9,6 +9,7 @@ from backend.app.api.routes import (
     agent,
     analysis,
     backtesting,
+    capital_lab,
     competitions,
     health,
     history,
@@ -48,6 +49,7 @@ app.include_router(teams.router)
 app.include_router(matches.router)
 app.include_router(predictions.router)
 app.include_router(publications.router)
+app.include_router(capital_lab.router)
 app.include_router(backtesting.router)
 app.include_router(models.router)
 app.include_router(history.router)

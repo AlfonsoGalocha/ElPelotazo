@@ -23,6 +23,7 @@ import {
   FlaskConical,
   Brain,
   Gauge,
+  PiggyBank,
 } from "lucide-react";
 import { pingHealth } from "@/lib/api";
 import SearchBar from "@/components/SearchBar";
@@ -48,6 +49,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/model", label: "Rendimiento del modelo", icon: Gauge, related: [] },
       { href: "/opportunity-performance/strategies", label: "Laboratorio de estrategias", icon: FlaskConical, related: [] },
+      { href: "/capital-lab", label: "Laboratorio de Capital", icon: PiggyBank, related: [] },
       { href: "/opportunity-performance/learning", label: "Aprendizaje continuo", icon: Brain, related: [] },
       { href: "/bot-bankroll", label: "Banca del bot", icon: Wallet, related: [] },
     ],

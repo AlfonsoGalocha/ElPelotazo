@@ -398,6 +398,13 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
             for day in (start, end)
         )
         return query.filter(Match.kickoff_utc >= start_utc, Match.kickoff_utc < end_utc)
+    if period in ("last_7_days", "last_30_days"):
+        # Pedido por el Laboratorio de Capital (filtros genericos, seccion 2)
+        # -- puramente aditivo, no afecta a "weekend"/"season"/"round" ya
+        # existentes ni a sus llamantes actuales.
+        days = 7 if period == "last_7_days" else 30
+        cutoff = now.replace(tzinfo=None) - dt.timedelta(days=days)
+        return query.filter(Match.kickoff_utc >= cutoff, Match.kickoff_utc <= now.replace(tzinfo=None))
 
     ranked = db.query(
         Match.competition_id.label("competition_id"), Match.season_id.label("season_id"),
@@ -446,9 +453,9 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         query = query.filter(Competition.code.in_(codes))
         visible.intersection_update(codes)
     period_fixtures = None
-    if period in ("season", "latest_round", "round", "weekend"):
+    if period in ("season", "latest_round", "round", "weekend", "last_7_days", "last_30_days"):
         query = _strategy_period_filter(db, query, visible, period, round_number)
-    if period in ("round", "weekend"):
+    if period in ("round", "weekend", "last_7_days", "last_30_days"):
         schedule = db.query(Match).join(Competition).filter(Competition.code.in_(visible))
         period_fixtures = _strategy_period_filter(db, schedule, visible, period, round_number)
         period_fixtures = period_fixtures.order_by(Match.kickoff_utc, Match.id).all()

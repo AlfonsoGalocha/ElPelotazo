@@ -702,6 +702,30 @@ def capture_experimental_strategies() -> None:
     typer.echo(f"[capture-experimental-strategies] {count} cortes registrados")
 
 
+@app.command("capture-capital-lab")
+def capture_capital_lab() -> None:
+    """Laboratorio de Capital: congela tickets de capital sobre las
+    selecciones ya archivadas por `capture-strategies` -- nunca genera
+    selecciones nuevas, solo decide cuanto arriesgar."""
+    from backend.app.services.capital_lab import capture_capital_lab_due
+
+    with session_scope() as db:
+        count = capture_capital_lab_due(db)
+    typer.echo(f"[capture-capital-lab] {count} tickets nuevos registrados")
+
+
+@app.command("settle-capital-lab")
+def settle_capital_lab() -> None:
+    """Laboratorio de Capital: liquida tickets de partidos ya finalizados/
+    anulados/aplazados, con la misma funcion de verdad que el resto del
+    sistema (`publication_service.selection_outcome`)."""
+    from backend.app.services.capital_lab import settle_capital_lab_due
+
+    with session_scope() as db:
+        count = settle_capital_lab_due(db)
+    typer.echo(f"[settle-capital-lab] {count} tickets liquidados")
+
+
 @app.command("capture-strategies")
 def capture_strategies() -> None:
     """Archive prospective selections for fixtures entering the final hour."""

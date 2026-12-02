@@ -1,0 +1,147 @@
+import Link from "next/link";
+import type {ShadowEconomics} from "@/lib/api";
+import {
+  METHOD_LABELS, STRATEGY_LABELS, STRESS_TEST_METHODS, money, panel, rate, tone,
+  type CapitalReport, type CapitalSummary, type ComparisonRow, type EquityPoint, type RiskResult,
+} from "./dashboard";
+
+/** Adapta el resumen de Capital al formato `ShadowEconomics` del Laboratorio
+ * de Estrategias, para reutilizar directamente `Equity`/`ComparisonCharts`
+ * de `../opportunity-performance/strategies/Charts` sin forkear ese fichero.
+ * Solo funciona cuando la clave coincide con una de las 8 estrategias
+ * (comparación "por estrategia"); al comparar por método se usa `ComparisonTable` abajo. */
+export function toShadowEconomics(summary: CapitalSummary, curve: EquityPoint[]): ShadowEconomics {
+  const settled = summary.wins + summary.losses;
+  return {
+    selections: summary.operations, settled, wins: summary.wins, losses: summary.losses, void: 0,
+    accuracy: settled ? summary.wins / settled : null,
+    mean_odds: null, mean_probability: null, mean_ev: null,
+    profit_cents: summary.net_profit_cents, roi: summary.roi, drawdown_cents: summary.max_drawdown_cents,
+    roi_interval: null,
+    curve: curve.map(point => ({at: point.at, profit_cents: point.equity_cents - summary.initial_capital_cents})),
+  };
+}
+
+export function SummaryCards({summary, mode}: {summary: CapitalSummary; mode: string}) {
+  const cards: [string, string, string?][] = [
+    ["Capital inicial", money(summary.initial_capital_cents)],
+    ["Capital final", money(summary.final_capital_cents), tone(summary.net_profit_cents)],
+    ["Capital disponible", money(summary.available_cents)],
+    ["Capital comprometido", money(summary.committed_cents)],
+    ["Beneficio neto", money(summary.net_profit_cents), tone(summary.net_profit_cents)],
+    ["Crecimiento del capital", rate(summary.growth_pct), tone(summary.growth_pct)],
+    ["ROI sobre volumen virtual", rate(summary.roi), tone(summary.roi)],
+    ["Operaciones", String(summary.operations)],
+    ["Aciertos / Fallos", `${summary.wins} / ${summary.losses}`],
+    ["Pendientes", String(summary.pending)],
+    ["Abstenciones de capital", String(summary.abstained)],
+    ["Caída máxima", `${money(summary.max_drawdown_cents)} (${rate(summary.max_drawdown_pct)})`],
+  ];
+  return <div className="space-y-2">
+    <p className="text-xs text-slate-400">
+      {mode === "historical" ?
+        "Simulación histórica sobre capturas ya liquidadas. Nunca confundir con un resultado prospectivo real." :
+        "Seguimiento prospectivo: decisiones congeladas antes de cada partido, con capital virtual propio."}
+      {" "}Crecimiento y ROI son métricas distintas: crecimiento compara el capital final con el inicial; ROI lo compara con el volumen virtual total apostado.
+    </p>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+      {cards.map(([label, value, toneClass]) => <div key={label} className={panel}>
+        <dt className="text-xs text-slate-400">{label}</dt>
+        <dd className={`mt-1 text-lg font-semibold tabular-nums ${toneClass ?? ""}`}>{value}</dd>
+      </div>)}
+    </div>
+  </div>;
+}
+
+export function ComparisonTable({comparison, labelFor}: {
+  comparison: {compare_by: string; note: string; rows: ComparisonRow[]}; labelFor: (row: ComparisonRow) => string;
+}) {
+  return <section className={panel + " overflow-x-auto"}>
+    <h2 className="font-semibold">Comparativa {comparison.compare_by === "strategy" ? "entre estrategias" : "entre métodos de capital"}</h2>
+    <p className="my-2 text-xs text-amber-300">{comparison.note}</p>
+    <table className="w-full min-w-[820px] whitespace-nowrap text-left text-sm">
+      <thead><tr>{["Escenario", "Capital inicial", "Capital final", "Beneficio neto", "Crecimiento", "ROI", "Volumen",
+        "Operaciones", "Abstenciones", "Muestra", "Caída máxima"].map(label =>
+        <th key={label} scope="col" className="px-2 py-2 text-xs text-slate-400">{label}</th>)}</tr></thead>
+      <tbody className="divide-y divide-surface-border">{comparison.rows.map(row => <tr key={labelFor(row)} className="[&>td]:px-2 [&>td]:py-2">
+        <td className="font-medium">{labelFor(row)}{STRESS_TEST_METHODS.has(row.method) && comparison.compare_by === "method" ?
+          <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">prueba de estrés</span> : null}</td>
+        <td>{money(row.initial_capital_cents)}</td><td>{money(row.final_capital_cents)}</td>
+        <td className={tone(row.net_profit_cents)}>{money(row.net_profit_cents)}</td>
+        <td className={tone(row.growth_pct)}>{rate(row.growth_pct)}</td><td className={tone(row.roi)}>{rate(row.roi)}</td>
+        <td>{money(row.volume_cents)}</td><td>{row.operations}</td><td>{row.abstained}</td><td>{row.sample_size}</td>
+        <td>{money(row.max_drawdown_cents)}</td>
+      </tr>)}</tbody>
+    </table>
+  </section>;
+}
+
+export function RiskPanel({risk}: {risk: RiskResult}) {
+  if (risk.insufficient_data) {
+    return <section className={panel}><p className="text-sm text-slate-400">Muestra insuficiente para un análisis de riesgo fiable con estos filtros.</p></section>;
+  }
+  const cards: [string, string][] = [
+    ["Capital final mediano", money(risk.median_final_cents)],
+    ["Percentil 5", money(risk.p5_final_cents)], ["Percentil 25", money(risk.p25_final_cents)],
+    ["Percentil 75", money(risk.p75_final_cents)], ["Percentil 95", money(risk.p95_final_cents)],
+    ["Probabilidad de pérdidas", rate(risk.probability_of_loss)],
+    ["Caída máxima mediana", money(risk.max_drawdown_median_cents)],
+    ["Caída máxima · percentil 95", money(risk.max_drawdown_p95_cents)],
+    ["CVaR (cola del 5 %)", money(risk.cvar_5pct_cents)],
+  ];
+  return <section className={panel + " space-y-3"}>
+    <h2 className="font-semibold">Análisis de riesgo · {risk.n_paths.toLocaleString("es-ES")} trayectorias (semilla {risk.seed})</h2>
+    <p className="text-xs text-slate-400">{risk.assumptions}</p>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      {cards.map(([label, value]) => <div key={label} className="rounded-lg border border-surface-border p-3">
+        <dt className="text-xs text-slate-400">{label}</dt><dd className="mt-1 text-base font-semibold tabular-nums">{value}</dd>
+      </div>)}
+    </div>
+    {risk.evidence_by_sample_size && Object.keys(risk.evidence_by_sample_size).length > 0 && <div>
+      <h3 className="mb-1 font-medium">Evolución de la evidencia por tamaño de muestra</h3>
+      <p className="mb-2 text-xs text-slate-400">Un tamaño mayor no es una garantía automática de significación estadística.</p>
+      <table className="w-full max-w-md whitespace-nowrap text-left text-sm">
+        <thead><tr>{["n", "Acierto", "Beneficio", "ROI"].map(label => <th key={label} className="px-2 py-1 text-xs text-slate-400">{label}</th>)}</tr></thead>
+        <tbody className="divide-y divide-surface-border">
+          {Object.values(risk.evidence_by_sample_size).map(row => <tr key={row.n} className="[&>td]:px-2 [&>td]:py-1">
+            <td>{row.n}</td><td>{rate(row.accuracy)}</td><td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
+            <td className={tone(row.roi)}>{rate(row.roi)}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>}
+  </section>;
+}
+
+export function LiveTracking({report}: {report: CapitalReport}) {
+  const live = report.live;
+  return <section className={panel + " space-y-3"}>
+    <h2 className="font-semibold">Seguimiento en directo</h2>
+    <p className="text-xs text-slate-400">
+      {live?.created_at ? `Configuración personalizada activa desde ${new Date(live.created_at).toLocaleString("es-ES")}.` :
+        "Escenario de referencia: 8 estrategias × 8 métodos × 6 bandas × 3 ámbitos de mercado, siempre acumulado."}
+      {" "}Las decisiones se congelan antes de cada partido y se liquidan automáticamente cuando hay resultado.
+    </p>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Capital disponible</dt>
+        <dd className="mt-1 text-lg font-semibold">{money(report.summary.available_cents)}</dd></div>
+      <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Capital comprometido</dt>
+        <dd className="mt-1 text-lg font-semibold">{money(report.summary.committed_cents)}</dd></div>
+      <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Operaciones</dt>
+        <dd className="mt-1 text-lg font-semibold">{report.summary.operations}</dd></div>
+      <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Pendientes</dt>
+        <dd className="mt-1 text-lg font-semibold">{report.summary.pending}</dd></div>
+    </div>
+    <div>
+      <h3 className="mb-1 font-medium">Decisiones recientes</h3>
+      {live?.recent_tickets.length ? <ul className="space-y-1 text-sm">
+        {live.recent_tickets.map((t, i) => <li key={`${t.match_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/60 py-1">
+          <Link href={`/matches/${t.match_id}`} className="hover:text-accent">{t.match}</Link>
+          <span className="text-xs text-slate-400">{t.market ?? "sin selección"} · {money(t.stake_cents)} · {t.status}</span>
+        </li>)}
+      </ul> : <p className="text-sm text-slate-400">Sin decisiones recientes para este escenario.</p>}
+    </div>
+  </section>;
+}
+
+export {METHOD_LABELS, STRATEGY_LABELS};
