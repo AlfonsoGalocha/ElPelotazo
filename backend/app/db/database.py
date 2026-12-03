@@ -39,6 +39,9 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _sync_missing_columns()
     _ensure_read_indexes()
+    from backend.app.db.migrate import migrate_bot_center
+
+    migrate_bot_center(engine)
 
 
 # Read paths of the match analysis pages (team form, odds history). Idempotent; never drops data.

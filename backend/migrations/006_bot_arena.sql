@@ -1,6 +1,6 @@
 -- PostgreSQL. Apply separately from application rollout with the schema owner.
 -- Centro de Bots, Fase 3: documentado aqui para paridad de produccion; el
--- flujo real de desarrollo sigue siendo init_db() (create_all + sync columns).
+-- migrador versionado registra la aplicación a PostgreSQL.
 -- A diferencia de bot_center_decisions/bot_settlements, esta tabla es una
 -- vista MATERIALIZADA recalculable (UPSERT por bot+periodo), nunca
 -- append-only -- no lleva trigger de inmutabilidad.

@@ -30,6 +30,16 @@ def interval(wins, total):
     return [max(0., center - half), min(1., center + half)]
 
 
+def growth_score(opening, final, daily_profits):
+    if not opening:
+        return None, None
+    if not final:
+        return None, 0.
+    growth = math.log(final / opening)
+    dispersion = math.sqrt(sum((value / opening) ** 2 for value in daily_profits))
+    return growth, 50 + 50 * math.tanh(growth / (.15 + dispersion))
+
+
 def bounded(value):
     return min(100., max(0., value))
 

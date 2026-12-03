@@ -355,13 +355,7 @@ def _signals(metrics, rows, opportunities, risk, control):
         day = _stamp(t["settled_at"]).replace(tzinfo=timezone.utc).astimezone(MADRID).date()
         days[day] += t["profit_cents"]
     profit = metrics["net_profit_cents"]
-    growth = (math.log(metrics["final_capital_cents"] / opening)
-              if opening and metrics["final_capital_cents"] else None)
-    if opening and metrics["final_capital_cents"] == 0:
-        growth_score = 0.
-    else:
-        variance = math.sqrt(sum((value / opening) ** 2 for value in days.values())) if opening else 0
-        growth_score = 50 + 50 * math.tanh(growth / (.15 + variance)) if growth is not None else None
+    growth, growth_score = quality.growth_score(opening, metrics["final_capital_cents"], days.values())
     positive = [(t, max(0., t["probability"] * t["price"] - 1)) for t in opportunities]
     edge = sum(weight for _, weight in positive)
     used = sum(weight * min(1., t["stake_cents"] / max(1, .01 * opening)) for t, weight in positive)

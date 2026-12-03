@@ -1,3 +1,5 @@
+import {METHOD_LABELS as CONFIG_LABELS} from "../capital-lab/dashboard";
+
 export const route = "/bot-center";
 export const tabs = {
   summary: "Resumen", bots: "Bots activos", builder: "Constructor", arena: "Arena",
@@ -56,6 +58,7 @@ export type Catalog = {
   strategies: string[]; bands: string[]; capital_methods: string[]; capital_methods_restricted: string[];
   competition_scopes: string[]; primary_competitions: string[]; experimental_competitions: string[];
   market_scopes: string[]; bot_families: string[];
+  capital_configurations: {method:string; name:string; params:Record<string,unknown>}[];
 };
 export type DecisionRow = {
   id: number; bot_id?: number; match_id: number; strategy: string; band: string; decision_at: string;
@@ -75,7 +78,7 @@ export const PERIOD_LABELS: Record<string, string> = {
 export const ARENA_SORT_LABELS: Record<string, string> = {
   net_profit_cents: "Beneficio neto", final_capital_cents: "Capital final", roi: "ROI",
   hit_rate: "% de acierto", settled_count: "Resultados liquidados", max_drawdown_cents: "Drawdown",
-  stability: "Estabilidad", risk_adjusted_return: "Rentabilidad ajustada al riesgo",
+  quality:"Puntuación multicriterio", stability: "Estabilidad", risk_adjusted_return: "Rentabilidad ajustada al riesgo",
   simulated_loss_probability: "Probabilidad simulada de pérdida", consistency: "Consistencia entre jornadas",
 };
 export type ArenaRow = {
@@ -85,9 +88,12 @@ export type ArenaRow = {
   roi: number | null; hit_rate: number | null; max_drawdown_cents: number | null; stability: number | null;
   risk_adjusted_return: number | null; simulated_loss_probability: number | null; consistency: number | null;
   selection_fingerprint: string | null; computed_at: string;
+  quality?:{lower:number; upper:number; coverage:number};
+  wins:number; losses:number; evidence_state:string|null; supervisor_score:number|null;
+  initial_capital_cents:number; capital_params:Record<string,unknown>;
   same_prediction_bot_ids?: number[]; shares_selection_fingerprint_with?: number[];
 };
-export type ArenaPage = {total: number; page: number; page_size: number; period: string; rows: ArenaRow[]};
+export type ArenaPage = {total: number; page: number; page_size: number; period: string; has_evidence:boolean; rows: ArenaRow[]};
 export type CatalogStatus = {catalog_size: number; bots_generated: number; active: number; draft: number; fully_generated: boolean};
 
 export const SUPERVISOR_STATES = [
@@ -155,4 +161,21 @@ export function growth(ledger: BotLedger): number | null {
 export function url(view: View, extra?: Record<string, string | undefined>) {
   const params = new URLSearchParams({tab: view, ...Object.fromEntries(Object.entries(extra ?? {}).filter(([, v]) => v != null) as [string, string][])});
   return `${route}?${params}`;
+}
+
+export type Paged<T> = {total:number; page:number; page_size:number; rows:T[]};
+export type Query = Record<string,string|undefined>;
+export type BotTotals = {active:number; paused:number; equity:number; initial:number; profit:number};
+export const botUrl = (id:number) => `/bot-center/bots/${id}`;
+
+export function options(values:string[], labels:Record<string,string>, empty="Todas") {
+  return Object.fromEntries([["",empty],...values.map(v=>[v,labels[v] ?? v])]);
+}
+
+
+export function capitalLabel(method:string, params:Record<string,unknown>, catalog?:Catalog) {
+  const match=catalog?.capital_configurations.find(c=>c.method===method &&
+    Object.keys(c.params).length===Object.keys(params).length &&
+    Object.entries(c.params).every(([key,value])=>params[key]===value));
+  return match ? CONFIG_LABELS[match.name] ?? match.name : METHOD_LABELS[method] ?? method;
 }

@@ -9,9 +9,12 @@ import Arena from "../../components/bot-center/Arena";
 import SupervisorView from "../../components/bot-center/Supervisor";
 import Elite from "../../components/bot-center/Elite";
 import Evolution from "../../components/bot-center/Evolution";
+import {CapitalFields, Filters, Pager, SelectField} from "../../components/bot-center/ListControls";
+import Favorites from "../../components/bot-center/Favorites";
 import {
   tabs, url, type ArenaPage, type Bot, type Catalog, type CatalogStatus, type ChampionRow, type DecisionPage,
-  type EvolutionProposalRow, type SupervisorPage, type View,
+  type EvolutionProposalRow, type SupervisorPage, type View, type BotTotals, type Paged, type Query,
+  options, BAND_LABELS, MARKET_SCOPE_LABELS, STRATEGY_LABELS, STATUS_LABELS, SUPERVISOR_STATE_LABELS,
 } from "./dashboard";
 import "../opportunity-performance/strategies/lab.css";
 import "../capital-lab/capital.css";
@@ -22,49 +25,53 @@ const icons: Record<View, typeof Gauge> = {
   evolution: GitBranch, history: ScrollText,
 };
 
-type SearchParams = {
-  tab?: string; history_page?: string; arena_page?: string; period?: string; strategy?: string; band?: string;
-  capital_method?: string; market_scope?: string; sort_by?: string; order?: string; supervisor_page?: string;
-  state?: string;
-};
+const botSort = {id:"Identificador", name:"Nombre", capital:"Capital", profit:"Beneficio", status:"Estado"};
+const evidenceSort = {recent:"Última evaluación", evidence:"Evidencia", name:"Nombre", sample:"Muestra"};
+const orderLabels = {desc:"Descendente",asc:"Ascendente"};
+const decisionSort = {kickoff:"Inicio", stake:"Importe", odds:"Cuota", profit:"Beneficio"};
+function request(query:Query, keys:string[]) {
+  return new URLSearchParams(Object.entries(query).filter(([k,v])=>v && keys.includes(k)) as [string,string][]);
+}
 
-export default async function BotCenterPage({searchParams}: {searchParams: SearchParams}) {
+export default async function BotCenterPage({searchParams}: {searchParams: Query}) {
   const view: View = Object.hasOwn(tabs, searchParams.tab ?? "") ? (searchParams.tab as View) : "summary";
-  const historyPage = Number(searchParams.history_page ?? "1") || 1;
-  const arenaFilters = {
-    period: searchParams.period ?? "cumulative", strategy: searchParams.strategy, band: searchParams.band,
-    capital_method: searchParams.capital_method, market_scope: searchParams.market_scope,
-    sort_by: searchParams.sort_by ?? "net_profit_cents", order: searchParams.order ?? "desc",
-  };
-  const arenaPage = Number(searchParams.arena_page ?? "1") || 1;
-  const arenaQuery = new URLSearchParams({
-    page: String(arenaPage), page_size: "25",
-    ...Object.fromEntries(Object.entries(arenaFilters).filter(([, v]) => v) as [string, string][]),
-  });
-  const supervisorFilters = {
-    state: searchParams.state, strategy: searchParams.strategy, band: searchParams.band,
-    capital_method: searchParams.capital_method,
-  };
-  const supervisorPage = Number(searchParams.supervisor_page ?? "1") || 1;
-  const supervisorQuery = new URLSearchParams({
-    page: String(supervisorPage), page_size: "25",
-    ...Object.fromEntries(Object.entries(supervisorFilters).filter(([, v]) => v) as [string, string][]),
+  const pageSize = [10,25,50,100].includes(Number(searchParams.page_size)) ? searchParams.page_size : "25";
+  const query:Query = {...searchParams, tab:view, page:String(Math.max(1, Number.parseInt(searchParams.page ?? "1",10)||1)), page_size:pageSize};
+  const pageKeys = ["page","page_size","q","order"];
+  const botKeys = ["strategy","band","capital_family","capital_method","market_scope","status","ids","sort_by"];
+  const isList = view==="bots" || view==="summary" || view==="builder";
+  const botQuery = request(query,[...pageKeys,...botKeys]);
+  if(view==="builder") botQuery.set("experimental_group","catalog");
+  const historyQuery = request(query,[...pageKeys,"decision","result","market","bot_id","sort_by"]);
+  const arenaQuery = request(query,[...pageKeys,...botKeys,"period"]);
+  const supervisorQuery = request(query,[...pageKeys,"strategy","band","capital_family","capital_method","state","sort_by"]);
+  const evolutionQuery = request(query,[...pageKeys,"status"]);
+  const championQuery = new URLSearchParams({
+    page: searchParams.champion_page ?? "1", page_size: searchParams.champion_size ?? "25",
+    q: searchParams.category ?? "", order: searchParams.category_order ?? "asc",
   });
 
-  const [catalog, bots, historyData, arenaData, catalogStatus, supervisorData, eliteData, championsData, proposalsData] =
+  const [catalog, bots, historyData, arenaData, catalogStatus, supervisorData, eliteData, championsData, proposalsData, totals] =
     await Promise.all([
       apiFetch<Catalog>("/bot-center/catalog").catch(() => null),
-      apiFetch<Bot[]>("/bot-center/bots").catch(() => [] as Bot[]),
-      view === "history" ? apiFetch<DecisionPage>(`/bot-center/decisions?page=${historyPage}&page_size=25`).catch(() => null) : null,
+      isList ? apiFetch<Paged<Bot>>(`/bot-center/bots?${botQuery}`).catch(() => null) : null,
+      view === "history" ? apiFetch<DecisionPage>(`/bot-center/decisions?${historyQuery}`).catch(() => null) : null,
       view === "arena" ? apiFetch<ArenaPage>(`/bot-center/arena?${arenaQuery}`).catch(() => null) : null,
-      apiFetch<CatalogStatus>("/bot-center/catalog/status").catch(() => null),
+      view === "builder" || view === "summary" ? apiFetch<CatalogStatus>("/bot-center/catalog/status").catch(() => null) : null,
       view === "supervisor" ? apiFetch<SupervisorPage>(`/bot-center/supervisor?${supervisorQuery}`).catch(() => null) : null,
-      apiFetch<SupervisorPage>(view === "elite" ? "/bot-center/elite?page_size=50" : "/bot-center/elite?page_size=1").catch(() => null),
-      view === "evolution" ? apiFetch<{rows: ChampionRow[]}>("/bot-center/champions").catch(() => null) : null,
-      view === "evolution" ? apiFetch<EvolutionProposalRow[]>("/bot-center/evolution/proposals").catch(() => null) : null,
+      view === "elite" || view === "summary" ? apiFetch<SupervisorPage>(view === "elite" ? `/bot-center/elite?${supervisorQuery}` :
+        "/bot-center/elite?page_size=1").catch(() => null) : null,
+      view === "evolution" ? apiFetch<Paged<ChampionRow>>(`/bot-center/champions?${championQuery}`).catch(() => null) : null,
+      view === "evolution" ? apiFetch<Paged<EvolutionProposalRow>>(`/bot-center/evolution/proposals?${evolutionQuery}`).catch(() => null) : null,
+      view === "summary" ? apiFetch<BotTotals>("/bot-center/summary").catch(() => null) : null,
     ]);
+  const strategyFields = catalog && <>
+    <SelectField name="strategy" title="Estrategia" options={options(catalog.strategies,STRATEGY_LABELS)} value={query.strategy}/>
+    <SelectField name="band" title="Rango" options={options(catalog.bands,BAND_LABELS)} value={query.band}/>
+    <CapitalFields catalog={catalog} filters={query}/>
+  </>;
 
-  return <div className="lab-shell">
+  return <div className="lab-shell bot-center">
     <header className="lab-hero">
       <p className="lab-breadcrumb">ElPelotazo · Inteligencia artificial</p>
       <h1 className="lab-heading"><span className="lab-flask" aria-hidden><BotIcon/></span>Centro de Bots</h1>
@@ -84,17 +91,48 @@ export default async function BotCenterPage({searchParams}: {searchParams: Searc
     {!catalog ? <section role="status" className="lab-panel p-4">
       No se pudo consultar el Centro de Bots. Revisa la conexión con el backend.
     </section> : <>
-      {view === "summary" && <Summary bots={bots} catalogStatus={catalogStatus} eliteTotal={eliteData?.total ?? null}/>}
-      {view === "bots" && <ActiveBots bots={bots}/>}
-      {view === "builder" && <Builder catalog={catalog} catalogStatus={catalogStatus}/>}
-      {view === "arena" && <Arena page={arenaData} filters={arenaFilters} strategies={catalog.strategies}
-        bands={catalog.bands} methods={catalog.capital_methods} scopes={catalog.market_scopes}/>}
-      {view === "supervisor" && <SupervisorView page={supervisorData} filters={supervisorFilters}
-        strategies={catalog.strategies} bands={catalog.bands} methods={catalog.capital_methods}/>}
-      {view === "elite" && <Elite page={eliteData}/>}
-      {view === "evolution" && <Evolution champions={championsData?.rows ?? null} proposals={proposalsData}/>}
-      {view === "history" && (historyData ? <History page={historyData}/> :
-        <section role="status" className="lab-panel p-4">No se pudo consultar el histórico.</section>)}
+      <div className="space-y-3">
+        {view==="summary" && <Summary totals={totals} catalogStatus={catalogStatus} eliteTotal={eliteData?.total ?? null}/>}
+        {view==="builder" && <Builder catalog={catalog} catalogStatus={catalogStatus}/>}
+        {isList && <>
+          <Filters query={query} tab={view}>{strategyFields}
+            <SelectField name="market_scope" title="Mercado" options={options(catalog.market_scopes,MARKET_SCOPE_LABELS)} value={query.market_scope}/>
+            <SelectField name="status" title="Estado" options={{"":"Todos",...STATUS_LABELS}} value={query.status}/>
+            <SelectField name="sort_by" title="Ordenar por" options={botSort} value={query.sort_by}/>
+            <SelectField name="order" title="Orden" options={{asc:"Ascendente",desc:"Descendente"}} value={query.order}/>
+          </Filters>
+          {bots && <Favorites rows={bots.rows} query={query}>
+            <ActiveBots bots={bots.rows} catalog={catalog}/>
+            <Pager data={bots} query={query} label="bots"/>
+          </Favorites>}
+        </>}
+        {view==="arena" && <Arena page={arenaData} query={query} catalog={catalog}/>}
+        {(view==="supervisor" || view==="elite") && <>
+          <Filters query={query} tab={view}>{strategyFields}
+            {view==="supervisor" && <SelectField name="state" title="Estado" options={{"":"Todos",...SUPERVISOR_STATE_LABELS}} value={query.state}/>}
+            <SelectField name="sort_by" title="Ordenar por" options={evidenceSort} value={query.sort_by ?? (view==="elite"?"evidence":"recent")}/>
+            <SelectField name="order" title="Orden" options={orderLabels} value={query.order}/>
+          </Filters>
+          {view==="supervisor" ? <SupervisorView page={supervisorData}/> : <Elite page={eliteData}/>}
+          {(view==="supervisor"? supervisorData : eliteData) && <Pager data={(view==="supervisor"?supervisorData:eliteData)!} query={query}/>}
+        </>}
+        {view==="evolution" && <>
+          <Filters query={query} tab={view}>
+            <SelectField name="status" title="Estado" options={{"":"Todas",proposed:"Propuestas",approved:"Aprobadas",rejected:"Rechazadas",superseded:"Sustituidas"}} value={query.status}/>
+            <SelectField name="order" title="Orden" options={orderLabels} value={query.order}/>
+          </Filters>
+          <Evolution champions={championsData} proposals={proposalsData} query={query}/>
+        </>}
+        {view==="history" && <>
+          <Filters query={query} tab={view} placeholder="ID del partido o mercado">
+            <SelectField name="decision" title="Decisión" options={{"":"Todas",selected:"Selección",abstained:"Abstención"}} value={query.decision}/>
+            <SelectField name="result" title="Resultado" options={{"":"Todos",won:"Acierto",lost:"Fallo",void:"Anulada",pending:"Pendiente"}} value={query.result}/>
+            <SelectField name="sort_by" title="Ordenar por" options={decisionSort} value={query.sort_by}/>
+            <SelectField name="order" title="Orden" options={orderLabels} value={query.order}/>
+          </Filters>
+          {historyData && <><History page={historyData}/><Pager data={historyData} query={query} label="decisiones"/></>}
+        </>}
+      </div>
     </>}
   </div>;
 }

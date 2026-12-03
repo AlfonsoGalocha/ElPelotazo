@@ -28,10 +28,10 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import func, text
+from sqlalchemy import func, literal, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, load_only
 
 from backend.app.db.models.bot_center import Bot, BotCenterDecision, BotConfig, BotLedger, BotSettlement
 from backend.app.db.models.matches import Match
@@ -340,6 +340,27 @@ def _apply_exposure_rules(outcome, rules, *, available_cents, pending_count, dai
 # lock + UNIQUE + on_conflict_do_nothing + with_for_update sobre el ledger.
 # ---------------------------------------------------------------------------
 
+def _locked_ledgers(db, bot_ids):
+    if not bot_ids:
+        return {}
+    query = db.query(BotLedger).filter(BotLedger.bot_id.in_(bot_ids)).order_by(BotLedger.bot_id)
+    if db.get_bind().dialect.name == "postgresql":
+        query = query.with_for_update()
+    return {ledger.bot_id: ledger for ledger in query}
+
+
+def _flush_rows(db, model, fields, rows):
+    if not rows:
+        return
+    statement = _insert(db)(model).values(rows).on_conflict_do_nothing(index_elements=fields)
+    written = db.execute(statement.returning(literal(1))).all()
+    if len(written) != len(rows):
+        # The scheduler lock and prefilter should make conflicts impossible.
+        # Roll back ledger accounting along with the decisions on external races.
+        raise BotCenterError("Conflicto de escritura en un lote del Centro de Bots")
+    rows.clear()
+
+
 def capture_bot_center_due(db, now=None):
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": BOT_CENTER_CAPTURE_LOCK_ID})
@@ -352,7 +373,7 @@ def capture_bot_center_due(db, now=None):
 
     active = (
         db.query(Bot, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id)
-        .filter(Bot.status == "active").all()
+        .filter(Bot.status == "active").order_by(Bot.id).all()
     )
     if not active:
         return 0
@@ -362,18 +383,23 @@ def capture_bot_center_due(db, now=None):
         .filter(StrategyCapture.captured_at <= cutoff, Match.kickoff_utc > cutoff, Match.status == "scheduled")
         .options(joinedload(Match.competition)).order_by(Match.kickoff_utc, Match.id).all()
     )
-    already = {
-        (bid, mid, mk) for bid, mid, mk in
-        db.query(BotCenterDecision.bot_id, BotCenterDecision.match_id, BotCenterDecision.market)
-    }
+    if not due:
+        return 0
+    ledgers = _locked_ledgers(db, [bot.id for bot, _ in active])
+    already = set(db.query(BotCenterDecision.bot_id, BotCenterDecision.match_id, BotCenterDecision.market).filter(
+        BotCenterDecision.match_id.in_([match.id for _, match in due]),
+        BotCenterDecision.bot_id.in_(ledgers),
+    ).all())
 
     created = 0
+    batched = db.get_bind().dialect.name == "postgresql"
+    pending_writes = []
+    alternatives = {}
+    markets = {match.id: sorted({d["market"] for d in (capture.payload.get("decisions") or {}).values() if d})
+               for capture, match in due}
     reliability_cache: dict = {}
     for bot, config in active:
-        ledger_query = db.query(BotLedger).filter_by(bot_id=bot.id)
-        if db.get_bind().dialect.name == "postgresql":
-            ledger_query = ledger_query.with_for_update()
-        ledger = ledger_query.one()
+        ledger = ledgers[bot.id]
 
         rules = config.exposure_rules or {}
         pending_count = 0
@@ -406,6 +432,8 @@ def capture_bot_center_due(db, now=None):
                         or not _competition_eligible(config, match) or not _market_eligible(config, candidate["market"])):
                     continue
                 candidate_rows.append(cai.opportunity(match.id, match.competition.code, match.kickoff_utc, candidate))
+            if not candidate_rows:
+                continue
             records = db.query(BotCenterDecision, BotSettlement, Match).outerjoin(
                 BotSettlement, BotSettlement.decision_id == BotCenterDecision.id,
             ).join(Match, Match.id == BotCenterDecision.match_id).options(joinedload(Match.competition)).filter(
@@ -497,26 +525,34 @@ def capture_bot_center_due(db, now=None):
                     **details, "allocated_after_rules_cents": outcome.stake_cents,
                     "fraction_applied": outcome.stake_cents / max(1, details["equity_cents"]),
                 }}
-            inserted = db.execute(insert(BotCenterDecision).values(
+            alternative_key = match.id, own_key
+            if alternative_key not in alternatives:
+                alternatives[alternative_key] = _other_decisions(decisions, own_key)
+            values = dict(
                 bot_id=bot.id, bot_config_id=config.id, match_id=match.id, strategy_capture_match_id=match.id,
                 strategy=config.strategy, strategy_schema_version=strategy_shadow.SCHEMA_VERSION, band=config.band,
                 market_scope=config.market_scope, decision_at=decision_at, kickoff_utc=match.kickoff_utc,
                 odds_price=decision.get("price") if decision else None,
                 odds_bookmaker=decision.get("bookmaker") if decision else None, odds_age_minutes=odds_age_minutes,
                 probability=decision.get("probability") if decision else None, market=market,
-                predictions_available={"markets_with_decision": sorted({
-                    d["market"] for d in decisions.values() if d})},
-                alternatives_discarded=_other_decisions(decisions, own_key),
+                predictions_available={"markets_with_decision": markets[match.id]},
+                alternatives_discarded=alternatives[alternative_key],
                 capital_available_before_cents=ledger.available_cents,
                 capital_committed_before_cents=ledger.committed_cents, stake_cents=outcome.stake_cents,
                 decision=outcome.decision, reason=outcome.reason, abstention_detail=None,
                 capital_config_snapshot=snapshot,
                 exposure_available_cents=ledger.available_cents, sequence_label="real_time", created_at=cutoff,
-            ).on_conflict_do_nothing(index_elements=["bot_id", "match_id", "market"]).returning(
-                BotCenterDecision.id,
-            )).scalar_one_or_none()
-            if inserted is None:
-                continue
+            )
+            if batched:
+                pending_writes.append(values)
+                if len(pending_writes) >= 100:
+                    _flush_rows(db, BotCenterDecision, ["bot_id", "match_id", "market"], pending_writes)
+            else:
+                inserted = db.execute(insert(BotCenterDecision).values(values).on_conflict_do_nothing(
+                    index_elements=["bot_id", "match_id", "market"],
+                ).returning(BotCenterDecision.id)).scalar_one_or_none()
+                if inserted is None:
+                    continue
 
             if outcome.decision == "selected":
                 ledger.available_cents -= outcome.stake_cents
@@ -526,6 +562,7 @@ def capture_bot_center_due(db, now=None):
                 daily_stake_cents += outcome.stake_cents
             already.add((bot.id, match.id, market))
             created += 1
+    _flush_rows(db, BotCenterDecision, ["bot_id", "match_id", "market"], pending_writes)
     db.flush()
     return created
 
@@ -537,11 +574,13 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": BOT_CENTER_CAPTURE_LOCK_ID})
     cutoff = _now(now)
-    insert = _insert(db)
     already = db.query(BotSettlement.decision_id)
     due_query = (
-        db.query(BotCenterDecision, Match).join(Match, Match.id == BotCenterDecision.match_id)
-        .filter(~BotCenterDecision.id.in_(already), BotCenterDecision.decision == "selected",
+        db.query(BotCenterDecision, Match).join(Match, Match.id == BotCenterDecision.match_id).options(
+            load_only(BotCenterDecision.id, BotCenterDecision.bot_id, BotCenterDecision.capital_config_snapshot,
+                      BotCenterDecision.kickoff_utc, BotCenterDecision.odds_price, BotCenterDecision.market,
+                      BotCenterDecision.stake_cents),
+        ).filter(~BotCenterDecision.id.in_(already), BotCenterDecision.decision == "selected",
                Match.status.in_(("finished", "cancelled", "postponed")))
         .order_by(Match.kickoff_utc, Match.id)
     )
@@ -550,7 +589,10 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
             BotConfig.capital_method == "cai", BotConfig.capital_method_params["engine_version"].as_integer() == 2,
         )
     due = due_query.all()
+    ledgers = _locked_ledgers(db, {decision.bot_id for decision, _ in due})
     settled = 0
+    corners = {}
+    pending_writes = []
     for decision, match in due:
         if match.status == "postponed" or ((decision.capital_config_snapshot or {}).get("adaptive")
                                             and match.status == "finished" and cutoff <= decision.kickoff_utc):
@@ -558,18 +600,16 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
         if match.status == "cancelled":
             status, profit = "void", 0
         else:
-            result = selection_outcome(decision.market, match.home_goals, match.away_goals,
-                                       _observed_corners(db, match))
+            if match.id not in corners:
+                corners[match.id] = _observed_corners(db, match)
+            result = selection_outcome(decision.market, match.home_goals, match.away_goals, corners[match.id])
             if result is None:
                 continue
             status = "won" if result else "lost"
             audit = (decision.capital_config_snapshot or {}).get("adaptive") or {}
             profit = (cai.winning_profit(decision.stake_cents, decision.odds_price, audit.get("version", 1))
                       if status == "won" else -decision.stake_cents)
-        ledger_query = db.query(BotLedger).filter_by(bot_id=decision.bot_id)
-        if db.get_bind().dialect.name == "postgresql":
-            ledger_query = ledger_query.with_for_update()
-        ledger = ledger_query.one()
+        ledger = ledgers[decision.bot_id]
         ledger.committed_cents -= decision.stake_cents
         ledger.available_cents += decision.stake_cents + profit
         if profit >= 0:
@@ -580,11 +620,14 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
             ledger.peak_equity_cents, ledger.available_cents + ledger.committed_cents + ledger.protected_reserve_cents,
         )
         ledger.updated_at = cutoff
-        db.execute(insert(BotSettlement).values(
+        pending_writes.append(dict(
             decision_id=decision.id, settled_at=cutoff, status=status, profit_cents=profit,
             capital_available_after_cents=ledger.available_cents, capital_committed_after_cents=ledger.committed_cents,
-        ).on_conflict_do_nothing(index_elements=["decision_id"]))
+        ))
+        if len(pending_writes) >= 200:
+            _flush_rows(db, BotSettlement, ["decision_id"], pending_writes)
         settled += 1
+    _flush_rows(db, BotSettlement, ["decision_id"], pending_writes)
     db.flush()
     return settled
 

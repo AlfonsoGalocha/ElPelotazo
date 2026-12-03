@@ -7,7 +7,6 @@ import {
   LayoutDashboard,
   CalendarDays,
   History,
-  Wallet,
   Bot,
   BarChart3,
   Settings,
@@ -50,7 +49,6 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/opportunity-performance/strategies", label: "Laboratorio de estrategias", icon: FlaskConical, related: [] },
       { href: "/capital-lab", label: "Laboratorio de capital", icon: PiggyBank, related: [] },
       { href: "/bot-center", label: "Centro de Bots", icon: Cpu, related: [] },
-      { href: "/bot-bankroll", label: "Banca del bot (legado)", icon: Wallet, related: [] },
     ],
   },
 ];

@@ -10,16 +10,17 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from backend.app.db.database import get_db
 from backend.app.db.models.bot_center import (
-    Bot, BotArenaSnapshot, BotCenterDecision, BotConfig, BotLedger, BotMilestoneReport,
+    Bot, BotArenaSnapshot, BotCenterDecision, BotConfig, BotLedger, BotMilestoneReport, BotSettlement, BotStatusEvent, SupervisorReport,
 )
 from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
-from backend.app.services.bot_center_constructor import activate_catalog_bots, catalog_size, ensure_catalog_bots
+from backend.app.services.bot_center_constructor import activate_catalog_bots, catalog_capital_configs, catalog_size, ensure_catalog_bots
 from backend.app.services.bot_center_engine import BotCenterError
+from backend.app.services.bot_center_listing import filter_capital_method, latest_report_ids, paginate, search_bots, with_latest_report
 from backend.app.services.bot_center_supervisor import STATES, latest_states
 from backend.app.services.capital_methods import METHOD_SIZERS
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
@@ -30,12 +31,12 @@ router = APIRouter(prefix="/bot-center", tags=["bot-center"])
 
 ARENA_SORT_FIELDS = (
     "net_profit_cents", "final_capital_cents", "roi", "hit_rate", "settled_count", "max_drawdown_cents",
-    "stability", "risk_adjusted_return", "simulated_loss_probability", "consistency",
+    "stability", "risk_adjusted_return", "simulated_loss_probability", "consistency", "quality",
 )
 
 
 @router.get("/catalog")
-def catalog():
+def catalog(db: Session = Depends(get_db)):
     """Alimenta el formulario del Constructor (spec 2) -- nunca inventa
     opciones, siempre las mismas 8 estrategias/6 bandas/5 metodos ya
     existentes en los dos laboratorios."""
@@ -43,6 +44,7 @@ def catalog():
         "strategies": sorted(WEIGHTS), "bands": sorted(BANDS),
         "capital_methods": [m for m in METHOD_SIZERS if m != "optimal_fraction"] + ["cai"],
         "capital_methods_restricted": ["optimal_fraction"],
+        "capital_configurations": catalog_capital_configs(db),
         "competition_scopes": ["main", "experimental", "all", "individual"],
         "primary_competitions": list(PRIMARY_COMPETITIONS), "experimental_competitions": list(EXPERIMENTAL_COMPETITIONS),
         "market_scopes": ["all", "no_corners", "corners_only"],
@@ -117,18 +119,46 @@ def list_bots(
     status: Literal["draft", "active", "paused", "archived"] | None = None,
     family: Literal["static", "adaptive", "competitive"] | None = None,
     experimental_group: str | None = None,
+    strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
+    capital_family: str | None = None, market_scope: str | None = None, q: str | None = Query(None, max_length=120),
+    ids: str | None = Query(None, max_length=1200), sort_by: Literal["id", "name", "capital", "profit", "status"] = "id",
+    order: Literal["asc", "desc"] = "asc", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
     query = db.query(Bot, BotConfig, BotLedger).join(BotConfig, BotConfig.id == Bot.current_config_id) \
         .outerjoin(BotLedger, BotLedger.bot_id == Bot.id)
-    if status:
-        query = query.filter(Bot.status == status)
-    if family:
-        query = query.filter(BotConfig.family == family)
-    if experimental_group:
-        query = query.filter(BotConfig.experimental_group == experimental_group)
-    rows = query.order_by(Bot.id).all()
-    return [_bot_payload(bot, config, ledger) for bot, config, ledger in rows]
+    equity = BotLedger.available_cents + BotLedger.committed_cents + BotLedger.protected_reserve_cents
+    profit = BotLedger.realized_profit_cents - BotLedger.realized_loss_cents
+    for column, value in ((Bot.status, status), (BotConfig.family, family),
+                          (BotConfig.experimental_group, experimental_group), (BotConfig.strategy, strategy),
+                          (BotConfig.band, band),
+                          (BotConfig.capital_method, capital_family), (BotConfig.market_scope, market_scope)):
+        if value:
+            query = query.filter(column == value)
+    if ids:
+        try:
+            query = query.filter(Bot.id.in_([int(value) for value in ids.split(",")]))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Lista de bots inválida") from exc
+    query = filter_capital_method(query, capital_method)
+    query = search_bots(query, q)
+    by = {"id": Bot.id, "name": func.lower(BotConfig.name), "capital": equity, "profit": profit,
+          "status": Bot.status}[sort_by]
+    data = paginate(query.order_by((by.desc() if order == "desc" else by.asc()).nulls_last(), Bot.id), page, page_size)
+    data["rows"] = [_bot_payload(bot, config, ledger) for bot, config, ledger in data["rows"]]
+    return data
+
+
+@router.get("/summary")
+def bot_summary(db: Session = Depends(get_db)):
+    equity = BotLedger.available_cents + BotLedger.committed_cents + BotLedger.protected_reserve_cents
+    profit = BotLedger.realized_profit_cents - BotLedger.realized_loss_cents
+    active, paused, total_equity, total_initial, total_profit = db.query(
+        func.count(case((Bot.status == "active", 1))), func.count(case((Bot.status == "paused", 1))),
+        func.coalesce(func.sum(equity), 0), func.coalesce(func.sum(BotLedger.initial_capital_cents), 0),
+        func.coalesce(func.sum(profit), 0),
+    ).select_from(Bot).outerjoin(BotLedger, BotLedger.bot_id == Bot.id).one()
+    return dict(active=active, paused=paused, equity=total_equity, initial=total_initial, profit=total_profit)
 
 
 def _get_bot_and_config(db, bot_id):
@@ -244,7 +274,7 @@ def _decision_row(d, settlement, *, with_bot_id=False):
         "id": d.id, "strategy": d.strategy, "band": d.band,
         "decision_at": d.decision_at.isoformat() + "Z", "kickoff_utc": d.kickoff_utc.isoformat() + "Z",
         "match_id": d.match_id, "market": d.market, "probability": d.probability, "odds_price": d.odds_price,
-        "odds_age_minutes": d.odds_age_minutes, "stake_cents": d.stake_cents, "decision": d.decision,
+        "odds_age_minutes": d.odds_age_minutes, "settled_at": settlement.settled_at.isoformat() + "Z" if settlement else None, "stake_cents": d.stake_cents, "decision": d.decision,
         "reason": d.reason, "alternatives_discarded": d.alternatives_discarded,
         "status": settlement.status if settlement else ("pending" if d.decision == "selected" else None),
         "profit_cents": settlement.profit_cents if settlement else None,
@@ -259,46 +289,38 @@ def _decision_row(d, settlement, *, with_bot_id=False):
 
 
 @router.get("/bots/{bot_id}/decisions")
-def bot_decisions(
-    bot_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, le=200),
-    decision: Literal["selected", "abstained"] | None = None, db: Session = Depends(get_db),
-):
-    from backend.app.db.models.bot_center import BotSettlement
-
-    query = db.query(BotCenterDecision, BotSettlement).outerjoin(
-        BotSettlement, BotSettlement.decision_id == BotCenterDecision.id,
-    ).filter(BotCenterDecision.bot_id == bot_id)
-    if decision:
-        query = query.filter(BotCenterDecision.decision == decision)
-    total = query.count()
-    rows = query.order_by(BotCenterDecision.kickoff_utc.desc()).offset((page - 1) * page_size).limit(page_size).all()
-    return {"total": total, "page": page, "page_size": page_size, "rows": [_decision_row(d, s) for d, s in rows]}
-
-
 @router.get("/decisions")
 def all_decisions(
-    page: int = Query(1, ge=1), page_size: int = Query(25, le=200),
+    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     decision: Literal["selected", "abstained"] | None = None, bot_id: int | None = None,
-    db: Session = Depends(get_db),
+    market: str | None = None, result: Literal["won", "lost", "void", "pending"] | None = None,
+    q: str | None = Query(None, max_length=120), order: Literal["asc", "desc"] = "desc",
+    sort_by: Literal["kickoff", "stake", "odds", "profit"] = "kickoff", db: Session = Depends(get_db),
 ):
-    """Historico global del Centro de Bots (spec 10, pestaña Histórico):
-    todas las decisiones de todos los bots, con trazabilidad completa --
-    nunca filas inventadas, solo lo ya persistido por el motor."""
-    from backend.app.db.models.bot_center import BotSettlement
-
     query = db.query(BotCenterDecision, BotSettlement).outerjoin(
         BotSettlement, BotSettlement.decision_id == BotCenterDecision.id,
     )
     if decision:
         query = query.filter(BotCenterDecision.decision == decision)
-    if bot_id:
+    if bot_id is not None:
         query = query.filter(BotCenterDecision.bot_id == bot_id)
-    total = query.count()
-    rows = query.order_by(BotCenterDecision.kickoff_utc.desc()).offset((page - 1) * page_size).limit(page_size).all()
-    return {
-        "total": total, "page": page, "page_size": page_size,
-        "rows": [_decision_row(d, s, with_bot_id=True) for d, s in rows],
-    }
+    if market:
+        query = query.filter(BotCenterDecision.market == market)
+    if result == "pending":
+        query = query.filter(BotSettlement.decision_id.is_(None), BotCenterDecision.decision == "selected")
+    elif result:
+        query = query.filter(BotSettlement.status == result)
+    if q and q.strip():
+        if q.strip().lstrip("#").isdigit():
+            query = query.filter(BotCenterDecision.match_id == int(q.strip().lstrip("#")))
+        else:
+            query = query.filter(BotCenterDecision.market.icontains(q.strip(), autoescape=True))
+    by = {"kickoff": BotCenterDecision.kickoff_utc, "stake": BotCenterDecision.stake_cents,
+          "odds": BotCenterDecision.odds_price, "profit": BotSettlement.profit_cents}[sort_by]
+    data = paginate(query.order_by((by.asc() if order == "asc" else by.desc()).nulls_last(),
+                                    BotCenterDecision.id.desc()), page, page_size)
+    data["rows"] = [_decision_row(d, s, with_bot_id=True) for d, s in data["rows"]]
+    return data
 
 
 @router.get("/bots/{bot_id}/milestones")
@@ -317,7 +339,9 @@ def bot_milestones(bot_id: int, db: Session = Depends(get_db)):
 
 @router.get("/catalog/status")
 def catalog_status(db: Session = Depends(get_db)):
-    total_catalog = db.query(BotConfig).filter(BotConfig.experimental_group == "catalog").count()
+    total_catalog = db.query(Bot).join(BotConfig, BotConfig.id == Bot.current_config_id).filter(
+        BotConfig.experimental_group == "catalog",
+    ).count()
     active_catalog = (
         db.query(Bot).join(BotConfig, BotConfig.id == Bot.current_config_id)
         .filter(BotConfig.experimental_group == "catalog", Bot.status == "active").count()
@@ -327,8 +351,8 @@ def catalog_status(db: Session = Depends(get_db)):
         .filter(BotConfig.experimental_group == "catalog", Bot.status == "draft").count()
     )
     return {
-        "catalog_size": catalog_size(), "bots_generated": total_catalog, "active": active_catalog,
-        "draft": draft_catalog, "fully_generated": total_catalog >= catalog_size(),
+        "catalog_size": catalog_size(db), "bots_generated": total_catalog, "active": active_catalog,
+        "draft": draft_catalog, "fully_generated": total_catalog >= catalog_size(db),
     }
 
 
@@ -368,8 +392,14 @@ def catalog_activate(request: CatalogActivateRequest, db: Session = Depends(get_
 # invocado por el job `refresh-bot-arena`.
 # ---------------------------------------------------------------------------
 
-def _arena_row(snapshot: BotArenaSnapshot, bot: Bot, config: BotConfig):
+def _arena_row(snapshot: BotArenaSnapshot, bot: Bot, config: BotConfig, report=None):
+    wins = round(snapshot.hit_rate * snapshot.settled_count) if snapshot.hit_rate is not None else 0
     return {
+        "wins": wins, "losses": snapshot.settled_count - wins, "quality": snapshot.quality,
+        "evidence_state": report.payload.get("state") if report and snapshot.settled_count else None,
+        "supervisor_score": (report.payload["z_full"] - (report.payload.get("correlation_adjustment") or 0)
+                             if report and report.payload.get("z_full") is not None else None),
+        "capital_params": config.capital_method_params, "initial_capital_cents": config.initial_capital_cents,
         "bot_id": bot.id, "name": config.name, "strategy": config.strategy, "band": config.band,
         "capital_method": config.capital_method, "market_scope": config.market_scope,
         "competition_scope": config.competition_scope, "experimental_group": config.experimental_group,
@@ -390,8 +420,9 @@ def arena(
     strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
     market_scope: str | None = None, competition_scope: str | None = None,
     experimental_group: str | None = None, status: Literal["draft", "active", "paused", "archived"] | None = None,
+    capital_family: str | None = None, q: str | None = Query(None, max_length=120),
     min_settled: int = Query(0, ge=0), sort_by: str = "net_profit_cents",
-    order: Literal["asc", "desc"] = "desc", page: int = Query(1, ge=1), page_size: int = Query(25, le=200),
+    order: Literal["asc", "desc"] = "desc", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
     """Nunca inventa un orden sin tamano de muestra: `settled_count` siempre
@@ -399,25 +430,16 @@ def arena(
     reales, nunca una expresion SQL arbitraria del cliente."""
     if sort_by not in ARENA_SORT_FIELDS:
         raise HTTPException(status_code=422, detail=f"sort_by invalido: {sort_by}")
-    # Por bot, la fila mas reciente de ese periodo -- nunca mezcla semanas/
-    # meses distintos del mismo bot en el mismo ranking.
-    latest = (
-        db.query(BotArenaSnapshot.bot_id, func.max(BotArenaSnapshot.period_start).label("period_start"))
-        .filter(BotArenaSnapshot.period == period).group_by(BotArenaSnapshot.bot_id).subquery()
-    )
-    query = (
-        db.query(BotArenaSnapshot, Bot, BotConfig)
-        .join(latest, (latest.c.bot_id == BotArenaSnapshot.bot_id)
-             & (latest.c.period_start == BotArenaSnapshot.period_start))
-        .filter(BotArenaSnapshot.period == period)
-        .join(Bot, Bot.id == BotArenaSnapshot.bot_id).join(BotConfig, BotConfig.id == Bot.current_config_id)
-    )
+    # All rows in one classification refer to the same calendar bucket.
+    latest = db.query(func.max(BotArenaSnapshot.period_start)).filter(BotArenaSnapshot.period == period).scalar()
+    query = db.query(BotArenaSnapshot, Bot, BotConfig).join(Bot, Bot.id == BotArenaSnapshot.bot_id).join(
+        BotConfig, BotConfig.id == Bot.current_config_id,
+    ).filter(BotArenaSnapshot.period == period, BotArenaSnapshot.period_start == latest)
     if strategy:
         query = query.filter(BotConfig.strategy == strategy)
     if band:
         query = query.filter(BotConfig.band == band)
-    if capital_method:
-        query = query.filter(BotConfig.capital_method == capital_method)
+    query = filter_capital_method(query, capital_method)
     if market_scope:
         query = query.filter(BotConfig.market_scope == market_scope)
     if competition_scope:
@@ -428,43 +450,128 @@ def arena(
         query = query.filter(Bot.status == status)
     if min_settled:
         query = query.filter(BotArenaSnapshot.settled_count >= min_settled)
-    total = query.count()
-    sort_column = getattr(BotArenaSnapshot, sort_by)
-    query = query.order_by(sort_column.desc() if order == "desc" else sort_column.asc(), Bot.id)
-    rows = query.offset((page - 1) * page_size).limit(page_size).all()
-    return {
-        "total": total, "page": page, "page_size": page_size, "period": period,
-        "rows": [_arena_row(snapshot, bot, config) for snapshot, bot, config in rows],
-    }
+    if capital_family:
+        query = query.filter(BotConfig.capital_method == capital_family)
+    query = search_bots(query, q)
+    sort_column = (BotArenaSnapshot.quality["lower"].as_float() if sort_by == "quality"
+                   else getattr(BotArenaSnapshot, sort_by))
+    query = query.order_by(
+        (BotArenaSnapshot.settled_count > 0).desc(),
+        (sort_column.desc() if order == "desc" else sort_column.asc()).nulls_last(), Bot.id,
+    )
+    evidence = query.with_entities(BotArenaSnapshot.settled_count).order_by(None).filter(
+        BotArenaSnapshot.settled_count > 0,
+    ).first() is not None
+    data = paginate(query, page, page_size)
+    scopes = [f"bot:{bot.id}" for _, bot, _ in data["rows"]]
+    reports = {}
+    if scopes:
+        latest_reports = latest_report_ids(db, scopes)
+        reports = {r.scope: r for r in db.query(SupervisorReport).join(latest_reports, latest_reports.c.id == SupervisorReport.id)
+                   .filter(latest_reports.c.position == 1)}
+    data["rows"] = [_arena_row(snapshot, bot, config, reports.get(f"bot:{bot.id}"))
+                    for snapshot, bot, config in data["rows"]]
+    data.update(period=period, has_evidence=evidence)
+    return data
 
 
 @router.get("/arena/compare")
-def arena_compare(bot_ids: str = Query(..., description="IDs separados por coma"), db: Session = Depends(get_db)):
-    """Comparacion directa (spec 3) -- marca cuando dos bots comparten
-    estrategia+banda (misma prediccion, distinta gestion de capital) en vez
-    de tratarlos como experimentos no relacionados (spec 4)."""
+def arena_compare(bot_ids: str = Query(..., max_length=80),
+                  period: Literal["daily", "weekly", "monthly", "cumulative"] = "cumulative",
+                  db: Session = Depends(get_db)):
+    from backend.app.services.bot_center_detail import details
+
     try:
-        ids = [int(part) for part in bot_ids.split(",") if part.strip()]
+        ids = list(dict.fromkeys(int(part) for part in bot_ids.split(",") if part.strip()))
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="bot_ids debe ser una lista de enteros separados por coma") from exc
-    rows = (
-        db.query(BotArenaSnapshot, Bot, BotConfig)
-        .join(Bot, Bot.id == BotArenaSnapshot.bot_id).join(BotConfig, BotConfig.id == Bot.current_config_id)
-        .filter(BotArenaSnapshot.bot_id.in_(ids), BotArenaSnapshot.period == "cumulative").all()
+        raise HTTPException(status_code=422, detail="Indica identificadores de bots válidos") from exc
+    if not 2 <= len(ids) <= 4 or any(bot_id <= 0 for bot_id in ids):
+        raise HTTPException(status_code=422, detail="Selecciona entre dos y cuatro bots")
+    latest = db.query(func.max(BotArenaSnapshot.period_start)).filter(BotArenaSnapshot.period == period).scalar()
+    query = db.query(BotArenaSnapshot, Bot, BotConfig, SupervisorReport).join(
+        Bot, Bot.id == BotArenaSnapshot.bot_id,
+    ).join(BotConfig, BotConfig.id == Bot.current_config_id).filter(
+        BotArenaSnapshot.bot_id.in_(ids), BotArenaSnapshot.period == period, BotArenaSnapshot.period_start == latest,
     )
-    payload = [_arena_row(snapshot, bot, config) for snapshot, bot, config in rows]
-    by_key: dict[str, list[int]] = {}
-    for row in payload:
-        by_key.setdefault(f"{row['strategy']}:{row['band']}", []).append(row["bot_id"])
-    for row in payload:
-        siblings = by_key[f"{row['strategy']}:{row['band']}"]
-        row["same_prediction_bot_ids"] = [bid for bid in siblings if bid != row["bot_id"]]
+    by_id = {bot.id: (snapshot, bot, config, report)
+             for snapshot, bot, config, report in with_latest_report(query, db, required=False, bot_ids=ids)}
+    rows = [by_id[i] for i in ids if i in by_id]
+    initial = {bot.id: config.initial_capital_cents for _, bot, config, _ in rows}
+    opening = ({bot.id: snapshot.final_capital_cents - snapshot.net_profit_cents for snapshot, bot, _, _ in rows}
+               if period != "cumulative" else initial)
+    ledger_data = details(db, opening, period_starts={i: latest for i in initial} if period != "cumulative" else None,
+                          cutoffs={bot.id: snapshot.computed_at for snapshot, bot, _, _ in rows})
+    payload = []
+    for snapshot, bot, config, report in rows:
+        row = _arena_row(snapshot, bot, config, report)
+        row["details"] = ledger_data[bot.id]
+        row["opening_capital_cents"] = opening[bot.id]
+        if period != "cumulative":
+            row["max_drawdown_cents"] = row["details"]["drawdown_cents"]
+        row["same_prediction_bot_ids"] = [c.bot_id for _, _, c, _ in rows
+                                           if c.bot_id != bot.id and (c.strategy, c.band) == (config.strategy, config.band)]
         row["shares_selection_fingerprint_with"] = [
-            other["bot_id"] for other in payload
-            if other["bot_id"] != row["bot_id"] and other["selection_fingerprint"] == row["selection_fingerprint"]
-            and row["selection_fingerprint"] is not None
+            other.bot_id for other, _, _, _ in rows if other.bot_id != bot.id
+            and snapshot.selection_fingerprint and other.selection_fingerprint == snapshot.selection_fingerprint
         ]
-    return {"rows": payload}
+        payload.append(row)
+    limitations = []
+    if len(payload) < len(ids):
+        limitations.append("Algún bot carece de datos para el periodo común más reciente.")
+    if len(set(initial.values())) > 1:
+        limitations.append("Capitales iniciales diferentes.")
+    if opening != initial and len(set(opening.values())) > 1:
+        limitations.append("Capitales de apertura del periodo diferentes.")
+    if len({(c.competition_scope, tuple(c.competition_codes or []), c.market_scope, c.band, c.strategy,
+             tuple(c.allowed_markets or []), c.decision_timestamp_offset_minutes) for _, _, c, _ in rows}) > 1:
+        limitations.append("Universos de selección o configuraciones predictivas diferentes.")
+    if len({str(c.capital_method_params) for _, _, c, _ in rows}) > 1:
+        limitations.append("Políticas de capital diferentes.")
+    signatures = {r["details"]["settled_fingerprint"] for r in payload}
+    if not signatures or None in signatures or len(signatures) != 1:
+        limitations.append("Las selecciones financiadas no coinciden o carecen de evidencia.")
+    matched = (len(payload) == len(ids) and all(r["settled_count"] > 0 for r in payload)
+               and len(set(initial.values())) == 1 and len(set(opening.values())) == 1 and len(signatures) == 1 and None not in signatures
+               and len({(r["details"]["volume"], r["details"]["peak_exposure"]) for r in payload}) == 1)
+    return {"rows": payload, "limitations": limitations, "matched": matched}
+
+
+@router.get("/bots/{bot_id}/analysis")
+def bot_analysis(bot_id: int, db: Session = Depends(get_db)):
+    from backend.app.services.bot_center_detail import arena_position, details
+
+    bot, config = _get_bot_and_config(db, bot_id)
+    snapshot = db.query(BotArenaSnapshot).filter_by(bot_id=bot_id, period="cumulative").one_or_none()
+    query = db.query(Bot, SupervisorReport).filter(Bot.id == bot_id)
+    _, supervisor = with_latest_report(query, db, required=False, bot_ids=[bot_id]).one()
+    data = details(db, {bot_id: config.initial_capital_cents})[bot_id]
+    data["rank"] = arena_position(db, snapshot)
+    return {"details": data, "arena": _arena_row(snapshot, bot, config, supervisor) if snapshot else None,
+            "supervisor": _supervisor_row(supervisor, bot, config) if supervisor else None}
+
+
+@router.get("/bots/{bot_id}/states")
+def bot_states(bot_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+               db: Session = Depends(get_db)):
+    _get_bot_and_config(db, bot_id)
+    query = db.query(BotStatusEvent).filter(BotStatusEvent.bot_id == bot_id).order_by(
+        BotStatusEvent.changed_at.desc(), BotStatusEvent.id.desc(),
+    )
+    data = paginate(query, page, page_size)
+    data["rows"] = [{"id": event.id, "state": event.state, "at": event.changed_at.isoformat() + "Z"}
+                    for event in data["rows"]]
+    return data
+
+
+@router.get("/bots/{bot_id}/versions")
+def bot_versions(bot_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+                 db: Session = Depends(get_db)):
+    _get_bot_and_config(db, bot_id)
+    query = db.query(BotConfig).filter(BotConfig.bot_id == bot_id).order_by(BotConfig.version.desc())
+    data = paginate(query, page, page_size)
+    data["rows"] = [{"id": c.id, "version": c.version, "name": c.name, "reason": c.change_reason,
+                     "created_at": c.created_at.isoformat() + "Z"} for c in data["rows"]]
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -486,44 +593,46 @@ def _supervisor_row(report, bot: Bot, config: BotConfig):
 def supervisor(
     state: list[str] | None = Query(None, description="Filtra por estado(s); repetible"),
     strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
-    page: int = Query(1, ge=1), page_size: int = Query(25, le=200), db: Session = Depends(get_db),
+    capital_family: str | None = None, q: str | None = Query(None, max_length=120),
+    sort_by: Literal["recent", "evidence", "name", "sample"] = "recent",
+    order: Literal["asc", "desc"] = "desc",
+    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db),
 ):
     if state and any(s not in STATES for s in state):
-        raise HTTPException(status_code=422, detail=f"estado invalido, usa alguno de: {STATES}")
-    total, rows = latest_states(
-        db, states=state, strategy=strategy, band=band, capital_method=capital_method, page=page, page_size=page_size,
-    )
-    return {
-        "total": total, "page": page, "page_size": page_size,
-        "rows": [_supervisor_row(report, bot, config) for report, bot, config in rows],
-    }
+        raise HTTPException(status_code=422, detail=f"Estado inválido, usa alguno de {STATES}")
+    return _state_page(db, state, strategy, band, capital_method, capital_family, q, sort_by, order, page, page_size)
 
 
 @router.get("/elite")
 def elite(
     strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
-    page: int = Query(1, ge=1), page_size: int = Query(25, le=200), db: Session = Depends(get_db),
+    capital_family: str | None = None, q: str | None = Query(None, max_length=120),
+    sort_by: Literal["recent", "evidence", "name", "sample"] = "evidence",
+    order: Literal["asc", "desc"] = "desc",
+    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db),
 ):
-    """Mismo caso que `/supervisor`, con el estado fijado a elite/candidato
-    -- bots destacados por evidencia, nunca solo por beneficio acumulado."""
+    return _state_page(db, ELITE_STATES, strategy, band, capital_method, capital_family, q, sort_by, order, page, page_size)
+
+
+def _state_page(db, states, strategy, band, capital_method, capital_family, q, sort_by, order, page, page_size):
     total, rows = latest_states(
-        db, states=list(ELITE_STATES), strategy=strategy, band=band, capital_method=capital_method,
-        page=page, page_size=page_size,
+        db, states=states, strategy=strategy, band=band, capital_method=capital_method, capital_family=capital_family,
+        q=q, sort_by=sort_by, order=order, page=page, page_size=page_size,
     )
-    rows_payload = [_supervisor_row(report, bot, config) for report, bot, config in rows]
-    rows_payload.sort(key=lambda row: (row.get("z_full") or 0) - (row.get("correlation_adjustment") or 0), reverse=True)
-    return {"total": total, "page": page, "page_size": page_size, "rows": rows_payload}
+    return {"total": total, "page": min(page, max(1, (total + page_size - 1) // page_size)), "page_size": page_size,
+            "rows": [_supervisor_row(report, bot, config) for report, bot, config in rows]}
 
 
 @router.get("/bots/{bot_id}/supervisor")
-def bot_supervisor_history(bot_id: int, db: Session = Depends(get_db)):
-    from backend.app.db.models.bot_center import SupervisorReport
-
-    rows = (
-        db.query(SupervisorReport).filter(SupervisorReport.scope == f"bot:{bot_id}")
-        .order_by(SupervisorReport.run_at.desc()).all()
+def bot_supervisor_history(bot_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+                           db: Session = Depends(get_db)):
+    query = db.query(SupervisorReport).filter(SupervisorReport.scope == f"bot:{bot_id}").order_by(
+        SupervisorReport.run_at.desc(), SupervisorReport.id.desc(),
     )
-    return [{"run_at": r.run_at.isoformat() + "Z", "report_type": r.report_type, "payload": r.payload} for r in rows]
+    data = paginate(query, page, page_size)
+    data["rows"] = [{"run_at": r.run_at.isoformat() + "Z", "report_type": r.report_type, "payload": r.payload}
+                    for r in data["rows"]]
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -544,32 +653,36 @@ def _champion_row(record):
 
 
 @router.get("/champions")
-def champions(db: Session = Depends(get_db)):
-    from backend.app.services.bot_center_champion import current_champions
+def champions(q: str | None = Query(None, max_length=120), order: Literal["asc", "desc"] = "asc",
+              page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db)):
+    from backend.app.db.models.bot_center import ChampionRecord
 
-    rows = current_champions(db)
-    bot_ids = {r.bot_id for r in rows if r.bot_id is not None}
-    names = {
-        bot_id: config.name for bot_id, config in
-        db.query(Bot.id, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id).filter(Bot.id.in_(bot_ids))
-    } if bot_ids else {}
-    payload = []
-    for record in rows:
-        row = _champion_row(record)
-        row["bot_name"] = names.get(record.bot_id)
-        payload.append(row)
-    return {"rows": payload}
+    latest = db.query(
+        ChampionRecord.id, func.row_number().over(
+            partition_by=ChampionRecord.category,
+            order_by=(ChampionRecord.decided_at.desc(), ChampionRecord.id.desc()),
+        ).label("position"),
+    ).subquery()
+    query = db.query(ChampionRecord, BotConfig.name).join(latest, latest.c.id == ChampionRecord.id).filter(
+        latest.c.position == 1,
+    ).outerjoin(Bot, Bot.id == ChampionRecord.bot_id).outerjoin(BotConfig, BotConfig.id == Bot.current_config_id)
+    if q and q.strip():
+        query = query.filter(ChampionRecord.category.icontains(q.strip(), autoescape=True))
+    by = ChampionRecord.category
+    data = paginate(query.order_by(by.asc() if order == "asc" else by.desc()), page, page_size)
+    data["rows"] = [{**_champion_row(record), "bot_name": name} for record, name in data["rows"]]
+    return data
 
 
 @router.get("/champions/history")
-def champions_history(category: str = Query(...), db: Session = Depends(get_db)):
+def champions_history(category: str = Query(...), page: int = Query(1, ge=1),
+                      page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db)):
     from backend.app.db.models.bot_center import ChampionRecord
 
-    rows = (
-        db.query(ChampionRecord).filter(ChampionRecord.category == category)
-        .order_by(ChampionRecord.decided_at.desc()).all()
-    )
-    return {"category": category, "rows": [_champion_row(r) for r in rows]}
+    query = db.query(ChampionRecord).filter(ChampionRecord.category == category)
+    data = paginate(query.order_by(ChampionRecord.decided_at.desc(), ChampionRecord.id.desc()), page, page_size)
+    data["rows"] = [_champion_row(r) for r in data["rows"]]
+    return {**data, "category": category}
 
 
 def _evolution_proposal_row(proposal: "EvolutionProposal"):
@@ -585,15 +698,23 @@ def _evolution_proposal_row(proposal: "EvolutionProposal"):
 
 @router.get("/evolution/proposals")
 def evolution_proposals(
-    status: Literal["proposed", "approved", "rejected", "superseded"] | None = None, db: Session = Depends(get_db),
+    status: Literal["proposed", "approved", "rejected", "superseded"] | None = None,
+    q: str | None = Query(None, max_length=120), order: Literal["asc", "desc"] = "desc",
+    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db),
 ):
     from backend.app.db.models.bot_center import EvolutionProposal
 
     query = db.query(EvolutionProposal)
     if status:
         query = query.filter(EvolutionProposal.status == status)
-    rows = query.order_by(EvolutionProposal.proposed_at.desc()).all()
-    return [_evolution_proposal_row(r) for r in rows]
+    query = query.join(Bot, Bot.id == EvolutionProposal.parent_bot_id).join(
+        BotConfig, BotConfig.id == Bot.current_config_id,
+    )
+    query = search_bots(query, q)
+    by = EvolutionProposal.proposed_at
+    data = paginate(query.order_by(by.asc() if order == "asc" else by.desc(), EvolutionProposal.id), page, page_size)
+    data["rows"] = [_evolution_proposal_row(r) for r in data["rows"]]
+    return data
 
 
 class EvolutionReviewRequest(BaseModel):

@@ -1,6 +1,6 @@
 -- PostgreSQL. Apply separately from application rollout with the schema owner.
 -- Centro de Bots, Fase 5: documentado aqui para paridad de produccion; el
--- flujo real de desarrollo sigue siendo init_db() (create_all + sync columns).
+-- migrador versionado registra la aplicación a PostgreSQL.
 -- Append-only real (nunca se actualiza/borra una fila ya escrita) -- mismo
 -- patron de trigger que bot_center_decisions/bot_settlements (003/004).
 BEGIN;

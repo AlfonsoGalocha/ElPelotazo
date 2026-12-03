@@ -34,9 +34,13 @@ from __future__ import annotations
 
 import datetime as dt
 
+from sqlalchemy import text
+
+from backend.app.db.models.capital_lab import CapitalMethodConfig
 from backend.app.db.models.bot_center import Bot, BotConfig
 from backend.app.services import adaptive_capital as cai
 from backend.app.services import strategy_shadow
+from backend.app.services.bot_center_listing import filter_capital_method
 from backend.app.services.bot_center_engine import MARKET_SCOPES, create_bot, start_bot
 from backend.app.services.capital_methods import REFERENCE_METHOD_SEEDS
 
@@ -48,34 +52,38 @@ def _now(now=None):
     return now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
 
-def catalog_capital_configs():
-    """Seed configurations from the capital engines."""
-    return [
-        {"method": seed["method"], "name": seed["name"], "params": seed["params"]}
-        for seed in REFERENCE_METHOD_SEEDS
-    ] + [
-        {"method": seed["method"], "name": seed["name"], "params": seed["params"]}
-        for seed in cai.SEEDS + cai.V2_SEEDS
-    ]
+def catalog_capital_configs(db=None):
+    """General-purpose configurations already defined in Capital Lab."""
+    configs = {seed["name"]: {k: seed[k] for k in ("method", "name", "params")}
+               for seed in REFERENCE_METHOD_SEEDS + cai.SEEDS + cai.V2_SEEDS}
+    if db is not None:
+        persisted = db.query(CapitalMethodConfig).filter(
+            CapitalMethodConfig.retired_at.is_(None), CapitalMethodConfig.method != "optimal_fraction",
+        ).order_by(CapitalMethodConfig.version, CapitalMethodConfig.id)
+        for config in persisted:
+            if config.name not in configs:
+                configs[config.name] = {"method": config.method, "name": config.name, "params": config.params}
+    return list(configs.values())
 
 
 def catalog_bot_name(strategy: str, band: str, market_scope: str, capital_name: str) -> str:
     return f"Catálogo — {strategy}:{band}:{market_scope}:{capital_name}"
 
 
-def iter_catalog_combinations():
+def iter_catalog_combinations(db=None):
     """Orden determinista -- usado tanto por la generacion como por las
     pruebas de recuento."""
+    configurations = catalog_capital_configs(db)
     for strategy in sorted(strategy_shadow.WEIGHTS):
         for band in sorted(strategy_shadow.BANDS):
             for market_scope in MARKET_SCOPES:
-                for capital in catalog_capital_configs():
+                for capital in configurations:
                     yield strategy, band, market_scope, capital
 
 
-def catalog_size() -> int:
+def catalog_size(db=None) -> int:
     return len(strategy_shadow.WEIGHTS) * len(strategy_shadow.BANDS) * len(MARKET_SCOPES) \
-        * len(catalog_capital_configs())
+        * len(catalog_capital_configs(db))
 
 
 def ensure_catalog_bots(db, *, initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CENTS, now=None):
@@ -84,9 +92,11 @@ def ensure_catalog_bots(db, *, initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CEN
     patron que `ensure_control_bots`/`capital_lab.ensure_reference_scenarios`,
     sin resembrar los bots existentes."""
     now = _now(now)
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(391780308)"))
     existing_names = {name for name, in db.query(BotConfig.name).filter(BotConfig.version == 1)}
     created = []
-    for strategy, band, market_scope, capital in iter_catalog_combinations():
+    for strategy, band, market_scope, capital in iter_catalog_combinations(db):
         name = catalog_bot_name(strategy, band, market_scope, capital["name"])
         if name in existing_names:
             continue
@@ -124,8 +134,7 @@ def activate_catalog_bots(db, *, bot_ids=None, strategy=None, band=None, capital
         query = query.filter(BotConfig.strategy == strategy)
     if band is not None:
         query = query.filter(BotConfig.band == band)
-    if capital_method is not None:
-        query = query.filter(BotConfig.capital_method == capital_method)
+    query = filter_capital_method(query, capital_method)
     if market_scope is not None:
         query = query.filter(BotConfig.market_scope == market_scope)
     activated = []

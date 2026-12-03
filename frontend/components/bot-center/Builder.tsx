@@ -1,5 +1,6 @@
 "use client";
 import {useState} from "react";
+import {METHOD_LABELS as CONFIG_LABELS} from "../../app/capital-lab/dashboard";
 import {useRouter} from "next/navigation";
 import {
   BAND_LABELS, COMPETITION_SCOPE_LABELS, FAMILY_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, STRATEGY_LABELS,
@@ -43,6 +44,7 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
   const [strategy, setStrategy] = useState<string>(catalog.strategies[0] ?? "original");
   const [band, setBand] = useState<string>(catalog.bands[0] ?? "principal");
   const [method, setMethod] = useState<string>(catalog.capital_methods[0] ?? "fixed");
+  const [variant,setVariant] = useState("");
   const [params, setParams] = useState<Record<string, string>>({});
   const [competitionScope, setCompetitionScope] = useState<string>("main");
   const [marketScope, setMarketScope] = useState<string>("all");
@@ -59,10 +61,10 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
       .split(",").map(s => s.trim()).filter(Boolean);
     const allowedMarkets = (formData.get("allowed_markets") as string ?? "")
       .split(",").map(s => s.trim()).filter(Boolean);
-    const capitalMethodParams: Record<string, number | string> = {};
+    let capitalMethodParams: Record<string, unknown> = {};
     for (const f of paramFields) capitalMethodParams[f.key] = parseParamValue(f.kind, params[f.key] ?? f.default);
 
-    if (method === "cai") {
+    if (method === "cai" && !variant) {
       capitalMethodParams.profile = Number(formData.get("cai_profile"));
       const policy = String(formData.get("cai_policy"));
       if (policy !== "v1") {
@@ -70,6 +72,8 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
         capitalMethodParams.policy = policy;
       }
     }
+    const preset = catalog.capital_configurations.find(c=>c.method===method && c.name===variant);
+    if(preset) capitalMethodParams = preset.params;
     const body = {
       name: formData.get("name"), description: formData.get("description") || null, family,
       strategy, band, capital_method: method, capital_method_params: capitalMethodParams,
@@ -109,7 +113,7 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
       <label className={label}>Nombre<input className={field} name="name" required minLength={3} maxLength={120}/></label>
       <label className={label}>Grupo experimental (opcional)<input className={field} name="experimental_group" maxLength={32}/></label>
     </div>
-    {method === "cai" && <div className="grid gap-3 sm:grid-cols-2"><label className={label}>Versión y política CAI
+    {method === "cai" && !variant && <div className="grid gap-3 sm:grid-cols-2"><label className={label}>Versión y política CAI
       <select className={field} name="cai_policy" defaultValue="proteccion">
         <option value="proteccion">V2 · Protección progresiva</option><option value="riesgo">V2 · Riesgo adaptativo</option>
         <option value="compuesta">V2 · Compuesta</option><option value="v1">V1 · Referencia</option>
@@ -141,8 +145,8 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
       </label>
     </div>
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className={label}>Método de capital
-        <select className={field} value={method} onChange={e => setMethod(e.target.value)}>
+      <label className={label}>Familia de capital
+        <select className={field} value={method} onChange={e => {setMethod(e.target.value); setVariant(""); setParams({});}}>
           {catalog.capital_methods.map(m => <option key={m} value={m}>{METHOD_LABELS[m] ?? m}</option>)}
         </select>
       </label>
@@ -150,12 +154,19 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
         <input className={field} name="initial_capital" type="number" min={1} step="0.01" defaultValue="300" required/>
       </label>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <label className={label}>Configuración de capital
+      <select className={field} value={variant} onChange={event=>setVariant(event.target.value)}>
+        <option value="">Personalizada</option>
+        {catalog.capital_configurations.filter(c=>c.method===method).map(c=>
+          <option value={c.name} key={c.name}>{CONFIG_LABELS[c.name] ?? c.name}</option>)}
+      </select>
+    </label>
+    {!variant && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {paramFields.map(f => <label key={f.key} className={label}>{f.label}
         <input className={field} type="number" step="any" defaultValue={f.default}
           onChange={e => setParams(prev => ({...prev, [f.key]: e.target.value}))}/>
       </label>)}
-    </div>
+    </div>}
     <div className="grid gap-3 sm:grid-cols-2">
       <label className={label}>Competiciones
         <select className={field} value={competitionScope} onChange={e => setCompetitionScope(e.target.value)}>

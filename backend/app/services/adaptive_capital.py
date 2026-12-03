@@ -336,7 +336,7 @@ def diagnostics(tickets, initial):
 
 
 
-def simulate(tickets, capital, seed, n_paths):
+def simulate(tickets, capital, seed, n_paths, *, include_stress=True):
     """Conditional risk on frozen allocations. No fitted future sizing policy."""
     import numpy as np
 
@@ -355,7 +355,7 @@ def simulate(tickets, capital, seed, n_paths):
     ))
     probabilities = np.array([t["adaptive"]["p_adapted"] for t in tickets])
     sigma = np.array([t["adaptive"]["posterior_sigma"] for t in tickets])
-    rates = (.55, .60, .65, .70, .75, .80, .84)
+    rates = (.55, .60, .65, .70, .75, .80, .84) if include_stress else ()
     coefficients = [(Decimal(str(t["price"])) - 1).as_integer_ratio() for t in tickets]
     buffer_percent = {name: round(profile[-1] * 100) for name, profile in zip(PROFILE_NAMES, PROFILES)}
     centers = [probabilities, *(np.full(n, rate) for rate in rates)]

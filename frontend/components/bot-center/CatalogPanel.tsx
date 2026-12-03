@@ -1,6 +1,8 @@
 "use client";
 import {useState} from "react";
 import {useRouter} from "next/navigation";
+import {METHOD_LABELS} from "../../app/bot-center/dashboard";
+import {METHOD_LABELS as CONFIG_LABELS} from "../../app/capital-lab/dashboard";
 import type {Catalog, CatalogStatus} from "../../app/bot-center/dashboard";
 
 const field = "min-h-9 w-full rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm text-slate-100";
@@ -13,6 +15,7 @@ export default function CatalogPanel({status, catalog}: {status: CatalogStatus |
   const [message, setMessage] = useState<string | null>(null);
   const [strategy, setStrategy] = useState<string>("");
   const [band, setBand] = useState<string>("");
+  const [family,setFamily]=useState("");
   const [method, setMethod] = useState<string>("");
   const [scope, setScope] = useState<string>("");
 
@@ -22,7 +25,7 @@ export default function CatalogPanel({status, catalog}: {status: CatalogStatus |
     setMessage(null);
     try {
       const body = action === "activate" ? JSON.stringify({
-        strategy: strategy || null, band: band || null, capital_method: method || null, market_scope: scope || null,
+        strategy: strategy || null, band: band || null, capital_method: method || family || null, market_scope: scope || null,
       }) : undefined;
       const response = await fetch(`/bot-center/api/catalog/${action}`, {
         method: "POST", headers: body ? {"Content-Type": "application/json"} : undefined, body,
@@ -67,9 +70,16 @@ export default function CatalogPanel({status, catalog}: {status: CatalogStatus |
           <option value="">Todas</option>{catalog.bands.map(b => <option key={b} value={b}>{b}</option>)}
         </select>
       </label>
+      <label className={label}>Familia de capital
+        <select className={field} value={family} onChange={event=>{setFamily(event.target.value);setMethod("");}}>
+          <option value="">Todas</option>{catalog.capital_methods.map(m=><option key={m} value={m}>{METHOD_LABELS[m] ?? m}</option>)}
+        </select>
+      </label>
       <label className={label}>Método de capital
-        <select className={field} value={method} onChange={e => setMethod(e.target.value)}>
-          <option value="">Todos</option>{catalog.capital_methods.map(m => <option key={m} value={m}>{m}</option>)}
+        <select className={field} value={method} onChange={event=>setMethod(event.target.value)}>
+          <option value="">{family ? "Todos de la familia" : "Elige una familia"}</option>
+          {catalog.capital_configurations.filter(c=>c.method===family).map(c=><option key={c.name} value={"config:"+c.name}>
+            {CONFIG_LABELS[c.name] ?? c.name}</option>)}
         </select>
       </label>
       <label className={label}>Cohorte

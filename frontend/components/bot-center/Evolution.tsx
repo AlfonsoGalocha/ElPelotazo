@@ -1,5 +1,7 @@
+import Link from "next/link";
+import {action, field, Pager, SelectField} from "./ListControls";
 import {
-  CHAMPION_STATUS_LABELS, EVOLUTION_STATUS_LABELS, money, rate, type ChampionRow, type EvolutionProposalRow,
+  CHAMPION_STATUS_LABELS, EVOLUTION_STATUS_LABELS, money, rate, type ChampionRow, type EvolutionProposalRow, type Paged, type Query, botUrl,
 } from "../../app/bot-center/dashboard";
 import EvolutionProposalActions from "./EvolutionProposalActions";
 
@@ -23,15 +25,15 @@ function ChampionsTable({rows}: {rows: ChampionRow[]}) {
       </thead>
       <tbody>{rows.map(row => <tr key={row.category} className="border-t border-surface-border/60 align-top">
         <td className="py-2 pr-3 font-mono text-xs">{row.category}</td>
-        <td className="py-2 pr-3">{row.bot_name ?? <span className="text-slate-500">Vacante</span>}</td>
+        <td className="py-2 pr-3">{row.bot_id ? <Link className="text-purple-200" href={botUrl(row.bot_id)}>{row.bot_name ?? `#${row.bot_id}`}</Link> : <span className="text-slate-500">Vacante</span>}</td>
         <td className="py-2 pr-3">{new Date(row.decided_at).toLocaleDateString("es-ES")}</td>
         <td className="py-2 pr-3">{CHAMPION_STATUS_LABELS[row.status] ?? row.status}</td>
         <td className="py-2 pr-3 max-w-xs text-xs text-slate-400">{row.reason}</td>
         <td className="py-2 text-xs text-slate-400">
-          {row.considered_challengers.length === 0 ? "—" : row.considered_challengers.map(c => (
+          {row.considered_challengers.length === 0 ? "—" : <details><summary>{row.considered_challengers.length} aspirantes</summary>{row.considered_challengers.map(c => (
             <div key={c.bot_id}>#{c.bot_id} {c.state} · z={c.evidence_score?.toFixed(2) ?? "—"} ·{" "}
               {c.eligible ? "elegible" : c.reason_not_promoted}</div>
-          ))}
+          ))}</details>}
         </td>
       </tr>)}</tbody>
     </table>
@@ -55,7 +57,7 @@ function ProposalsTable({rows}: {rows: EvolutionProposalRow[]}) {
         </tr>
       </thead>
       <tbody>{rows.map(row => <tr key={row.id} className="border-t border-surface-border/60 align-top">
-        <td className="py-2 pr-3">#{row.parent_bot_id}</td>
+        <td className="py-2 pr-3"><Link className="text-purple-200" href={botUrl(row.parent_bot_id)}>#{row.parent_bot_id}</Link></td>
         <td className="py-2 pr-3 font-mono text-xs max-w-xs">{JSON.stringify(row.parameter_diff)}</td>
         <td className="py-2 pr-3 max-w-sm text-xs text-slate-400">{row.justification}</td>
         <td className="py-2 pr-3">
@@ -71,8 +73,8 @@ function ProposalsTable({rows}: {rows: EvolutionProposalRow[]}) {
   </section>;
 }
 
-export default function Evolution({champions, proposals}: {
-  champions: ChampionRow[] | null; proposals: EvolutionProposalRow[] | null;
+export default function Evolution({champions, proposals, query}: {
+  champions: Paged<ChampionRow>|null; proposals: Paged<EvolutionProposalRow>|null; query:Query;
 }) {
   return <div className="space-y-4">
     <section className={panel} role="note">
@@ -83,7 +85,16 @@ export default function Evolution({champions, proposals}: {
         congelado en su primera versión, que compite de forma prospectiva antes de poder convertirse en campeón.
       </p>
     </section>
-    <ChampionsTable rows={champions ?? []}/>
-    <ProposalsTable rows={proposals ?? []}/>
+    <ProposalsTable rows={proposals?.rows ?? []}/>
+    {proposals && <Pager data={proposals} query={query} label="propuestas"/>}
+    <form method="get" action="/bot-center" className="bot-filter">
+      {Object.entries(query).filter(([k,v])=>v && !["category","category_order","champion_page"].includes(k))
+        .map(([k,v])=><input type="hidden" name={k} value={v} key={k}/>)}
+      <label>Categoría<input className={field} name="category" defaultValue={query.category}/></label>
+      <SelectField name="category_order" title="Orden" options={{asc:"Ascendente",desc:"Descendente"}} value={query.category_order}/>
+      <button type="submit" className={action}>Filtrar campeones</button>
+    </form>
+    <ChampionsTable rows={champions?.rows ?? []}/>
+    {champions && <Pager data={champions} query={query} pageKey="champion_page" sizeKey="champion_size" label="categorías"/>}
   </div>;
 }

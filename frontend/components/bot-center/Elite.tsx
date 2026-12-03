@@ -1,4 +1,5 @@
 import Link from "next/link";
+import {botUrl} from "../../app/bot-center/dashboard";
 import {
   BAND_LABELS, METHOD_LABELS, STRATEGY_LABELS, SUPERVISOR_STATE_LABELS, SUPERVISOR_STATE_TONE, money, rate, url,
   type SupervisorPage,
@@ -31,7 +32,7 @@ export default function Elite({page}: {page: SupervisorPage | null}) {
           </tr>
         </thead>
         <tbody>{page.rows.map(row => <tr key={row.bot_id} className="border-t border-surface-border/60">
-          <td className="py-2 pr-3">{row.name}</td>
+          <td className="py-2 pr-3"><Link className="text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link></td>
           <td className="py-2 pr-3">{STRATEGY_LABELS[row.strategy] ?? row.strategy} · {BAND_LABELS[row.band] ?? row.band}</td>
           <td className="py-2 pr-3">{METHOD_LABELS[row.capital_method] ?? row.capital_method}</td>
           <td className={`py-2 pr-3 font-medium ${SUPERVISOR_STATE_TONE[row.state] ?? ""}`}>

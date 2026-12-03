@@ -293,6 +293,18 @@ class BotArenaSnapshot(Base):
     # identifica bots con selecciones practicamente identicas (spec 4).
     selection_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     computed_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
+    quality: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class BotStatusEvent(Base):
+    """Existing states retain their last known timestamp; new transitions are recorded by PostgreSQL."""
+
+    __tablename__ = "bot_status_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id"), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    changed_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
 
 
 class SupervisorReport(Base):
