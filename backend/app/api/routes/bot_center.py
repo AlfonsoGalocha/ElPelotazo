@@ -20,8 +20,11 @@ from backend.app.db.models.bot_center import (
 from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
 from backend.app.services.bot_center_constructor import activate_catalog_bots, catalog_size, ensure_catalog_bots
 from backend.app.services.bot_center_engine import BotCenterError
+from backend.app.services.bot_center_supervisor import STATES, latest_states
 from backend.app.services.capital_methods import METHOD_SIZERS
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
+
+ELITE_STATES = ("elite", "candidato_elite")
 
 router = APIRouter(prefix="/bot-center", tags=["bot-center"])
 
@@ -462,3 +465,62 @@ def arena_compare(bot_ids: str = Query(..., description="IDs separados por coma"
             and row["selection_fingerprint"] is not None
         ]
     return {"rows": payload}
+
+
+# ---------------------------------------------------------------------------
+# Supervisor y Elite (Fase 4): solo LEE el ultimo `SupervisorReport` por bot
+# (`bot_center_supervisor.latest_states`) -- nunca clasifica en caliente, el
+# calculo vive en los jobs `compute-bot-milestones`/`run-bot-supervisor`.
+# ---------------------------------------------------------------------------
+
+def _supervisor_row(report, bot: Bot, config: BotConfig):
+    payload = report.payload
+    return {
+        "bot_id": bot.id, "name": config.name, "strategy": config.strategy, "band": config.band,
+        "capital_method": config.capital_method, "market_scope": config.market_scope, "status": bot.status,
+        "run_at": report.run_at.isoformat() + "Z", **payload,
+    }
+
+
+@router.get("/supervisor")
+def supervisor(
+    state: list[str] | None = Query(None, description="Filtra por estado(s); repetible"),
+    strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
+    page: int = Query(1, ge=1), page_size: int = Query(25, le=200), db: Session = Depends(get_db),
+):
+    if state and any(s not in STATES for s in state):
+        raise HTTPException(status_code=422, detail=f"estado invalido, usa alguno de: {STATES}")
+    total, rows = latest_states(
+        db, states=state, strategy=strategy, band=band, capital_method=capital_method, page=page, page_size=page_size,
+    )
+    return {
+        "total": total, "page": page, "page_size": page_size,
+        "rows": [_supervisor_row(report, bot, config) for report, bot, config in rows],
+    }
+
+
+@router.get("/elite")
+def elite(
+    strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
+    page: int = Query(1, ge=1), page_size: int = Query(25, le=200), db: Session = Depends(get_db),
+):
+    """Mismo caso que `/supervisor`, con el estado fijado a elite/candidato
+    -- bots destacados por evidencia, nunca solo por beneficio acumulado."""
+    total, rows = latest_states(
+        db, states=list(ELITE_STATES), strategy=strategy, band=band, capital_method=capital_method,
+        page=page, page_size=page_size,
+    )
+    rows_payload = [_supervisor_row(report, bot, config) for report, bot, config in rows]
+    rows_payload.sort(key=lambda row: (row.get("z_full") or 0) - (row.get("correlation_adjustment") or 0), reverse=True)
+    return {"total": total, "page": page, "page_size": page_size, "rows": rows_payload}
+
+
+@router.get("/bots/{bot_id}/supervisor")
+def bot_supervisor_history(bot_id: int, db: Session = Depends(get_db)):
+    from backend.app.db.models.bot_center import SupervisorReport
+
+    rows = (
+        db.query(SupervisorReport).filter(SupervisorReport.scope == f"bot:{bot_id}")
+        .order_by(SupervisorReport.run_at.desc()).all()
+    )
+    return [{"run_at": r.run_at.isoformat() + "Z", "report_type": r.report_type, "payload": r.payload} for r in rows]

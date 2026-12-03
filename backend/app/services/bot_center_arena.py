@@ -74,9 +74,11 @@ def _selection_fingerprint(decisions):
     return hashlib.sha256("|".join(keys).encode()).hexdigest()[:32]
 
 
-def _settled_observations(db, bot_id):
+def settled_observations_for_bot(db, bot_id):
     """Observaciones liquidadas (won/lost, nunca void) en orden cronologico
-    -- la unica entrada que las metricas de riesgo pueden leer."""
+    -- la unica entrada que las metricas de riesgo pueden leer. Publica (sin
+    guion bajo) porque `bot_center_supervisor.py` (Fase 4) la reutiliza
+    tambien -- nunca una segunda query equivalente."""
     rows = (
         db.query(BotCenterDecision, BotSettlement, Match).join(
             BotSettlement, BotSettlement.decision_id == BotCenterDecision.id,
@@ -165,7 +167,7 @@ def compute_bot_snapshots(db, bot, ledger, *, now=None):
     now = _now(now)
     decisions = _selected_decisions_for_bot(db, bot.id)
     fingerprint = _selection_fingerprint(decisions)
-    observations = _settled_observations(db, bot.id)
+    observations = settled_observations_for_bot(db, bot.id)
     period_aggregates, cumulative_profit = _period_rows(observations)
     curve = cai.performance_curve(observations)
     loss_probability, risk_adjusted = _simulate_risk(observations, ledger.initial_capital_cents)

@@ -786,6 +786,37 @@ def refresh_bot_arena() -> None:
     typer.echo(f"[refresh-bot-arena] {count} filas recalculadas, {elapsed:.2f}s")
 
 
+@app.command("compute-bot-milestones")
+def compute_bot_milestones() -> None:
+    """Centro de Bots (Fase 4): congela un informe por bot en cada hito
+    50/100/200/300/500/1000 la primera vez que lo alcanza -- nunca se
+    recalcula uno ya escrito."""
+    from backend.app.services.bot_center_supervisor import compute_due_milestones
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = compute_due_milestones(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[compute-bot-milestones] {count} hitos nuevos congelados, {elapsed:.2f}s")
+
+
+@app.command("run-bot-supervisor")
+def run_bot_supervisor() -> None:
+    """Centro de Bots (Fase 4): clasifica cada bot en uno de 7 estados
+    (nunca solo por beneficio bruto) y escribe una fila nueva de
+    `SupervisorReport` por bot -- serie temporal append-only. Corre
+    primero los hitos: la validacion fuera de muestra del estado `elite`
+    depende del hito de 500 ya congelado."""
+    from backend.app.services.bot_center_supervisor import compute_due_milestones, run_supervisor
+
+    started = time.monotonic()
+    with session_scope() as db:
+        new_milestones = compute_due_milestones(db)
+        evaluated = run_supervisor(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[run-bot-supervisor] {evaluated} bots evaluados, {new_milestones} hitos nuevos, {elapsed:.2f}s")
+
+
 @app.command("activate-bot-catalog")
 def activate_bot_catalog(
     strategy: str = typer.Option(None, help="Filtra por estrategia (p.ej. 'original')."),

@@ -1,13 +1,13 @@
 export const route = "/bot-center";
 export const tabs = {
   summary: "Resumen", bots: "Bots activos", builder: "Constructor", arena: "Arena",
-  supervisor: "Supervisor", evolution: "Evolución", history: "Histórico",
+  supervisor: "Supervisor", elite: "Élite", evolution: "Evolución", history: "Histórico",
 } as const;
 export type View = keyof typeof tabs;
-// Fases 4-5 todavia no estan implementadas -- nunca se inventan datos para
-// rellenarlas, se muestra un estado vacio honesto (ver page.tsx). La Arena
-// (Fase 3) ya tiene datos reales.
-export const PENDING_VIEWS: View[] = ["supervisor", "evolution"];
+// Fase 5 todavia no esta implementada -- nunca se inventan datos para
+// rellenarla, se muestra un estado vacio honesto (ver page.tsx). Arena
+// (Fase 3) y Supervisor/Élite (Fase 4) ya tienen datos reales.
+export const PENDING_VIEWS: View[] = ["evolution"];
 
 export const STRATEGY_LABELS: Record<string, string> = {
   original: "Modelo original", corregida: "Calibración corregida", mixta_80_20: "Mezcla 80/20",
@@ -90,6 +90,30 @@ export type ArenaRow = {
 };
 export type ArenaPage = {total: number; page: number; page_size: number; period: string; rows: ArenaRow[]};
 export type CatalogStatus = {catalog_size: number; bots_generated: number; active: number; draft: number; fully_generated: boolean};
+
+export const SUPERVISOR_STATES = [
+  "experimental", "en_observacion", "prometedor", "candidato_elite", "elite", "en_deterioro", "archivado",
+] as const;
+export const SUPERVISOR_STATE_LABELS: Record<string, string> = {
+  experimental: "Experimental", en_observacion: "En observación", prometedor: "Prometedor",
+  candidato_elite: "Candidato a élite", elite: "Élite", en_deterioro: "En deterioro", archivado: "Archivado",
+};
+export const SUPERVISOR_STATE_TONE: Record<string, string> = {
+  experimental: "text-slate-400", en_observacion: "text-slate-300", prometedor: "text-amber-300",
+  candidato_elite: "text-sky-300", elite: "text-emerald-400", en_deterioro: "text-red-400",
+  archivado: "text-slate-500",
+};
+export type SupervisorRow = {
+  bot_id: number; name: string; strategy: string; band: string; capital_method: string; market_scope: string;
+  status: string; run_at: string; state: string; n: number | null; z_full: number | null;
+  z_out_of_sample: number | null; z_required_candidate?: number; z_required_elite?: number;
+  brier: number | null; brier_baseline: number | null; isolated_dependency: boolean | null;
+  correlated_group_size: number | null; correlation_adjustment: number | null;
+  max_drawdown_cents: number | null; drawdown_ratio: number | null; roi: number | null;
+  hit_rate: number | null; consistency: number | null; deteriorating: boolean | null;
+  deterioration_z: number | null; simulated_loss_probability: number | null; reason?: string;
+};
+export type SupervisorPage = {total: number; page: number; page_size: number; rows: SupervisorRow[]};
 
 const eur = new Intl.NumberFormat("es-ES", {style: "currency", currency: "EUR"});
 const pct = new Intl.NumberFormat("es-ES", {style: "percent", maximumFractionDigits: 1});

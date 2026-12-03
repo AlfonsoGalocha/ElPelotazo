@@ -211,6 +211,13 @@ services:
           timeout 600 football-edge refresh-bot-arena || echo "[scheduler] fallo recalculo Arena Centro de Bots";
           sleep 1200;
         done) &
+        # Fase 4 -- Supervisor: hitos congelados + clasificacion en 7
+        # estados, siempre DESPUES de refrescar la Arena (la huella de
+        # seleccion que usa para comparaciones multiples viene de ahi).
+        (sleep 240; while true; do
+          timeout 600 football-edge run-bot-supervisor || echo "[scheduler] fallo Supervisor Centro de Bots";
+          sleep 1200;
+        done) &
         if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
           (sleep 90; while true; do
             exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');

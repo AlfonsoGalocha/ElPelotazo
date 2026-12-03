@@ -2,7 +2,9 @@ import {money, rate, tone, roi, growth, STATUS_LABELS, type Bot, type CatalogSta
 
 const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4 sm:p-5";
 
-export default function Summary({bots, catalogStatus}: {bots: Bot[]; catalogStatus: CatalogStatus | null}) {
+export default function Summary({bots, catalogStatus, eliteTotal}: {
+  bots: Bot[]; catalogStatus: CatalogStatus | null; eliteTotal: number | null;
+}) {
   const active = bots.filter(b => b.status === "active");
   const paused = bots.filter(b => b.status === "paused");
   const withLedger = bots.filter(b => b.ledger);
@@ -35,15 +37,12 @@ export default function Summary({bots, catalogStatus}: {bots: Bot[]; catalogStat
           ["Generados", `${catalogStatus.bots_generated} / ${catalogStatus.catalog_size}`],
           ["Activos", String(catalogStatus.active)],
           ["En borrador (candidatos a activar)", String(catalogStatus.draft)],
+          ["Élite / candidato a élite", eliteTotal == null ? "—" : String(eliteTotal)],
         ] as [string, string][]).map(([label, value]) => <div key={label}>
           <dt className="text-xs uppercase text-slate-400">{label}</dt>
           <dd className="mt-1 text-xl font-semibold">{value}</dd>
         </div>)}
       </dl>
-      <p className="mt-2 text-xs text-slate-500">
-        &ldquo;Élite&rdquo; y el estado del Supervisor llegan en la Fase 4 -- de momento no hay clasificación por
-        evidencia estadística, solo el recuento de bots generados/activos de arriba.
-      </p>
     </section>}
     {!bots.length ? <section className={panel} role="status">
       Todavía no hay evidencia que mostrar -- crea tu primer bot desde la pestaña &ldquo;Constructor&rdquo;.
@@ -67,12 +66,5 @@ export default function Summary({bots, catalogStatus}: {bots: Bot[]; catalogStat
         })}</tbody>
       </table>
     </section>}
-    <section className={panel} role="status">
-      <h2 className="text-base font-semibold">Supervisor</h2>
-      <p className="mt-1 text-sm text-slate-400">
-        El supervisor estadístico (deterioro, calibración, propuestas de evolución) llega en una fase posterior del
-        Centro de Bots -- de momento no hay informes que mostrar.
-      </p>
-    </section>
   </div>;
 }
