@@ -273,7 +273,22 @@ def _upsert_match(db: Session, record: RawMatchRecord, competition_id: int, seas
         match.provider_status = record.provider_status
     if record.matchday is not None or record.round_name is not None:
         match.matchday = record.matchday
-    if record.competition_code in API_CANDIDATE_COMPETITIONS and match.kickoff_utc != kickoff:
+    # Bug real reportado por el usuario (2026-12-03): Alaves-Espanyol
+    # (jornada 15 de La Liga) seguia aparecienda programado para el
+    # domingo segun la BD mientras el calendario real de API-Football ya
+    # lo habia movido al viernes anterior (hueco de television). La Liga
+    # NO esta en `API_CANDIDATE_COMPETITIONS` (eso son las continentales +
+    # Liga F), asi que este `if` nunca refrescaba `kickoff_utc` para
+    # ninguna de las 5 ligas domesticas principales tras la creacion
+    # inicial del partido -- un reajuste de horario posterior (frecuente
+    # en las ligas domesticas por television) se quedaba invisible para
+    # siempre, aunque `update-fixtures` siguiera corriendo cada hora.
+    # La condicion correcta no es "que competicion es" sino "de que fuente
+    # viene este registro": solo API-Football trae fechas en vivo y
+    # fiables para reagendar un partido ya existente -- openfootball/el
+    # dataset historico (`record.provider` distinto) nunca deben disparar
+    # esto, podrian tener fechas menos precisas y pisar una buena.
+    if record.provider == "api_football" and match.kickoff_utc != kickoff:
         match.kickoff_utc = kickoff
 
     match.home_goals = record.home_goals
