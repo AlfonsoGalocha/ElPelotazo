@@ -96,6 +96,7 @@ def _validate_config_fields(*, strategy, band, capital_method, capital_method_pa
     if capital_method == "cai":
         try:
             cai.profile_index(capital_method_params)
+            cai.engine_version(capital_method_params)
         except ValueError as exc:
             raise BotCenterError(str(exc)) from exc
     if capital_method == "optimal_fraction" and not capital_frozen_config_id:
@@ -334,6 +335,10 @@ def capture_bot_center_due(db, now=None):
     cutoff = _now(now)
     insert = _insert(db)
 
+    if now is None:
+        settle_bot_center_due(db, now=cutoff, adaptive_v2_only=True)
+        cutoff = _now()
+
     active = (
         db.query(Bot, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id)
         .filter(Bot.status == "active").all()
@@ -395,17 +400,30 @@ def capture_bot_center_due(db, now=None):
             ).join(Match, Match.id == BotCenterDecision.match_id).options(joinedload(Match.competition)).filter(
                 BotCenterDecision.bot_id == bot.id, BotCenterDecision.decision == "selected",
             )
+            records = records.all()
+            v2 = cai.engine_version(config.capital_method_params) == 2
+            if v2 and any(
+                settlement and settlement.settled_at >= cutoff for _, settlement, _ in records
+            ):
+                continue
             pending, observations = cai.prospective_inputs([
-                (cai.Opportunity(t.match_id, m.competition.code, t.market, t.kickoff_utc, t.probability, t.odds_price),
+                (cai.Opportunity(t.match_id, m.competition.code, t.market, t.kickoff_utc, t.probability, t.odds_price,
+                                  ((t.capital_config_snapshot or {}).get("adaptive") or {}).get("uncertainty_width", .24)),
                  t.stake_cents, settlement.settled_at if settlement else None,
                  settlement.status if settlement else None, settlement.profit_cents if settlement else None)
                 for t, settlement, m in records
             ], cutoff)
+            if v2:
+                matching = {(t.match_id, t.market) for t, _, _ in records
+                            if (t.strategy, t.band) == (config.strategy, config.band)}
+                observations = [row for row in observations
+                                if (row.opportunity.match_id, row.opportunity.market) in matching]
             allowed_ids = {t.match_id for t in candidate_rows}
             if candidate_rows:
                 sizes, adaptive = cai.allocate(config.capital_method_params, LedgerState(
                     ledger.available_cents, ledger.committed_cents, ledger.protected_reserve_cents,
                     ledger.realized_profit_cents, ledger.realized_loss_cents, ledger.peak_equity_cents,
+                    initial_capital_cents=ledger.initial_capital_cents,
                 ), candidate_rows, observations, pending, cutoff)
 
         for capture, match in due:
@@ -463,7 +481,11 @@ def capture_bot_center_due(db, now=None):
 
             snapshot = config.capital_method_params
             if match.id in adaptive:
-                snapshot = {**snapshot, "adaptive": {**adaptive[match.id], "allocated_after_rules_cents": outcome.stake_cents}}
+                details = adaptive[match.id]
+                snapshot = {**snapshot, "adaptive": {
+                    **details, "allocated_after_rules_cents": outcome.stake_cents,
+                    "fraction_applied": outcome.stake_cents / max(1, details["equity_cents"]),
+                }}
             inserted = db.execute(insert(BotCenterDecision).values(
                 bot_id=bot.id, bot_config_id=config.id, match_id=match.id, strategy_capture_match_id=match.id,
                 strategy=config.strategy, strategy_schema_version=strategy_shadow.SCHEMA_VERSION, band=config.band,
@@ -497,7 +519,7 @@ def capture_bot_center_due(db, now=None):
     return created
 
 
-def settle_bot_center_due(db, now=None):
+def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
     """Liquidacion idempotente -- nunca filtra por el estado del bot (un bot
     pausado/archivado sigue liquidando lo pendiente, spec 2) y nunca usa el
     kickoff como instante de liquidacion, solo `Match.status`."""
@@ -506,12 +528,17 @@ def settle_bot_center_due(db, now=None):
     cutoff = _now(now)
     insert = _insert(db)
     already = db.query(BotSettlement.decision_id)
-    due = (
+    due_query = (
         db.query(BotCenterDecision, Match).join(Match, Match.id == BotCenterDecision.match_id)
         .filter(~BotCenterDecision.id.in_(already), BotCenterDecision.decision == "selected",
                Match.status.in_(("finished", "cancelled", "postponed")))
-        .order_by(Match.kickoff_utc, Match.id).all()
+        .order_by(Match.kickoff_utc, Match.id)
     )
+    if adaptive_v2_only:
+        due_query = due_query.join(BotConfig, BotConfig.id == BotCenterDecision.bot_config_id).filter(
+            BotConfig.capital_method == "cai", BotConfig.capital_method_params["engine_version"].as_integer() == 2,
+        )
+    due = due_query.all()
     settled = 0
     for decision, match in due:
         if match.status == "postponed" or ((decision.capital_config_snapshot or {}).get("adaptive")
@@ -525,7 +552,9 @@ def settle_bot_center_due(db, now=None):
             if result is None:
                 continue
             status = "won" if result else "lost"
-            profit = round(decision.stake_cents * (decision.odds_price - 1)) if status == "won" else -decision.stake_cents
+            audit = (decision.capital_config_snapshot or {}).get("adaptive") or {}
+            profit = (cai.winning_profit(decision.stake_cents, decision.odds_price, audit.get("version", 1))
+                      if status == "won" else -decision.stake_cents)
         ledger_query = db.query(BotLedger).filter_by(bot_id=decision.bot_id)
         if db.get_bind().dialect.name == "postgresql":
             ledger_query = ledger_query.with_for_update()

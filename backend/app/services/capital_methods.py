@@ -40,6 +40,8 @@ class LedgerState:
     peak_equity_cents: int
     settled_count: int = 0  # tickets ya liquidados de este ledger -- usado por reinversion.
 
+    initial_capital_cents: int | None = None
+
     @property
     def equity_cents(self) -> int:
         return self.available_cents + self.committed_cents + self.protected_reserve_cents

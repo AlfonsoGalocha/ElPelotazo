@@ -49,14 +49,13 @@ def _now(now=None):
 
 
 def catalog_capital_configs():
-    """8 semillas no-CAI de `capital_methods` + 3 perfiles CAI de
-    `adaptive_capital` -- reutilizadas, nunca redefinidas aqui."""
+    """Seed configurations from the capital engines."""
     return [
         {"method": seed["method"], "name": seed["name"], "params": seed["params"]}
         for seed in REFERENCE_METHOD_SEEDS
     ] + [
         {"method": seed["method"], "name": seed["name"], "params": seed["params"]}
-        for seed in cai.SEEDS
+        for seed in cai.SEEDS + cai.V2_SEEDS
     ]
 
 
@@ -83,7 +82,7 @@ def ensure_catalog_bots(db, *, initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CEN
     """Idempotente: precarga los nombres ya existentes en una sola query (en
     vez de una query por combinacion) y solo crea los que faltan. Mismo
     patron que `ensure_control_bots`/`capital_lab.ensure_reference_scenarios`,
-    escalado a 1.584 combinaciones."""
+    sin resembrar los bots existentes."""
     now = _now(now)
     existing_names = {name for name, in db.query(BotConfig.name).filter(BotConfig.version == 1)}
     created = []

@@ -5,7 +5,7 @@ manual. Mismo estilo que `test_bot_center.py` (BD real, fixtures compartidas).""
 from datetime import datetime, timedelta
 
 from backend.app.db.models.bot_center import Bot, BotConfig, BotLedger
-from backend.app.services.adaptive_capital import SEEDS as CAI_SEEDS
+from backend.app.services.adaptive_capital import SEEDS as CAI_SEEDS, V2_SEEDS as CAI_V2_SEEDS
 from backend.app.services.bot_center_constructor import (
     activate_catalog_bots, catalog_bot_name, catalog_capital_configs, catalog_size, ensure_catalog_bots,
 )
@@ -14,12 +14,12 @@ from backend.app.services.capital_methods import REFERENCE_METHOD_SEEDS
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
 from backend.tests.unit.test_bot_center import NOW, capture_for, decision, make_league, make_match
 
-EXPECTED_SIZE = len(WEIGHTS) * len(BANDS) * len(MARKET_SCOPES) * (len(REFERENCE_METHOD_SEEDS) + len(CAI_SEEDS))
+EXPECTED_SIZE = len(WEIGHTS) * len(BANDS) * len(MARKET_SCOPES) * (len(REFERENCE_METHOD_SEEDS) + len(CAI_SEEDS) + len(CAI_V2_SEEDS))
 
 
 def test_catalog_size_matches_combinatoria_documentada():
-    # 8 estrategias x 6 bandas x 3 cohortes x 11 configuraciones de capital.
-    assert EXPECTED_SIZE == 1584
+    # 8 estrategias x 6 bandas x 3 cohortes x 14 configuraciones de capital.
+    assert EXPECTED_SIZE == 2016
     assert catalog_size() == EXPECTED_SIZE
 
 
@@ -60,7 +60,7 @@ def test_activate_catalog_bots_con_filtro_solo_activa_el_subconjunto_pedido(db_s
     db = db_session
     ensure_catalog_bots(db, now=NOW)
     activated = activate_catalog_bots(db, capital_method="cai", band="principal", now=NOW)
-    assert len(activated) == len(WEIGHTS) * len(MARKET_SCOPES) * len(CAI_SEEDS)
+    assert len(activated) == len(WEIGHTS) * len(MARKET_SCOPES) * (len(CAI_SEEDS) + len(CAI_V2_SEEDS))
     assert all(bot.status == "active" for bot in activated)
     still_draft = db.query(Bot).filter(Bot.status == "draft").count()
     assert still_draft == EXPECTED_SIZE - len(activated)

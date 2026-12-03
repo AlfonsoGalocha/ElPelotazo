@@ -109,3 +109,55 @@ def test_postgres_capture_and_settlement_share_transaction_lock():
                     assert timeout.value.orig.sqlstate == "55P03"
     finally:
         engine.dispose()
+
+
+def test_v2_realized_profit_and_loss_change_bankroll_for_a_whole_batch():
+    from dataclasses import replace
+
+    params = {"engine_version": 2, "policy": "compuesta"}
+    candidates = [candidate(i, league=str(i), probability=.92) for i in range(5)]
+    for net in (2500, 10000, -2000):
+        equity = 30000 + net
+        ledger = replace(BANK, initial_capital_cents=30000, available_cents=equity - 4000,
+                         committed_cents=4000, realized_profit_cents=max(0, net),
+                         realized_loss_cents=max(0, -net), peak_equity_cents=max(30000, equity))
+        stakes, audit = cai.allocate(params, ledger, candidates, [], [], NOW)
+        reversed_stakes, _ = cai.allocate(params, ledger, candidates[::-1], [], [], NOW)
+        assert stakes == reversed_stakes
+        assert {line["equity_cents"] for line in audit.values()} == {equity}
+        assert {line["committed_cents"] for line in audit.values()} == {4000}
+        assert all(line["initial_capital_cents"] == 30000 for line in audit.values())
+        assert sum(stakes.values()) <= ledger.available_cents
+        if net > 0:
+            previous, _ = cai.allocate(params, replace(BANK, available_cents=26000, committed_cents=4000),
+                                       candidates, [], [], NOW)
+            assert stakes[0] > previous[0]
+
+
+def test_v2_protection_segregates_principal_and_realized_gains_from_budget():
+    ledger = LedgerState(30000, 18000, 2000, 20000, 0, 50000, initial_capital_cents=30000)
+    params = {"engine_version": 2, "policy": "proteccion", "retention_bps": 5000}
+    stakes, audit = cai.allocate(params, ledger, [candidate(i) for i in range(5)], [], [], NOW)
+    snapshot = audit[0]
+    assert snapshot["effective_reserve_cents"] == 13000
+    assert snapshot["reserved_cash_cents"] == 11000
+    assert sum(stakes.values()) <= 30000 - 11000 - snapshot["cash_buffer_cents"]
+    assert snapshot["simultaneous_worst_loss_cents"] == sum(stakes.values()) + 18000
+    with pytest.raises(ValueError, match="concilia"):
+        inconsistent = LedgerState(32000, 0, 0, 0, 0, 32000, initial_capital_cents=30000)
+        cai.allocate(params, inconsistent, [candidate(1)], [], [], NOW)
+
+
+def test_v2_validates_money_rounding_and_does_not_learn_from_other_scenarios():
+    assert cai.winning_profit(1, 1.50, 2) == 0
+    assert cai.winning_profit(3, 1.50, 2) == 2
+    params = {"engine_version": 2, "policy": "riesgo"}
+    known = cai.Observation(candidate(2), NOW - timedelta(seconds=1), False, 100, -100)
+    future = cai.Observation(candidate(3), NOW, True, 100, 65)
+    left, audit = cai.allocate(params, BANK, [candidate(1)], [known, future], [], NOW)
+    expected, _ = cai.allocate(params, BANK, [candidate(1)], [known], [], NOW)
+    _, independent = cai.allocate(params, BANK, [candidate(1)], [], [], NOW)
+    assert left == expected
+    assert audit[1]["history"]["n"] == 1
+    assert independent[1]["history"]["n"] == 0
+    assert independent[1]["p_adapted"] > audit[1]["p_adapted"]

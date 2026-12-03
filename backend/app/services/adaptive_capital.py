@@ -2,9 +2,14 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_EVEN
+from itertools import groupby
 import math
 
-VERSION = 1
+VERSION = 2
+V2_POLICIES = ("compuesta", "riesgo", "proteccion")
+V2_SEEDS = [{"method": "cai", "name": f"cai_v2_{policy}", "params": {"profile": 1, "engine_version": 2, "policy": policy}}
+            for policy in V2_POLICIES]
 # Kelly multiplier, per-ticket cap, total live cap, cash buffer.
 PROFILES = ((.25, .035, .22, .20), (.40, .055, .35, .15), (.60, .08, .50, .10))
 PROFILE_NAMES = ("prudente", "equilibrada", "intensiva")
@@ -54,6 +59,29 @@ def profile_index(params):
     if type(index) is not int or index not in range(len(PROFILES)):
         raise ValueError("Perfil CAI inválido. Usa 0, 1 o 2.")
     return index
+
+
+def engine_version(params):
+    version = params.get("engine_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("Versión CAI inválida.")
+    if version == 2:
+        if params.get("policy", "proteccion") not in V2_POLICIES:
+            raise ValueError("Política CAI v2 inválida.")
+        retention = params.get("retention_bps", 5000)
+        if type(retention) is not int or not 0 <= retention <= 10000:
+            raise ValueError("La retención CAI debe expresarse en puntos básicos entre 0 y 10.000.")
+    return version
+
+
+def reserve_target(initial, equity, fixed, retention_bps):
+    return max(fixed, min(initial, equity) // 10 + max(0, equity - initial) * retention_bps // 10000)
+
+
+def winning_profit(stake, price, version=1):
+    if version == 1:
+        return round(stake * (price - 1))
+    return int((stake * (Decimal(str(price)) - 1)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
 
 
 def _performance(rows):
@@ -113,11 +141,20 @@ def _posterior(candidate, history, at):
 def allocate(params, ledger, candidates, observations, pending, at):
     """Allocate one known batch. Pending contains (opportunity, stake) pairs."""
     index = profile_index(params)
+    version = engine_version(params)
+    policy = params.get("policy", "proteccion") if version == 2 else "v1"
+    realized = ledger.realized_profit_cents - ledger.realized_loss_cents
+    initial = ledger.initial_capital_cents
+    if initial is None:
+        initial = ledger.equity_cents - realized
+    equity = initial + realized if version == 2 else ledger.equity_cents
+    if version == 2 and equity != ledger.equity_cents:
+        raise ValueError("La banca CAI no concilia con el efectivo, los compromisos y las reservas.")
     multiplier, individual, live_cap, reserve = PROFILES[index]
     history = sorted((row for row in observations if row.at < at), key=lambda row: (row.at, row.opportunity.match_id))
     performance = _performance(history)
     recent = {n: _performance(history[-n:]) for n in WINDOWS}
-    drawdown = max(0., 1 - ledger.equity_cents / max(1, ledger.peak_equity_cents))
+    drawdown = max(0., 1 - equity / max(1, ledger.peak_equity_cents))
     tail = history[-20:]
     residual = sum(row.won - row.opportunity.probability for row in tail) / (20 + len(tail))
     recent_roi = recent[20]["roi"] or 0.
@@ -125,7 +162,7 @@ def allocate(params, ledger, candidates, observations, pending, at):
     roi_drop = max(0., min(.20, historical_roi - recent_roi)) * len(tail) / (20 + len(tail))
     deterioration = max(0., -residual) + .25 * roi_drop
     # Observed historical path starts at equity less realized P&L.
-    trace = ledger.equity_cents - ledger.realized_profit_cents + ledger.realized_loss_cents
+    trace = equity - ledger.realized_profit_cents + ledger.realized_loss_cents
     peak = trace
     historical_drawdown = 0.
     for row in history:
@@ -133,9 +170,29 @@ def allocate(params, ledger, candidates, observations, pending, at):
         peak = max(peak, trace)
         historical_drawdown = max(historical_drawdown, 1 - trace / max(1, peak))
     throttle = max(.25, 1 - 2 * drawdown - .25 * historical_drawdown - 2 * deterioration)
-    cash_buffer = max(0, math.ceil(reserve * ledger.equity_cents) - ledger.protected_reserve_cents)
-    live_limit = math.floor(live_cap * throttle * ledger.equity_cents)
-    budget = max(0, min(ledger.available_cents - cash_buffer, live_limit - ledger.committed_cents))
+    aggregate_drag = uncertainty_drag = 0.
+    if policy in ("riesgo", "proteccion"):
+        for n in WINDOWS:
+            window = history[-n:]
+            count = len(window)
+            calibration = sum(row.won - row.opportunity.probability for row in window) / (20 + count)
+            roi = recent[n]["roi"] or 0.
+            aggregate_drag += (max(0., -calibration) + .25 * max(0., -roi) * count / (20 + count)) / len(WINDOWS)
+        aggregate_drag += .10 * max(0., -historical_roi) * len(history) / (24 + len(history))
+        uncertainty_drag = .5 / math.sqrt(25 + len(history))
+        throttle = max(.25, throttle - aggregate_drag - uncertainty_drag)
+    protected_target = ledger.protected_reserve_cents
+    retention = params.get("retention_bps", 5000) if policy == "proteccion" else None
+    if retention is not None:
+        protected_target = reserve_target(initial, equity, protected_target, retention)
+    protected = min(protected_target, ledger.available_cents + ledger.protected_reserve_cents)
+    earmark = protected - ledger.protected_reserve_cents
+    buffer_base = equity - protected if version == 2 else equity
+    cash_buffer = (math.ceil(reserve * buffer_base) if version == 2 else
+                   max(0, math.ceil(reserve * equity) - ledger.protected_reserve_cents))
+    live_limit = math.floor(live_cap * throttle * buffer_base)
+    cash_limit = max(0, ledger.available_cents - earmark - cash_buffer)
+    budget = max(0, min(cash_limit, live_limit - ledger.committed_cents))
     desired = {}
     audit = {}
     objective = params.get("objective", "robust")
@@ -146,22 +203,28 @@ def allocate(params, ledger, candidates, observations, pending, at):
         kelly = max(0., (effective * candidate.price - 1) / (candidate.price - 1))
         overlap = sum(other.group == candidate.group for other in candidates) - 1
         pending_group = sum(stake for other, stake in pending if other.group == candidate.group)
-        penalty = 1 + .20 * overlap + 2 * pending_group / max(1, ledger.equity_cents)
-        desired[candidate.match_id] = ledger.equity_cents * min(individual, multiplier * kelly) * throttle / penalty
+        penalty = 1 + .20 * overlap + 2 * pending_group / max(1, equity)
+        desired[candidate.match_id] = equity * min(individual, multiplier * kelly) * throttle / penalty
         groups.setdefault(candidate.group, []).append(candidate.match_id)
         audit[candidate.match_id] = dict(
-            version=VERSION, profile=PROFILE_NAMES[index], objective=objective, p_prediction=candidate.probability, p_adapted=p,
+            version=version, policy=policy, profile=PROFILE_NAMES[index], objective=objective, p_prediction=candidate.probability, p_adapted=p,
             p_robust=robust, uncertainty_width=candidate.uncertainty, posterior_sigma=sigma,
             evidence_weight=weight, history=performance, recent=recent, deterioration=deterioration,
             throttle=throttle, drawdown=drawdown, historical_drawdown=historical_drawdown,
             kelly=kelly, correlation_penalty=penalty,
             available_cents=ledger.available_cents, committed_cents=ledger.committed_cents,
             protected_reserve_cents=ledger.protected_reserve_cents, cash_buffer_cents=cash_buffer,
-            equity_cents=ledger.equity_cents, live_limit_cents=live_limit, batch_budget_cents=budget,
+            equity_cents=equity, initial_capital_cents=initial, realized_net_cents=realized,
+            realized_profit_cents=ledger.realized_profit_cents, realized_loss_cents=ledger.realized_loss_cents,
+            effective_reserve_cents=protected, reserve_target_cents=protected_target, reserved_cash_cents=earmark,
+            retention_bps=retention, remaining_principal_cents=min(initial, equity),
+            simultaneous_worst_loss_cents=ledger.committed_cents + budget,
+            spendable_cents=cash_limit, risk_drag=aggregate_drag, uncertainty_drag=uncertainty_drag,
+            live_limit_cents=live_limit, batch_budget_cents=budget,
             batch_size=len(candidates),
         )
     if objective == "tail":
-        loss_budget = .08 * ledger.equity_cents * throttle
+        loss_budget = .08 * equity * throttle
         for group, members in groups.items():
             existing = sum(stake for other, stake in pending if other.group == group)
             proposed = sum(desired[key] for key in members)
@@ -172,10 +235,12 @@ def allocate(params, ledger, candidates, observations, pending, at):
     total = sum(desired.values())
     scale = min(1., budget / total) if total else 0.
     if objective == "tail" and scale:
-        scale *= _tail_scale(candidates, desired, audit, pending, ledger.equity_cents, scale)
+        scale *= _tail_scale(candidates, desired, audit, pending, equity, scale)
     allocations = {key: math.floor(amount * scale) for key, amount in desired.items()}
+    batch_stake = sum(allocations.values())
     for key, stake in allocations.items():
-        audit[key].update(stake_cents=stake, fraction=stake / max(1, ledger.equity_cents))
+        audit[key].update(stake_cents=stake, fraction=stake / max(1, equity),
+                          batch_stake_cents=batch_stake, simultaneous_worst_loss_cents=ledger.committed_cents + batch_stake)
     return allocations, audit
 
 
@@ -222,21 +287,37 @@ def prospective_inputs(rows, cutoff):
 def diagnostics(tickets, initial):
     rows = sorted((t for t in tickets if t.get("adaptive")), key=lambda t: (t["decision_at"], t["match_id"]))
     points = []
-    committed = 0
     events = []
     for t in rows:
         a = t["adaptive"]
         points.append({"at": t["decision_at"], "match_id": t["match_id"], "fraction": a["fraction"],
                        "p_adapted": a["p_adapted"], "accuracy": a["history"]["accuracy"],
                        "committed_cents": a["committed_cents"], "stake_cents": t["stake_cents"]})
-        if t["stake_cents"]:
-            events.append((t["decision_at"], 0, t["stake_cents"]))
-            if t.get("settled_at"):
-                events.append((t["settled_at"], 1, -t["stake_cents"]))
-    peak = 0
-    for _, _, change in sorted(events):
-        committed += change
+        events.append((datetime.fromisoformat(t["decision_at"].rstrip("Z")), 0, t["match_id"], t))
+        if t.get("settled_at") and t["stake_cents"]:
+            events.append((datetime.fromisoformat(t["settled_at"].rstrip("Z")), 1, t["match_id"], t))
+    committed = net = peak = 0
+    timeline = []
+    rules = {}
+    for (at, kind), group in groupby(sorted(events, key=lambda e: e[:3]), key=lambda e: e[:2]):
+        for _, _, _, ticket in group:
+            if kind:
+                committed -= ticket["stake_cents"]
+                net += ticket["profit_cents"]
+            else:
+                committed += ticket["stake_cents"]
+                rules = ticket["adaptive"]
+        equity = initial + net
+        cash = equity - committed
+        fixed = rules.get("protected_reserve_cents", 0)
+        retention = rules.get("retention_bps")
+        target = fixed if retention is None else reserve_target(initial, equity, fixed, retention)
+        protected = min(cash, target)
         peak = max(peak, committed)
+        timeline.append(dict(at=at.isoformat() + "Z", kind="settlement" if kind else "batch",
+                             equity_cents=equity, net_cents=net, committed_cents=committed,
+                             available_cents=cash - protected, reserve_cents=protected,
+                             reserve_target_cents=target))
     settled = sorted((t for t in rows if t.get("settled_at") and t["status"] in ("won", "lost")),
                      key=lambda t: (t["settled_at"], t["match_id"]))
     milestones = []
@@ -250,7 +331,7 @@ def diagnostics(tickets, initial):
             milestone.update(wins=wins, losses=target-wins, profit_cents=net, roi=net / volume,
                              at=subset[-1]["settled_at"])
         milestones.append(milestone)
-    return {"points": points, "max_committed_cents": peak, "milestones": milestones,
+    return {"points": points, "timeline": timeline, "max_committed_cents": peak, "milestones": milestones,
             "initial_capital_cents": initial}
 
 
@@ -275,6 +356,8 @@ def simulate(tickets, capital, seed, n_paths):
     probabilities = np.array([t["adaptive"]["p_adapted"] for t in tickets])
     sigma = np.array([t["adaptive"]["posterior_sigma"] for t in tickets])
     rates = (.55, .60, .65, .70, .75, .80, .84)
+    coefficients = [(Decimal(str(t["price"])) - 1).as_integer_ratio() for t in tickets]
+    buffer_percent = {name: round(profile[-1] * 100) for name, profile in zip(PROFILE_NAMES, PROFILES)}
     centers = [probabilities, *(np.full(n, rate) for rate in rates)]
     finals = [[] for _ in centers]
     drawdowns = []
@@ -297,14 +380,37 @@ def simulate(tickets, capital, seed, n_paths):
             assigned = {}
             for _, kind, j in events:
                 ticket = tickets[j]
+                audit = ticket["adaptive"]
+                v2 = audit.get("version") == 2
                 if kind == 0:
-                    stake = np.minimum(ticket["stake_cents"], available)
+                    cash = available
+                    if v2:
+                        equity = available + committed
+                        retention = audit.get("retention_bps")
+                        protected = (np.minimum(capital, equity) // 10
+                                     + np.maximum(0, equity - capital) * retention // 10000
+                                     if retention is not None else 0)
+                        buffer = ((equity - protected) * buffer_percent[audit["profile"]] + 99) // 100
+                        cash = np.maximum(0, available - protected - buffer)
+                    stake = np.minimum(ticket["stake_cents"], cash)
                     assigned[j] = stake
                     available -= stake
                     committed += stake
                 else:
                     stake = assigned.pop(j)
-                    net = np.where(outcomes[:, j], np.rint(stake * (ticket["price"] - 1)), -stake).astype(np.int64)
+                    if v2:
+                        numerator, denominator = coefficients[j]
+                        limit = np.iinfo(np.int64).max
+                        if denominator > limit // 2 or abs(numerator) > limit // max(1, int(stake.max())):
+                            win = np.fromiter((winning_profit(int(amount), ticket["price"], 2) for amount in stake),
+                                              dtype=np.int64, count=count)
+                        else:
+                            cents, remainder = np.divmod(stake * numerator, denominator)
+                            win = cents + ((2 * remainder > denominator) |
+                                           ((2 * remainder == denominator) & (cents % 2 == 1)))
+                    else:
+                        win = np.rint(stake * (ticket["price"] - 1)).astype(np.int64)
+                    net = np.where(outcomes[:, j], win, -stake)
                     available += stake + net
                     committed -= stake
                     equity = available + committed
@@ -327,5 +433,5 @@ def simulate(tickets, capital, seed, n_paths):
             "max_drawdown_median_cents": drawdowns[(n_paths - 1) // 2],
             "max_drawdown_p95_cents": drawdowns[int(.95 * (n_paths - 1))],
             "stress": {str(round(rate * 100)): stats(values) for rate, values in zip(rates, finals[1:])},
-            "assumptions": "Importes del escenario limitados por el efectivo de cada trayectoria. Incertidumbre individual, perturbación común por competición y día, "
+            "assumptions": "Importes congelados limitados por efectivo y, en CAI v2, por reserva y colchón de cada trayectoria. Incertidumbre individual, perturbación común por competición y día, "
                            "y persistencia entre días de 0,65. Escenarios hipotéticos sin reoptimizar importes."}

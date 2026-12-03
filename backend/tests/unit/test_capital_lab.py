@@ -518,3 +518,42 @@ def test_adaptive_historical_waits_two_hours_and_preserves_audit(db_session):
     assert prior[third.id]["adaptive"]["history"]["n"] == 1
     assert prior[first.id]["settled_at"] == (NOW + timedelta(hours=2)).isoformat() + "Z"
     assert result.committed_cents == 0
+
+
+def test_v2_historical_bankroll_updates_after_one_settlement_and_keeps_other_commitments(db_session):
+    db = db_session
+    league, season = make_league(db)
+    first = make_match(db, league, season, kickoff=NOW, status="finished", home_goals=2, away_goals=0)
+    second = make_match(db, league, season, kickoff=NOW + timedelta(hours=1),
+                        status="finished", home_goals=0, away_goals=2)
+    third = make_match(db, league, season, kickoff=NOW + timedelta(hours=4),
+                       status="finished", home_goals=2, away_goals=0)
+    fourth = make_match(db, league, season, kickoff=NOW + timedelta(hours=5),
+                        status="finished", home_goals=2, away_goals=0)
+    for match, capture in [(first, NOW - timedelta(hours=1)), (second, NOW - timedelta(hours=1)),
+                           (third, NOW + timedelta(hours=2, minutes=15)),
+                           (fourth, NOW + timedelta(hours=3, minutes=15))]:
+        db.add(capture_for(match, captured_at=capture, decisions={
+            "original:principal": decision(probability=.85),
+            **({"mixta_80_20:principal": decision(probability=.85),
+                "original:1.20-1.90": decision(probability=.85)} if match == third else {}),
+        }))
+    db.flush()
+    params = {"engine_version": 2, "policy": "proteccion"}
+    baseline = replay_historical(db, strategy="original", method="cai", params=params)
+    assert baseline.tickets == replay_historical(db, strategy="original", method="cai", params=params).tickets
+    tickets = {ticket["match_id"]: ticket for ticket in baseline.tickets}
+    won, lost, mid, after = [tickets[match.id] for match in (first, second, third, fourth)]
+    assert won["adaptive"]["equity_cents"] == lost["adaptive"]["equity_cents"] == 30000
+    assert mid["adaptive"]["equity_cents"] == 30000 + won["profit_cents"]
+    assert mid["adaptive"]["committed_cents"] == lost["stake_cents"]
+    assert mid["adaptive"]["history"]["n"] == 1
+    assert after["adaptive"]["equity_cents"] == 30000 + won["profit_cents"] + lost["profit_cents"]
+    assert after["adaptive"]["committed_cents"] == mid["stake_cents"]
+    independent = replay_historical(db, strategy="mixta_80_20", method="cai", params=params).tickets[0]
+    assert independent["adaptive"]["history"]["n"] == 0
+    assert independent["adaptive"]["equity_cents"] == 30000
+
+    other_band = replay_historical(db, strategy="original", method="cai", params=params, band="1.20-1.90")
+    assert other_band.tickets[0]["adaptive"]["history"]["n"] == 0
+    assert other_band.tickets[0]["adaptive"]["equity_cents"] == 30000

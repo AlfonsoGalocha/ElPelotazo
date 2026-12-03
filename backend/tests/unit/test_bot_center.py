@@ -9,6 +9,8 @@ llaman al mismo punto unico de dimensionamiento
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from backend.app.db.models.core import Competition, Season, Team
 from backend.app.db.models.matches import Match
 from backend.app.db.models.publication import StrategyCapture
@@ -271,7 +273,11 @@ def test_ensure_control_bots_es_idempotente(db_session):
     assert len(created_second) == 0
 
 
-def test_cai_shared_batch_is_idempotent_and_liquidates_after_kickoff(db_session):
+@pytest.mark.parametrize(("params", "method_name"), [
+    ({"profile": 1}, "cai_equilibrada"),
+    ({"profile": 1, "engine_version": 2, "policy": "proteccion"}, "cai_v2_proteccion"),
+])
+def test_cai_shared_batch_is_idempotent_and_liquidates_after_kickoff(db_session, params, method_name):
     from backend.app.db.models.bot_center import BotCenterDecision
     from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalLabTicket, CapitalMethodConfig
 
@@ -279,7 +285,7 @@ def test_cai_shared_batch_is_idempotent_and_liquidates_after_kickoff(db_session)
     league, season = make_league(db)
     bot, _, bot_ledger = create_bot(
         db, name="CAI unificado", family="adaptive", strategy="original", band="principal",
-        capital_method="cai", capital_method_params={"profile": 1},
+        capital_method="cai", capital_method_params=params,
         initial_capital_cents=30000, competition_scope="all", market_scope="all", now=NOW,
     )
     start_bot(db, bot.id, now=NOW)
@@ -295,7 +301,7 @@ def test_cai_shared_batch_is_idempotent_and_liquidates_after_kickoff(db_session)
     capital_lab.capture_capital_lab_due(db, now=cut, bankroll_modes=("cumulative",))
     assert capture_bot_center_due(db, now=cut) == 0
     assert capital_lab.capture_capital_lab_due(db, now=cut, bankroll_modes=("cumulative",)) == 0
-    config_id = db.query(CapitalMethodConfig.id).filter_by(name="cai_equilibrada").scalar()
+    config_id = db.query(CapitalMethodConfig.id).filter_by(name=method_name).scalar()
     lab_ledger = db.query(CapitalLabLedger).filter_by(
         method_config_id=config_id, strategy="original", band="principal", market_scope="all",
     ).one()

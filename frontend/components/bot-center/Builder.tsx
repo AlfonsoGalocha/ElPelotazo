@@ -59,10 +59,17 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
       .split(",").map(s => s.trim()).filter(Boolean);
     const allowedMarkets = (formData.get("allowed_markets") as string ?? "")
       .split(",").map(s => s.trim()).filter(Boolean);
-    const capitalMethodParams: Record<string, number> = {};
+    const capitalMethodParams: Record<string, number | string> = {};
     for (const f of paramFields) capitalMethodParams[f.key] = parseParamValue(f.kind, params[f.key] ?? f.default);
 
-    if (method === "cai") capitalMethodParams.profile = Number(formData.get("cai_profile"));
+    if (method === "cai") {
+      capitalMethodParams.profile = Number(formData.get("cai_profile"));
+      const policy = String(formData.get("cai_policy"));
+      if (policy !== "v1") {
+        capitalMethodParams.engine_version = 2;
+        capitalMethodParams.policy = policy;
+      }
+    }
     const body = {
       name: formData.get("name"), description: formData.get("description") || null, family,
       strategy, band, capital_method: method, capital_method_params: capitalMethodParams,
@@ -102,11 +109,16 @@ export default function Builder({catalog, catalogStatus}: {catalog: Catalog; cat
       <label className={label}>Nombre<input className={field} name="name" required minLength={3} maxLength={120}/></label>
       <label className={label}>Grupo experimental (opcional)<input className={field} name="experimental_group" maxLength={32}/></label>
     </div>
-    {method === "cai" && <label className={label}>Perfil CAI
+    {method === "cai" && <div className="grid gap-3 sm:grid-cols-2"><label className={label}>Versión y política CAI
+      <select className={field} name="cai_policy" defaultValue="proteccion">
+        <option value="proteccion">V2 · Protección progresiva</option><option value="riesgo">V2 · Riesgo adaptativo</option>
+        <option value="compuesta">V2 · Compuesta</option><option value="v1">V1 · Referencia</option>
+      </select>
+    </label><label className={label}>Perfil CAI
       <select className={field} name="cai_profile" defaultValue="1">
         <option value="0">Prudente</option><option value="1">Equilibrado</option><option value="2">Intensivo</option>
       </select>
-    </label>}
+    </label></div>}
     <label className={label}>Descripción (opcional)<textarea className={field} name="description" rows={2}/></label>
     <div className="grid gap-3 sm:grid-cols-3">
       <label className={label}>Familia

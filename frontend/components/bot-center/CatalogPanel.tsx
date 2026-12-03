@@ -43,10 +43,9 @@ export default function CatalogPanel({status, catalog}: {status: CatalogStatus |
   return <section className="lab-panel space-y-3 p-4 sm:p-5">
     <h2 className="text-lg font-semibold">Catálogo automático</h2>
     <p className="text-sm text-slate-400">
-      Un bot por cada combinación de las 8 estrategias × 6 bandas × 3 cohortes de mercado × 11 configuraciones de
-      capital del Laboratorio de Capital (incluye los 3 perfiles de Capitalización Adaptativa Inteligente) --
-      {status ? ` ${status.catalog_size} combinaciones en total.` : ""} Se generan en borrador: activarlos es una
-      acción explícita y reversible, nunca automática. El formulario manual de abajo es la vía secundaria (spec 1).
+      El catálogo combina las ocho estrategias, seis bandas y tres ámbitos de mercado con los métodos de Capital Lab,
+      incluidos los perfiles CAI v1 y las políticas CAI v2.
+      {status ? " Hay " + status.catalog_size + " combinaciones en total." : ""} Los bots nuevos se generan en borrador.
     </p>
     {status && <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-sm">
       <div><dt className="text-xs uppercase text-slate-400">Generados</dt><dd className="font-semibold">{status.bots_generated} / {status.catalog_size}</dd></div>
