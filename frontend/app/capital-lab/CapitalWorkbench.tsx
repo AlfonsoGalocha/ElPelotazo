@@ -1,11 +1,11 @@
 "use client";
 
-import {useState} from "react";
+import {useEffect, useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp, FlaskConical, Shield, Target, TrendingUp} from "lucide-react";
 import ComparisonCurve from "./ComparisonCurve";
 import CapitalMatrix from "./CapitalMatrix";
 import {scenarioQuery, useScenarios, type Scenario} from "./scenarios";
-import {bandLabel, money, rate, tone, METHOD_LABELS, STRATEGY_LABELS, url, type CapitalSummary, type Search} from "./dashboard";
+import {bandLabel, money, rate, tone, METHOD_LABELS, STRATEGY_LABELS, type CapitalSummary, type Search} from "./dashboard";
 
 const strategies = Object.keys(STRATEGY_LABELS);
 const accuracy = (s: CapitalSummary) => s.wins + s.losses ? s.wins / (s.wins + s.losses) : null;
@@ -29,10 +29,23 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
   const [sort,setSort] = useState({column:0, ascending:true, active:false});
   const method=search.method ?? "fijo_10";
   const band=search.band ?? "principal";
-  const keys = strategies.map(strategy => scenarioQuery(search,{method,band,strategy},"evolution"));
-  const results = useScenarios(keys);
-  const rows = strategies.map((strategy,i) => ({strategy, result:results[keys[i]]}));
-  const observed = rows.flatMap(({strategy,result}) => result?.summary.sample_size ? [{strategy,summary:result.summary}] : []);
+  const key = scenarioQuery(search,{method,band,strategy:"original"},"comparison","strategy");
+  const response = useScenarios([key])[key];
+  const pending = response === undefined;
+  const [previous, setPrevious] = useState<typeof response>();
+  useEffect(() => { if (response) setPrevious(response); }, [response]);
+  useEffect(() => {
+    setSelection({strategy:search.strategy ?? "original", method, band});
+  }, [search.strategy, method, band]);
+  const displayed = pending ? previous : response;
+  const rows = strategies.map(strategy => ({
+    strategy,
+    result: displayed?.comparison?.rows.find(row => row.strategy === strategy),
+    needsFreeze: displayed?.needs_freeze,
+  }));
+  const curvesKey = `${key}&include_curves=true`;
+  const curveResult = useScenarios(response?.comparison ? [curvesKey] : [])[curvesKey];
+  const observed = rows.flatMap(({strategy,result}) => result?.sample_size ? [{strategy,summary:result}] : []);
   const maximum = (score:(s:CapitalSummary)=>number) => [...observed].sort((a,b) => score(b.summary)-score(a.summary))[0];
   const cards = [
     {label:"Mayor beneficio observado", icon:TrendingUp, best:maximum(s=>s.net_profit_cents), value:(s:CapitalSummary)=>money(s.net_profit_cents), color:(s:CapitalSummary)=>tone(s.net_profit_cents)},
@@ -40,19 +53,20 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
     {label:"Menor caída observada", icon:Shield, best:maximum(s=>-s.max_drawdown_cents), value:(s:CapitalSummary)=>money(s.max_drawdown_cents)},
     {label:"Mayor muestra observada", icon:FlaskConical, best:maximum(s=>s.sample_size), value:(s:CapitalSummary)=>String(s.sample_size)},
   ];
-  const pending = keys.some(key => results[key] === undefined);
   const column = columns[sort.column];
   const sorted = sort.active ? [...rows].sort((a,b) => {
-    const x = a.result ? column.value(a.result.summary,a.strategy) : null;
-    const y = b.result ? column.value(b.result.summary,b.strategy) : null;
+    const x = a.result ? column.value(a.result,a.strategy) : null;
+    const y = b.result ? column.value(b.result,b.strategy) : null;
     if (x==null || y==null) return Number(x==null)-Number(y==null);
     const order = typeof x==="string" ? x.localeCompare(String(y),"es") : x-Number(y);
     return sort.ascending ? order : -order;
   }) : rows;
-  const detail = method===selection.method && band===selection.band ? rows.find(row=>row.strategy===selection.strategy)?.result : undefined;
-  const curves = rows.flatMap(({strategy,result})=>result?.chart_curve ? [{
-    strategy, initial:result.summary.initial_capital_cents, points:result.chart_curve,
-  }] : []);
+  const detail = !pending && method===selection.method && band===selection.band
+    ? rows.find(row=>row.strategy===selection.strategy) : undefined;
+  const curves = rows.flatMap(({strategy,result}) => {
+    const points = curveResult?.comparison_curves?.[strategy];
+    return result && points ? [{strategy, initial:result.initial_capital_cents, points}] : [];
+  });
   return <div className="capital-workbench">
     {search.mode==="prospective" && <p className="capital-note">Comparación de escenarios congelados. El capital y la muestra proceden del ledger. Ámbito, competición, periodo y capital inicial se aplican a simulaciones históricas. Las bancas por jornada se consultan también en Seguimiento en directo.</p>}
     <div className="capital-observed">
@@ -63,7 +77,7 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
     </div>
     <div className="capital-overview-grid">
       <section className="capital-workbench-panel">
-        <div className="capital-panel-heading"><h2>Comparativa de estrategias</h2><span>{pending ? "Cargando escenarios…" : "8 estrategias"}</span></div>
+        <div className="capital-panel-heading"><h2>Comparativa de estrategias</h2><span>{pending ? previous ? "Actualizando escenarios…" : "Cargando escenarios…" : "8 estrategias"}</span></div>
         <p className="capital-note">{METHOD_LABELS[method]??method} · {bandLabel(band)}. Los máximos describen la muestra observada. Evidencia estadística no evaluada.</p>
         <div className="capital-table-scroll" tabIndex={0} role="region" aria-label="Comparativa de ocho estrategias">
           <table className="capital-data-table">
@@ -74,23 +88,22 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
                 <button type="button" onClick={()=>setSort({column:i, ascending:active ? !sort.ascending : i===0, active:true})}>{label}<Icon size={12} aria-hidden/></button>
               </th>;
             })}</tr></thead>
-            <tbody>{sorted.map(({strategy,result})=>{
-              const summary=result?.summary;
+            <tbody>{sorted.map(({strategy,result:summary,needsFreeze})=>{
               return <tr key={strategy} data-selected={strategy===selection.strategy} onClick={()=>setSelection(previous=>({...previous,strategy}))}>
                 <th scope="row"><button type="button" aria-pressed={strategy===selection.strategy}>{STRATEGY_LABELS[strategy]}</button>
                   {summary && <small>{summary.pending} pendientes · {summary.abstained} abstenciones</small>}</th>
-                {summary && !result?.needs_freeze ? columns.slice(1).map(({label,value,format,color})=>
+                {summary && !needsFreeze ? columns.slice(1).map(({label,value,format,color})=>
                   <td key={label} className={color?.(summary)}>{format ? format(summary,strategy) : value(summary,strategy)}</td>
-                ) : <td colSpan={8}>{result?.needs_freeze ? "Requiere congelar un método" : result===null ? "Sin datos" : "Cargando…"}</td>}
+                ) : <td colSpan={8}>{needsFreeze ? "Requiere congelar un método" : pending ? "Cargando…" : "Sin datos"}</td>}
               </tr>;
             })}</tbody>
           </table>
         </div>
       </section>
-      <ComparisonCurve curves={curves} selected={selection.strategy} prospective={search.mode==="prospective"} pending={pending}/>
+      <ComparisonCurve curves={curves} selected={selection.strategy} prospective={search.mode==="prospective"} pending={pending || (!!response?.comparison && curveResult === undefined)}/>
     </div>
     <CapitalMatrix search={search} selection={selection} onSelect={setSelection} customMethods={customMethods}
-      selectedSummary={detail?.needs_freeze ? undefined : detail?.summary}/>
+      selectedSummary={detail?.needsFreeze ? undefined : detail?.result} ready={!pending}/>
     <div className="sr-only" aria-live="polite">Estrategia seleccionada: {STRATEGY_LABELS[selection.strategy]}</div>
   </div>;
 }

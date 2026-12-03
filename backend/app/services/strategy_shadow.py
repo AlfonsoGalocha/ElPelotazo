@@ -39,6 +39,7 @@ BANDS = {"principal": (1.35, 1.90), "1.20-1.34": (1.20, 1.35), "1.35-1.50": (1.3
 LEAGUES = PRIMARY_COMPETITIONS
 # v2-2: quote currency follows the last confirmed download (as in the ranking), not the origin stamp.
 SCHEMA_VERSION = "shadow-v2-2"
+STRATEGY_CAPTURE_LEAD = dt.timedelta(hours=1)
 # Midnight in Madrid after 29 November 2026, expressed as naive UTC.
 PROSPECTIVE_CUTOFF = dt.datetime(2026, 11, 29, 23)
 
@@ -151,7 +152,7 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         Match.kickoff_utc > cutoff,
     )
     if preview_match_ids is None:
-        due = due.filter(Match.kickoff_utc <= cutoff + dt.timedelta(hours=1),
+        due = due.filter(Match.kickoff_utc <= cutoff + STRATEGY_CAPTURE_LEAD,
                          ~Match.id.in_(db.query(StrategyCapture.match_id)))
     else:
         due = due.filter(Match.id.in_(preview_match_ids))
@@ -437,7 +438,7 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, dashboard=None):
+                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, dashboard=None, capital_history=False):
     stake_cents = 1000
     query = db.query(StrategyCapture, Match, observed_corner_total()).join(
         Match, Match.id == StrategyCapture.match_id,
@@ -455,7 +456,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     period_fixtures = None
     if period in ("season", "latest_round", "round", "weekend", "last_7_days", "last_30_days"):
         query = _strategy_period_filter(db, query, visible, period, round_number)
-    if period in ("round", "weekend", "last_7_days", "last_30_days"):
+    if not capital_history and period in ("round", "weekend", "last_7_days", "last_30_days"):
         schedule = db.query(Match).join(Competition).filter(Competition.code.in_(visible))
         period_fixtures = _strategy_period_filter(db, schedule, visible, period, round_number)
         period_fixtures = period_fixtures.order_by(Match.kickoff_utc, Match.id).all()
@@ -464,11 +465,11 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     if date_to:
         query = query.filter(Match.kickoff_utc < date_to + dt.timedelta(days=1))
     strategies = (strategy,) if strategy else tuple(WEIGHTS)
-    if dashboard:
+    if dashboard or capital_history:
         query = query.options(joinedload(Match.home_team), joinedload(Match.away_team),
                               joinedload(Match.competition), joinedload(Match.statistics))
     captures = query.order_by(Match.kickoff_utc, Match.id).all()
-    view = dashboard and dashboard["view"]
+    view = "capital_history" if capital_history else dashboard and dashboard["view"]
     focused = dashboard and dashboard["focus"]
     seasons = {}
     if view == "evolution" and captures:
@@ -482,7 +483,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     history = []
     fixture_counts = defaultdict(int)
     for capture, match, corners in captures:
-        fixture_counts[match.competition.code] += 1
+        if not capital_history:
+            fixture_counts[match.competition.code] += 1
         stats = match.statistics
         if corners is None and stats and stats.home_corners is not None and stats.away_corners is not None:
             if min(stats.home_corners, stats.away_corners) >= 0:
@@ -506,6 +508,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         if view in ("results", "export"):
             fixture["teams"] = [{"name": team.canonical_name, "logo_url": team.logo_url}
                                 for team in (match.home_team, match.away_team)]
+        if capital_history:
+            fixture["capital_round_key"] = (match.competition_id, match.round_name or match.matchday)
         if view == "evolution":
             fixture.update(season=seasons.get(match.season_id), round=match.round_name or match.matchday)
         tickets = {}
@@ -519,7 +523,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         history.append({**fixture, "decisions": tickets, "decision_reasons": {
             name: capture.payload.get("decision_reasons", {}).get(f"{name}:{band}") for name in strategies
         }, "bot_observation": capture.payload.get("bot_observation")})
-        for row in (() if view in ("export", "home", "consensus") else capture.payload["common"]):
+        for row in (() if view in ("export", "home", "consensus", "capital_history") else capture.payload["common"]):
             if not market_in_variant(row["market"], market):
                 continue
             result = outcome(row["market"])
@@ -529,6 +533,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                     comparisons[name].append(observation)
                     quality_by_league[name, match.competition.code].append(observation)
 
+    if capital_history:
+        return {"history": history[::-1]}
     if view == "home":
         return {"history": history, "bands": BANDS, "band": band, "strategies": list(strategies)}
     if view == "consensus":

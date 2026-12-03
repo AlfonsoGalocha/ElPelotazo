@@ -445,3 +445,54 @@ def test_freeze_optimal_capitalization_never_uses_future_information(db_session)
     # Solo la captura anterior a `now` -- la posterior existe en la BD pero
     # no debe influir en la fraccion congelada en este instante.
     assert config.params["universe"]["n"] == 1
+
+
+def test_cached_replay_and_risk_refresh_after_settlement(db_session, monkeypatch):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(match, captured_at=NOW, decisions={"original:principal": decision(price=1.6)}))
+    db.flush()
+    calls = []
+    simulate = capital_lab._simulate_risk
+
+    def counted_simulation(settled, capital, seed, paths):
+        calls.append(len(settled))
+        return simulate(settled, capital, seed, paths)
+
+    monkeypatch.setattr(capital_lab, "_simulate_risk", counted_simulation)
+    monkeypatch.setattr(capital_lab, "RISK_RESULTS", capital_lab.CapitalCache(8))
+    args = dict(strategy="original", method="fijo_10", view="risk", n_paths=100)
+    pending = capital_lab.capital_lab_report(db, **args)
+    assert pending["summary"]["pending"] == 1
+    assert pending["risk"]["insufficient_data"]
+    assert capital_lab.capital_lab_report(db, **args) == pending
+
+    match.status, match.home_goals, match.away_goals = "finished", 2, 0
+    db.flush()
+    settled = capital_lab.capital_lab_report(db, **args)
+    assert settled["summary"]["wins"] == 1
+    assert settled["summary"]["net_profit_cents"] == 600
+    assert settled["risk"]["n_settled"] == 1
+    assert capital_lab.capital_lab_report(db, **args) == settled
+    assert calls == [0, 1]
+
+
+def test_compact_comparison_preserves_all_strategies_and_curves(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1),
+                       status="finished", home_goals=2, away_goals=0)
+    db.add(capture_for(match, captured_at=NOW, decisions={f"{s}:principal": decision() for s in WEIGHTS}))
+    db.flush()
+    report = capital_lab.capital_lab_report(
+        db, view="comparison", compare_by="strategy", strategy="original", method="fijo_10",
+        compact=True, include_curves=True,
+    )
+    assert "history" not in report
+    assert len(report["comparison"]["rows"]) == len(WEIGHTS)
+    for row in report["comparison"]["rows"]:
+        strategy = row["strategy"]
+        detail = capital_lab.capital_lab_report(db, view="evolution", strategy=strategy, method="fijo_10")
+        assert row == {"strategy": strategy, "method": "fijo_10", **detail["summary"]}
+        assert report["comparison_curves"][strategy] == detail["chart_curve"]

@@ -5,10 +5,36 @@ import {reportQuery, type CapitalReport, type ComparisonRow, type Search, type V
 
 export type Scenario = {strategy: string; method: string; band: string};
 type Result = Pick<CapitalReport, "summary" | "chart_curve" | "chart_clock" | "needs_freeze"> & {
-  comparison?: {rows: ComparisonRow[]}; probability_of_loss?: number;
+  comparison?: {rows: ComparisonRow[]};
+  comparison_curves?: Record<string, NonNullable<CapitalReport["chart_curve"]>>;
+  probability_of_loss?: number;
 };
 
-const cache = new Map<string, {promise: Promise<Result>; time: number}>();
+type RequestEntry = {
+  controller: AbortController;
+  promise: Promise<Result>;
+  subscribers: number;
+};
+
+const cache = new Map<string, {result: Result; points: number}>();
+const chartPointBudget = 24_000;
+let cachedPoints = 0;
+
+function remember(key: string, result: Result) {
+  const points = (result.chart_curve?.length ?? 0) +
+    Object.values(result.comparison_curves ?? {}).reduce((total, curve) => total + curve.length, 0);
+  cachedPoints -= cache.get(key)?.points ?? 0;
+  cache.delete(key);
+  if (points > chartPointBudget) return;
+  cache.set(key, {result, points});
+  cachedPoints += points;
+  while (cache.size > 64 || cachedPoints > chartPointBudget) {
+    const [oldest, cached] = cache.entries().next().value!;
+    cachedPoints -= cached.points;
+    cache.delete(oldest);
+  }
+}
+const requests = new Map<string, RequestEntry>();
 const queue: (() => void)[] = [];
 let running = 0;
 function runNext() {
@@ -18,27 +44,42 @@ function runNext() {
   }
 }
 
-function load(key: string) {
-  const cached = cache.get(key);
-  if (cached && Date.now() - cached.time < 120_000) return cached.promise;
-  const promise = new Promise<Result>((resolve, reject) => {
-    queue.push(() => {
-      fetch(`/capital-lab/scenarios?${key}`).then(response => {
-        if (!response.ok) throw new Error("Escenario no disponible");
-        return response.json();
-      }).then(resolve, reject).finally(() => {
-        running--;
-        runNext();
+function subscribe(key: string) {
+  let entry = requests.get(key);
+  if (!entry || entry.controller.signal.aborted) {
+    const controller = new AbortController();
+    const promise = new Promise<Result>((resolve, reject) => {
+      queue.push(() => {
+        const {signal} = controller;
+        Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return fetch(`/capital-lab/scenarios?${key}`, {signal});
+        }).then(response => {
+          if (!response.ok) throw new Error("Escenario no disponible");
+          return response.json();
+        }).then(result => {
+          signal.throwIfAborted();
+          remember(key, result);
+          resolve(result);
+        }).catch(reject).finally(() => {
+          running--;
+          runNext();
+        });
       });
+      runNext();
     });
-    runNext();
-  });
-  if (cache.size >= 160) cache.delete(cache.keys().next().value!);
-  const entry = {promise, time: Infinity};
-  cache.set(key, entry);
-  promise.then(() => { entry.time = Date.now(); },
-    () => { if (cache.get(key)?.promise === promise) cache.delete(key); });
-  return promise;
+    const created = {promise, controller, subscribers: 0};
+    requests.set(key, created);
+    const clear = () => { if (requests.get(key) === created) requests.delete(key); };
+    promise.then(clear, clear);
+    entry = created;
+  }
+  entry.subscribers++;
+  const active = entry;
+  return {promise: active.promise, release: () => {
+    active.subscribers--;
+    queueMicrotask(() => { if (!active.subscribers) active.controller.abort(); });
+  }};
 }
 
 export function scenarioQuery(search: Search, scenario: Scenario, view: View, compareBy?: "strategy" | "method") {
@@ -50,16 +91,28 @@ export function scenarioQuery(search: Search, scenario: Scenario, view: View, co
 
 export function useScenarios(keys: string[]) {
   const signature = keys.join("\n");
-  const [results, setResults] = useState<Record<string, Result | null>>({});
+  const [state, setState] = useState<{signature: string; results: Record<string, Result | null>}>({signature: "", results: {}});
   useEffect(() => {
     let current = true;
     const queries = signature ? [...new Set(signature.split("\n"))] : [];
-    setResults(previous => Object.fromEntries(queries.filter(key => key in previous).map(key => [key, previous[key]])));
-    queries.forEach(key => load(key).then(
-      result => { if (current) setResults(previous => ({...previous, [key]: result})); },
-      () => { if (current) setResults(previous => ({...previous, [key]: null})); },
-    ));
-    return () => { current = false; };
+    setState({signature, results: Object.fromEntries(queries.flatMap(key => {
+      const result = cache.get(key)?.result;
+      return result ? [[key, result]] : [];
+    }))});
+    const subscriptions = queries.map(key => {
+      const subscription = subscribe(key);
+      const update = (result: Result | null) => {
+        if (current) setState(previous => ({
+          signature, results: {...previous.results, [key]: result ?? previous.results[key] ?? null},
+        }));
+      };
+      subscription.promise.then(update, () => update(null));
+      return subscription;
+    });
+    return () => {
+      current = false;
+      subscriptions.forEach(({release}) => release());
+    };
   }, [signature]);
-  return results;
+  return state.signature === signature ? state.results : {};
 }

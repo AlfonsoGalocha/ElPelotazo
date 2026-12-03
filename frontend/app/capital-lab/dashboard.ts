@@ -92,6 +92,7 @@ export type CapitalReport = {
   chart_curve?: (EquityPoint & {before_cents:number;kind:string;count?:number;match?:string|null;round?:string|null})[];
   chart_clock?: "hypothetical_kickoff" | "ledger_settlement"; custom_methods?: string[];
   optimal_capitalization?: OptimalCapitalizationAnalysis; needs_freeze?: boolean;
+  comparison_curves?: Record<string, NonNullable<CapitalReport["chart_curve"]>>;
   comparison?: {compare_by: string; note: string; rows: ComparisonRow[]};
   risk?: RiskResult;
   live?: {created_at: string | null; updated_at?: string | null; ledger_exists: boolean; recent_tickets: CapitalTicket[];

@@ -16,6 +16,13 @@ from backend.app.services.strategy_shadow import BANDS, WEIGHTS
 router = APIRouter(prefix="/capital-lab", tags=["capital-lab"])
 
 
+@router.get("/methods")
+def custom_methods(db: Session = Depends(get_db)):
+    from backend.app.services.capital_lab import capital_custom_methods
+
+    return capital_custom_methods(db)
+
+
 @router.get("/report")
 def report(
     strategy: str = Query("original", pattern="^(" + "|".join(WEIGHTS) + ")$"),
@@ -44,6 +51,9 @@ def report(
     history_direction: Literal["asc", "desc"] = "desc",
     history_page: int = Query(1, ge=1),
     history_size: int = Query(25),
+    compact: bool = False,
+    include_curves: bool = False,
+    part: Literal["summary"] | None = None,
     db: Session = Depends(get_db),
 ):
     from backend.app.services.capital_lab import capital_lab_report
@@ -61,7 +71,8 @@ def report(
             competition=competition, period=period, round_number=round_number, cohort=cohort, date_from=date_from,
             date_to=date_to, compare_by=compare_by, seed=seed, n_paths=n_paths, history_search=history_search,
             history_status=history_status, history_sort=history_sort, history_direction=history_direction,
-            history_page=history_page, history_size=history_size,
+            history_page=history_page, history_size=history_size, compact=compact,
+            include_curves=include_curves and view == "comparison" and compare_by == "strategy", part=part,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

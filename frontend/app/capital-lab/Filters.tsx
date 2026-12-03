@@ -1,6 +1,7 @@
 "use client";
 
-import {useState} from "react";
+import {useState, useTransition} from "react";
+import {useRouter} from "next/navigation";
 import Link from "next/link";
 import {
   Filter, RotateCcw, SlidersHorizontal,
@@ -30,6 +31,8 @@ const familyLabel: Record<string, string> = {
 };
 
 export default function Filters({filters, competitions, tab, customMethods}: {filters: CapitalFilters; competitions: Competition[]; tab: string; customMethods: string[]}) {
+  const router = useRouter();
+  const [updating, startTransition] = useTransition();
   const [scope, setScope] = useState<CompetitionScope>(
     filters.scope === "experimental" || filters.scope === "all" ? filters.scope : "primary",
   );
@@ -43,7 +46,14 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
   const options = (values: Record<string, string>) =>
     Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
   return <form action={route} className="flex flex-col gap-3 rounded-xl border border-surface-border bg-card p-4"
-    aria-label="Filtros del Laboratorio de Capital">
+    aria-label="Filtros del Laboratorio de Capital" onSubmit={event => {
+      event.preventDefault();
+      const query = new URLSearchParams();
+      new FormData(event.currentTarget).forEach((value, key) => {
+        if (typeof value === "string" && value) query.set(key, value);
+      });
+      startTransition(() => router.push(`${route}?${query}`, {scroll:false}));
+    }}>
     {tab && <input type="hidden" name="tab" value={tab}/>}
     <input type="hidden" name="strategy" value={filters.strategy ?? "original"}/>
     <div className="capital-primary-filters">
@@ -127,7 +137,7 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
     </details>
     <div className="capital-filter-actions">
       <button type="submit" className="flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-accent/70 bg-accent/20 px-3 text-sm font-medium text-white hover:bg-accent/30">
-        <Filter className="h-4 w-4" aria-hidden/>Aplicar filtros
+        <Filter className="h-4 w-4" aria-hidden/>{updating ? "Actualizando…" : "Aplicar filtros"}
       </button>
       <Link href={route} className="flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-surface-border px-3 text-sm text-slate-300 hover:bg-surface-raised"
         title="Restablecer filtros"><RotateCcw className="h-4 w-4" aria-hidden/>Restablecer</Link>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import {Suspense} from "react";
 import {Activity, BarChart3, ChartNoAxesCombined, Gauge, Info, PiggyBank, Radio} from "lucide-react";
 import {apiFetch, getCompetitions} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -59,15 +60,72 @@ function CompactStats({s}:{s:CapitalSummary}) {
   </section>;
 }
 
+async function DeferredRisk({query}: {query: string}) {
+  const report = await apiFetch<CapitalReport>(`/capital-lab/report?${query}&compact=true`).catch(() => null);
+  return report?.risk ? <RiskPanel risk={report.risk}/> : report?.needs_freeze ? null :
+    <p role="status">No se pudo consultar la simulación de riesgo.</p>;
+}
+
+function LoadingPanel({label}: {label:string}) {
+  return <section className={panel} role="status" aria-busy="true">
+    <p>{label}</p>
+    <div aria-hidden className="mt-3 h-3 w-2/3 rounded bg-slate-700 motion-safe:animate-pulse"/>
+    <div aria-hidden className="mt-2 h-3 w-1/3 rounded bg-slate-700 motion-safe:animate-pulse"/>
+  </section>;
+}
+
+async function DeferredReport({query, search, view}: {query:string; search:Search; view:View}) {
+  const projection = view === "comparison" ? "&compact=true" : "";
+  const report = await apiFetch<CapitalReport>(`/capital-lab/report?${query}${projection}`).catch(() => null);
+  if (!report) return <p role="status" className={panel}>No se pudo consultar el análisis.</p>;
+  const {method} = report;
+  return <>
+      {view==="simulator" && <div className="lab-panels">
+        <div className="min-w-0 space-y-3">
+          <CapitalCurve key={url(search)} report={report}/><CompactStats s={report.summary}/>
+          {report.optimal_capitalization && <OptimalCapitalization data={report.optimal_capitalization}/>}
+        </div>
+        {report.history && <History page={report.history} search={search}/>}
+      </div>}
+      {view==="evolution" && <><CapitalCurve key={url(search)} report={report}/><CompactStats s={report.summary}/>
+        {report.optimal_capitalization && <OptimalCapitalization data={report.optimal_capitalization}/>}</>}
+      {view==="comparison" && report.comparison && <div className="space-y-3">
+        <nav className="lab-secondary-nav" aria-label="Eje de comparación">
+          {([["method","Por método"],["strategy","Por estrategia"]] as const).map(([key,label])=><Link key={key} href={url({...search,compare_by:key})}
+            aria-current={(search.compare_by??"method")===key?"page":undefined}>{label}</Link>)}
+        </nav>
+        <ComparisonTable comparison={report.comparison} labelFor={row => report.comparison!.compare_by==="strategy" ?
+          STRATEGY_LABELS[row.strategy]??row.strategy : METHOD_LABELS[row.method]??row.method}/>
+      </div>}
+      {view==="live" && <>
+        {method===OPTIMAL_RETROSPECTIVE_METHOD_NAME ? <section className={panel}>
+          <p className="mb-3 text-sm text-slate-300">
+            Este es el cálculo retrospectivo que se recalcula cada vez -- nunca tiene su propio seguimiento en
+            directo. Congela una configuración concreta para que empiece a seguir las próximas selecciones con su
+            propio capital virtual, a partir de este momento.
+          </p>
+          <FreezeButton search={{...search, tab: "live", strategy:report.strategy, method}}/>
+        </section> : <>
+          <p className="text-sm text-slate-300">{report.live?.ledger_exists ?
+            `Inicio ${formatMatchDateTime(report.live.created_at!)} · Última actualización ${formatMatchDateTime(report.live.updated_at!)} · Banda ${report.band} · ${report.summary.sample_size} liquidadas` :
+            "Sin ledger acumulado para esta combinación. El seguimiento por jornada depende de la existencia del ledger de cada competición y jornada."}</p>
+          <LiveTracking report={report}/>
+        </>}
+        {report.history && <History page={report.history} search={search}/>}
+      </>}
+  </>;
+}
+
 export default async function CapitalLabPage({searchParams}: {searchParams: Search}) {
   const legacyView = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab : undefined;
   const overview = !searchParams.tab;
   const view = legacyView ?? "simulator";
   const search: Search = {...searchParams, tab:view, mode: searchParams.mode ?? (view==="live" ? "prospective" : undefined)};
-  const [report, competitions] = await Promise.all([
-    apiFetch<CapitalReport>(`/capital-lab/report?${overview
-      ? reportQuery({mode:"prospective"},"evolution") : reportQuery(search,view)}`).catch(() => null),
+  const query = reportQuery(search, view).toString();
+  const [report, competitions, customMethods] = await Promise.all([
+    overview ? null : apiFetch<CapitalReport>(`/capital-lab/report?${query}&part=summary`).catch(() => null),
     getCompetitions().catch(() => []),
+    overview ? apiFetch<string[]>("/capital-lab/methods").catch(() => []) : null,
   ]);
   const {history_search, history_status, history_sort, history_direction, history_page, history_size, tab, ...filters} = search;
   const strategy = report?.strategy ?? search.strategy ?? "original";
@@ -85,8 +143,8 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
       {Object.keys(STRATEGY_LABELS).map((key,i)=><Link key={key} href={url({...search,strategy:key,history_page:undefined})}
         aria-current={key===strategy?"page":undefined} prefetch={false} scroll={false}>{STRATEGY_SHORT[i]}</Link>)}
     </nav>}
-    <Filters key={url(filters)} filters={filters} competitions={competitions} tab={overview ? "" : view} customMethods={report?.custom_methods??[]}/>
-    {overview ? <CapitalWorkbench key={url(filters)} search={filters} customMethods={report?.custom_methods??[]}/> : <>
+    <Filters key={url(filters)} filters={filters} competitions={competitions} tab={overview ? "" : view} customMethods={customMethods ?? report?.custom_methods ?? []}/>
+    {overview ? <CapitalWorkbench search={filters} customMethods={customMethods ?? []}/> : <>
     <nav aria-label="Pestañas del Laboratorio de Capital" className="lab-secondary-nav">
       {(Object.entries(tabs) as [View,string][]).map(([key,title])=>{
         const Icon=icons[key];
@@ -106,43 +164,16 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
       </div>
       {prospective && <p className="text-xs text-slate-400">Escenario persistido. Ámbito, competición, periodo y capital inicial del formulario corresponden a la simulación histórica.</p>}
       <CapitalSummaryCard s={report.summary}/>
-      {view==="simulator" && <div className="lab-panels">
-        <div className="min-w-0 space-y-3">
-          <CapitalCurve key={url(filters)} report={report}/><CompactStats s={report.summary}/>
-          {report.optimal_capitalization && <OptimalCapitalization data={report.optimal_capitalization}/>}
-        </div>
-        {report.history && <History page={report.history} search={search}/>}
-      </div>}
-      {view==="evolution" && <><CapitalCurve key={url(filters)} report={report}/><CompactStats s={report.summary}/>
-        {report.optimal_capitalization && <OptimalCapitalization data={report.optimal_capitalization}/>}</>}
-      {view==="comparison" && report.comparison && <div className="space-y-3">
-        <nav className="lab-secondary-nav" aria-label="Eje de comparación">
-          {([["method","Por método"],["strategy","Por estrategia"]] as const).map(([key,label])=><Link key={key} href={url({...search,compare_by:key})}
-            aria-current={(search.compare_by??"method")===key?"page":undefined}>{label}</Link>)}
-        </nav>
-        <ComparisonTable comparison={report.comparison} labelFor={row => report.comparison!.compare_by==="strategy" ?
-          STRATEGY_LABELS[row.strategy]??row.strategy : METHOD_LABELS[row.method]??row.method}/>
-      </div>}
-      {view==="risk" && <><CompactStats s={report.summary}/>
+      {view==="risk" ? <>
+        <CompactStats s={report.summary}/>
         {(prospective || search.bankroll_mode==="per_round" || search.period==="round" || search.date_from || search.date_to) &&
           <p className="capital-note">El simulador de riesgo existente utiliza un replay histórico acumulado. Su cálculo no aplica las fechas personalizadas ni el número de jornada.</p>}
-        {report.risk && <RiskPanel risk={report.risk}/>}</>}
-      {view==="live" && <>
-        {method===OPTIMAL_RETROSPECTIVE_METHOD_NAME ? <section className={panel}>
-          <p className="mb-3 text-sm text-slate-300">
-            Este es el cálculo retrospectivo que se recalcula cada vez -- nunca tiene su propio seguimiento en
-            directo. Congela una configuración concreta para que empiece a seguir las próximas selecciones con su
-            propio capital virtual, a partir de este momento.
-          </p>
-          <FreezeButton search={{...filters, tab: "live", strategy, method}}/>
-        </section> : <>
-          <p className="text-sm text-slate-300">{report.live?.ledger_exists ?
-            `Inicio ${formatMatchDateTime(report.live.created_at!)} · Última actualización ${formatMatchDateTime(report.live.updated_at!)} · Banda ${report.band} · ${report.summary.sample_size} liquidadas` :
-            "Sin ledger acumulado para esta combinación. El seguimiento por jornada depende de la existencia del ledger de cada competición y jornada."}</p>
-          <LiveTracking report={report}/>
-        </>}
-        {report.history && <History page={report.history} search={search}/>}
-      </>}
+        <Suspense key={query} fallback={<LoadingPanel label="Calculando simulación de riesgo…"/>}>
+          <DeferredRisk query={query}/>
+        </Suspense>
+      </> : <Suspense key={query} fallback={<LoadingPanel label="Cargando análisis…"/>}>
+        <DeferredReport query={query} search={search} view={view}/>
+      </Suspense>}
     </>}
     </>}
   </main>;

@@ -50,8 +50,8 @@ function Detail({selection, summary, search}: {selection:Scenario;summary?:Capit
   </section>;
 }
 
-export default function CapitalMatrix({search,selection,onSelect,customMethods,selectedSummary}: {
-  search:Search; selection:Scenario; onSelect:(scenario:Scenario)=>void; customMethods:string[]; selectedSummary?:CapitalSummary;
+export default function CapitalMatrix({search,selection,onSelect,customMethods,selectedSummary,ready}: {
+  search:Search; selection:Scenario; onSelect:(scenario:Scenario)=>void; customMethods:string[]; selectedSummary?:CapitalSummary; ready:boolean;
 }) {
   const [perspective,setPerspective]=useState<keyof typeof perspectives>("method_band");
   const [metric,setMetric]=useState("profit");
@@ -84,7 +84,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
       scenarioQuery(search,queryScenario,"comparison",strategyGroup ? "strategy" : "method");
     return {scenario,query,customSingle:perspective==="method_band" && custom};
   }));
-  const results=useScenarios(visible ? matrixCells.flat().map(cell=>cell.query) : []);
+  const results=useScenarios(ready && visible ? matrixCells.flat().map(cell=>cell.query) : []);
   const getSummary=(cell:typeof matrixCells[number][number]) => {
     const result=results[cell.query];
     if (cell.customSingle) return result?.summary;
