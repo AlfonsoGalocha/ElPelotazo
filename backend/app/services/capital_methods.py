@@ -13,8 +13,10 @@ reporta. Los unicos insumos son la decision congelada y el estado del ledger.
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import NamedTuple
 
 from backend.app.services.bot_capital import drawdown_multiplier, effective_probability, kelly_fraction, statistical_confidence
@@ -130,6 +132,37 @@ def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None,
     if stake < params.get("min_stake_cents", 0):
         return StakeDecision("abstained", 0, "stake_inferior_al_minimo")
     return StakeDecision("selected", stake, "kelly_fraccionado")
+
+
+def _candidate_namespace(decision: dict):
+    """Adaptador de solo lectura: la forma minima que necesitan los metodos
+    de dimensionamiento a partir de una entrada de
+    `StrategyCapture.payload["decisions"]` (o del mismo diccionario que
+    construye `bot_center_engine.py` sobre esa misma fuente). Compartido por
+    `capital_lab.py` y `bot_center_engine.py` -- un unico lugar que sabe leer
+    ese payload."""
+    fetched_at = dt.datetime.fromisoformat(decision["fetched_at"]) if decision.get("fetched_at") else None
+    return SimpleNamespace(
+        probability=decision["probability"], price=decision["price"],
+        probability_source=decision.get("corrected_source") or "original",
+        age_minutes=0.0, max_age_minutes=360.0, fetched_at=fetched_at,
+    )
+
+
+def build_stake_decision(method: str, params: dict, ledger: LedgerState, decision: dict, *, prediction=None,
+                         reliability=None, decision_at=None) -> StakeDecision:
+    """Punto unico de dimensionamiento sobre una decision YA congelada por el
+    Laboratorio de Estrategias -- el Laboratorio de Capital y el Centro de
+    Bots deben llamar siempre a esta funcion (nunca reimplementar el
+    adaptador ni el despacho por metodo). `prediction`/`reliability` son
+    adaptadores de solo lectura ya resueltos por el llamador (este modulo
+    nunca accede a la base de datos, ver docstring de arriba) -- solo se usan
+    cuando `method == "kelly"`."""
+    candidate = _candidate_namespace(decision)
+    if method == "kelly":
+        return METHOD_SIZERS["kelly"](params, ledger, candidate, prediction=prediction, reliability=reliability,
+                                      decision_at=decision_at)
+    return METHOD_SIZERS[method](params, ledger, candidate)
 
 
 METHOD_SIZERS = {

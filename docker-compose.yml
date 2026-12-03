@@ -200,6 +200,11 @@ services:
           timeout 300 football-edge settle-capital-lab || echo "[scheduler] fallo liquidacion Laboratorio de Capital";
           sleep 300;
         done) &
+        (while true; do
+          timeout 300 football-edge capture-bot-center || echo "[scheduler] fallo captura Centro de Bots";
+          timeout 300 football-edge settle-bot-center || echo "[scheduler] fallo liquidacion Centro de Bots";
+          sleep 300;
+        done) &
         if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
           (sleep 90; while true; do
             exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');

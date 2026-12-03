@@ -18,6 +18,16 @@ from backend.app.db.models.capital_lab import (  # noqa: F401
     CapitalMethodConfig,
 )
 from backend.app.db.models.standings import StandingsSnapshot  # noqa: F401
+from backend.app.db.models.bot_center import (  # noqa: F401
+    Bot,
+    BotCenterDecision,
+    BotConfig,
+    BotLedger,
+    BotMilestoneReport,
+    BotSettlement,
+    EvolutionProposal,
+    SupervisorReport,
+)
 from backend.app.db.models.matches import (  # noqa: F401
     Match,
     MatchOdds,
@@ -56,4 +66,12 @@ __all__ = [
     "CapitalLabLedger",
     "CapitalLabTicket",
     "CapitalLabSettlement",
+    "Bot",
+    "BotConfig",
+    "BotLedger",
+    "BotCenterDecision",
+    "BotSettlement",
+    "BotMilestoneReport",
+    "SupervisorReport",
+    "EvolutionProposal",
 ]

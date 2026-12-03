@@ -22,7 +22,6 @@ import random
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -38,7 +37,7 @@ from backend.app.db.models.publication import StrategyCapture
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.services import capital_math, strategy_shadow
 from backend.app.services.capital_cache import CapitalCache
-from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS, REFERENCE_METHOD_SEEDS
+from backend.app.services.capital_methods import LedgerState, REFERENCE_METHOD_SEEDS, build_stake_decision
 from backend.app.services.publication_service import selection_outcome
 
 DEFAULT_INITIAL_CAPITAL_CENTS = 30_000
@@ -160,25 +159,17 @@ def _kelly_inputs(db, decision, competition_code, decision_at, reliability_cache
     return prediction, reliability
 
 
-def _candidate_namespace(decision):
-    fetched_at = dt.datetime.fromisoformat(decision["fetched_at"]) if decision.get("fetched_at") else None
-    return SimpleNamespace(
-        probability=decision["probability"], price=decision["price"],
-        probability_source=decision.get("corrected_source") or "original",
-        age_minutes=0.0, max_age_minutes=360.0, fetched_at=fetched_at,
-    )
-
-
 def _size(method, params, ledger_state, decision, *, db=None, competition_code=None, decision_at=None,
           reliability_cache=None):
-    candidate = _candidate_namespace(decision)
-    if method == "kelly":
-        prediction, reliability = (None, None)
-        if db is not None:
-            prediction, reliability = _kelly_inputs(db, decision, competition_code, decision_at, reliability_cache or {})
-        return METHOD_SIZERS["kelly"](params, ledger_state, candidate, prediction=prediction,
-                                       reliability=reliability, decision_at=decision_at)
-    return METHOD_SIZERS[method](params, ledger_state, candidate)
+    """Adaptador de resolucion (lee `Prediction`/fiabilidad cuando hace
+    falta) sobre el punto unico de dimensionamiento compartido con el Centro
+    de Bots -- `capital_methods.build_stake_decision` (nunca reimplementa el
+    despacho por metodo ni el adaptador de candidato)."""
+    prediction, reliability = (None, None)
+    if method == "kelly" and db is not None:
+        prediction, reliability = _kelly_inputs(db, decision, competition_code, decision_at, reliability_cache or {})
+    return build_stake_decision(method, params, ledger_state, decision, prediction=prediction,
+                                reliability=reliability, decision_at=decision_at)
 
 
 # ---------------------------------------------------------------------------
@@ -370,8 +361,8 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
             )
             if method == "kelly":
                 key = (event["row"]["league"], decision["market"], event["at"])
-                outcome = METHOD_SIZERS["kelly"](
-                    params, ledger_state, _candidate_namespace(decision),
+                outcome = build_stake_decision(
+                    method, params, ledger_state, decision,
                     prediction=inputs.predictions.get(decision.get("prediction_id")),
                     reliability=inputs.reliability[key], decision_at=event["at"],
                 )

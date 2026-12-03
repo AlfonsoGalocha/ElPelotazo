@@ -737,6 +737,32 @@ def settle_capital_lab() -> None:
     typer.echo(f"[settle-capital-lab] {count} tickets liquidados")
 
 
+@app.command("capture-bot-center")
+def capture_bot_center() -> None:
+    """Centro de Bots: congela decisiones de los bots activos sobre las
+    selecciones ya archivadas por `capture-strategies` -- nunca genera
+    selecciones nuevas, solo evalua la configuracion de cada bot y aplica
+    su propia regla de capital compartida."""
+    from backend.app.services.bot_center_engine import capture_bot_center_due, ensure_control_bots
+
+    with session_scope() as db:
+        ensure_control_bots(db)
+        count = capture_bot_center_due(db)
+    typer.echo(f"[capture-bot-center] {count} decisiones nuevas registradas")
+
+
+@app.command("settle-bot-center")
+def settle_bot_center() -> None:
+    """Centro de Bots: liquida decisiones de partidos ya finalizados/
+    anulados/aplazados, con la misma funcion de verdad que el resto del
+    sistema (`publication_service.selection_outcome`)."""
+    from backend.app.services.bot_center_engine import settle_bot_center_due
+
+    with session_scope() as db:
+        count = settle_bot_center_due(db)
+    typer.echo(f"[settle-bot-center] {count} decisiones liquidadas")
+
+
 @app.command("refresh-lab-odds")
 def refresh_lab_odds() -> None:
     from backend.app.services.bot_bankroll import refresh_imminent_odds
