@@ -1,5 +1,5 @@
 import Link from "next/link";
-import {money, url, type DecisionPage} from "../../app/bot-center/dashboard";
+import {money, rate, url, type DecisionPage} from "../../app/bot-center/dashboard";
 import {formatMatchDateTime} from "@/lib/dates";
 
 const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4 sm:p-5";
@@ -30,6 +30,13 @@ export default function History({page}: {page: DecisionPage}) {
           </td>
           <td className="py-2 pr-3">{row.strategy} · {row.band}</td>
           <td className="py-2 pr-3">{row.market ?? "—"}
+            {row.adaptive && <details className="text-xs text-slate-400">
+              <summary>CAI {row.adaptive.profile}</summary>
+              <p>Probabilidad robusta {rate(row.adaptive.p_robust)} · Lote de {row.adaptive.batch_size}</p>
+              <p>Disponible {money(row.adaptive.available_cents)} · Comprometido {money(row.adaptive.committed_cents)}</p>
+              <p>Acierto previo {rate(row.adaptive.history.accuracy)} en {row.adaptive.history.n} operaciones</p>
+              {row.settled_at && <p>Liquidada {formatMatchDateTime(row.settled_at)}</p>}
+            </details>}
             {row.reason && row.decision === "abstained" && <div className="text-xs text-slate-400">{row.reason}</div>}
           </td>
           <td className="py-2 pr-3">{row.odds_price ?? "—"}</td>

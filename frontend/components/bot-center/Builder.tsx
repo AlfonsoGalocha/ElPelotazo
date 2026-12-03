@@ -61,6 +61,7 @@ export default function Builder({catalog}: {catalog: Catalog}) {
     const capitalMethodParams: Record<string, number> = {};
     for (const f of paramFields) capitalMethodParams[f.key] = parseParamValue(f.kind, params[f.key] ?? f.default);
 
+    if (method === "cai") capitalMethodParams.profile = Number(formData.get("cai_profile"));
     const body = {
       name: formData.get("name"), description: formData.get("description") || null, family,
       strategy, band, capital_method: method, capital_method_params: capitalMethodParams,
@@ -97,6 +98,11 @@ export default function Builder({catalog}: {catalog: Catalog}) {
       <label className={label}>Nombre<input className={field} name="name" required minLength={3} maxLength={120}/></label>
       <label className={label}>Grupo experimental (opcional)<input className={field} name="experimental_group" maxLength={32}/></label>
     </div>
+    {method === "cai" && <label className={label}>Perfil CAI
+      <select className={field} name="cai_profile" defaultValue="1">
+        <option value="0">Prudente</option><option value="1">Equilibrado</option><option value="2">Intensivo</option>
+      </select>
+    </label>}
     <label className={label}>Descripción (opcional)<textarea className={field} name="description" rows={2}/></label>
     <div className="grid gap-3 sm:grid-cols-3">
       <label className={label}>Familia

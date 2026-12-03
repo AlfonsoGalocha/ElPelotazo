@@ -5,6 +5,7 @@ import {apiFetch, getCompetitions} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
 import Filters from "./Filters";
 import History from "./History";
+import AdaptiveCapital from "./AdaptiveCapital";
 import CapitalCurve from "./CapitalCurve";
 import CapitalWorkbench from "./CapitalWorkbench";
 import OptimalCapitalization from "./OptimalCapitalization";
@@ -21,6 +22,7 @@ const descriptions: Record<string,string> = {
   percent:"Calcula el importe como porcentaje del capital disponible. El capital ya comprometido queda fuera de la base.",
   reinvestment:"Aplica la regla de reinversión del escenario sobre los beneficios.",
   reserve:"Mantiene una reserva protegida separada del capital disponible.",
+  cai:"Dimensiona conjuntamente las selecciones conocidas y ajusta la exposición según resultados liquidados, incertidumbre y drawdown. Usa banca acumulada.",
   kelly:"Aplica la fracción de Kelly configurada, con los límites de exposición del escenario.",
   optimal_fraction:"Calcula matemáticamente qué porcentaje constante habría maximizado el crecimiento compuesto sobre los resultados ya conocidos. Óptimo retrospectivo dentro de muestra -- nunca una predicción.",
 };
@@ -80,6 +82,7 @@ async function DeferredReport({query, search, view}: {query:string; search:Searc
   if (!report) return <p role="status" className={panel}>No se pudo consultar el análisis.</p>;
   const {method} = report;
   return <>
+      {report.adaptive && <AdaptiveCapital data={report.adaptive}/>}
       {view==="simulator" && <div className="lab-panels">
         <div className="min-w-0 space-y-3">
           <CapitalCurve key={url(search)} report={report}/><CompactStats s={report.summary}/>
@@ -166,7 +169,7 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
       <CapitalSummaryCard s={report.summary}/>
       {view==="risk" ? <>
         <CompactStats s={report.summary}/>
-        {(prospective || search.bankroll_mode==="per_round" || search.period==="round" || search.date_from || search.date_to) &&
+        {report.method_family!=="cai" && (prospective || search.bankroll_mode==="per_round" || search.period==="round" || search.date_from || search.date_to) &&
           <p className="capital-note">El simulador de riesgo existente utiliza un replay histórico acumulado. Su cálculo no aplica las fechas personalizadas ni el número de jornada.</p>}
         <Suspense key={query} fallback={<LoadingPanel label="Calculando simulación de riesgo…"/>}>
           <DeferredRisk query={query}/>

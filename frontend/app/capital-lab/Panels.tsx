@@ -97,6 +97,15 @@ export function RiskPanel({risk}: {risk: RiskResult}) {
         <dt className="text-xs text-slate-400">{label}</dt><dd className="mt-1 text-base font-semibold tabular-nums">{value}</dd>
       </div>)}
     </div>
+    {risk.stress && <div className="capital-table-scroll">
+      <table className="capital-data-table">
+        <thead><tr><th>Acierto hipotético</th><th>Capital mediano</th><th>Probabilidad de pérdida</th><th>CVaR final</th></tr></thead>
+        <tbody>{Object.entries(risk.stress).map(([level, row]) => <tr key={level}>
+          <td>{level} %</td><td>{money(row.median_final_cents)}</td><td>{rate(row.probability_of_loss)}</td>
+          <td>{money(row.cvar_5pct_cents)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
     {risk.evidence_by_sample_size && Object.keys(risk.evidence_by_sample_size).length > 0 && <div>
       <h3 className="mb-1 font-medium">Evolución de la evidencia por tamaño de muestra</h3>
       <p className="mb-2 text-xs text-slate-400">Un tamaño mayor no es una garantía automática de significación estadística.</p>

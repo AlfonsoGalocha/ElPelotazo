@@ -40,13 +40,13 @@ from backend.app.normalization.competitions import competition_scope_codes
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.services import strategy_shadow
 from backend.app.services.capital_lab import _kelly_inputs, _market_scope_matches
+from backend.app.services import adaptive_capital as cai
 from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS, StakeDecision, build_stake_decision
 from backend.app.services.publication_service import selection_outcome
 
 # Elegidos para no colisionar con los locks ya en uso (confirmado en codigo):
 # bot legado `39178024`, Laboratorio de Capital `391780241`/`391780242`.
 BOT_CENTER_CAPTURE_LOCK_ID = 391780300
-BOT_CENTER_SETTLE_LOCK_ID = 391780301
 BOT_CENTER_SUPERVISOR_LOCK_ID = 391780302
 
 MARKET_SCOPES = ("all", "no_corners", "corners_only")
@@ -91,8 +91,13 @@ def _validate_config_fields(*, strategy, band, capital_method, capital_method_pa
         raise BotCenterError(f"estrategia desconocida: {strategy}")
     if band not in strategy_shadow.BANDS:
         raise BotCenterError(f"banda desconocida: {band} (solo las 6 bandas del Laboratorio de Estrategias)")
-    if capital_method not in METHOD_SIZERS:
+    if capital_method not in METHOD_SIZERS and capital_method != "cai":
         raise BotCenterError(f"metodo de capital desconocido: {capital_method}")
+    if capital_method == "cai":
+        try:
+            cai.profile_index(capital_method_params)
+        except ValueError as exc:
+            raise BotCenterError(str(exc)) from exc
     if capital_method == "optimal_fraction" and not capital_frozen_config_id:
         # Regla dura (spec 5/11.B del Laboratorio de Capital): la "Capitalizacion
         # Matematica Optimizada" solo es segura en vivo si viene de una
@@ -324,9 +329,9 @@ def _apply_exposure_rules(outcome, rules, *, available_cents, pending_count, dai
 # ---------------------------------------------------------------------------
 
 def capture_bot_center_due(db, now=None):
-    cutoff = _now(now)
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": BOT_CENTER_CAPTURE_LOCK_ID})
+    cutoff = _now(now)
     insert = _insert(db)
 
     active = (
@@ -372,6 +377,37 @@ def capture_bot_center_due(db, now=None):
                 BotCenterDecision.decision_at >= day_start,
             ).scalar() or 0
 
+        adaptive = {}
+        sizes = {}
+        if config.capital_method == "cai":
+            candidate_rows = []
+            for capture, match in due:
+                candidate = (capture.payload.get("decisions") or {}).get(f"{config.strategy}:{config.band}")
+                if not candidate or (bot.id, match.id, candidate["market"]) in already:
+                    continue
+                planned = capture.captured_at + dt.timedelta(minutes=config.decision_timestamp_offset_minutes)
+                if (planned > cutoff or planned >= match.kickoff_utc or cutoff < config.created_at
+                        or not _competition_eligible(config, match) or not _market_eligible(config, candidate["market"])):
+                    continue
+                candidate_rows.append(cai.opportunity(match.id, match.competition.code, match.kickoff_utc, candidate))
+            records = db.query(BotCenterDecision, BotSettlement, Match).outerjoin(
+                BotSettlement, BotSettlement.decision_id == BotCenterDecision.id,
+            ).join(Match, Match.id == BotCenterDecision.match_id).options(joinedload(Match.competition)).filter(
+                BotCenterDecision.bot_id == bot.id, BotCenterDecision.decision == "selected",
+            )
+            pending, observations = cai.prospective_inputs([
+                (cai.Opportunity(t.match_id, m.competition.code, t.market, t.kickoff_utc, t.probability, t.odds_price),
+                 t.stake_cents, settlement.settled_at if settlement else None,
+                 settlement.status if settlement else None, settlement.profit_cents if settlement else None)
+                for t, settlement, m in records
+            ], cutoff)
+            allowed_ids = {t.match_id for t in candidate_rows}
+            if candidate_rows:
+                sizes, adaptive = cai.allocate(config.capital_method_params, LedgerState(
+                    ledger.available_cents, ledger.committed_cents, ledger.protected_reserve_cents,
+                    ledger.realized_profit_cents, ledger.realized_loss_cents, ledger.peak_equity_cents,
+                ), candidate_rows, observations, pending, cutoff)
+
         for capture, match in due:
             decision_at = capture.captured_at + dt.timedelta(minutes=config.decision_timestamp_offset_minutes)
             if decision_at > cutoff or decision_at >= match.kickoff_utc:
@@ -382,6 +418,10 @@ def capture_bot_center_due(db, now=None):
             market = decision.get("market") if decision else None
             if (bot.id, match.id, market) in already:
                 continue
+            if config.capital_method == "cai":
+                if match.id not in allowed_ids or (now is None and _now() >= match.kickoff_utc):
+                    continue
+                decision_at = cutoff
 
             ledger_state = LedgerState(
                 available_cents=ledger.available_cents, committed_cents=ledger.committed_cents,
@@ -397,15 +437,20 @@ def capture_bot_center_due(db, now=None):
             elif not _market_eligible(config, market):
                 outcome = StakeDecision("abstained", 0, "mercado_no_permitido")
             else:
-                prediction, reliability = (None, None)
-                if config.capital_method == "kelly":
-                    prediction, reliability = _kelly_inputs(
-                        db, decision, match.competition.code, decision_at, reliability_cache,
+                if config.capital_method == "cai":
+                    stake = sizes[match.id]
+                    outcome = StakeDecision("selected" if stake else "abstained", stake,
+                                            "cai_asignacion" if stake else "cai_sin_ventaja_o_presupuesto")
+                else:
+                    prediction, reliability = (None, None)
+                    if config.capital_method == "kelly":
+                        prediction, reliability = _kelly_inputs(
+                            db, decision, match.competition.code, decision_at, reliability_cache,
+                        )
+                    outcome = build_stake_decision(
+                        config.capital_method, config.capital_method_params, ledger_state, decision,
+                        prediction=prediction, reliability=reliability, decision_at=decision_at,
                     )
-                outcome = build_stake_decision(
-                    config.capital_method, config.capital_method_params, ledger_state, decision,
-                    prediction=prediction, reliability=reliability, decision_at=decision_at,
-                )
                 outcome = _apply_exposure_rules(
                     outcome, rules, available_cents=ledger.available_cents, pending_count=pending_count,
                     daily_stake_cents=daily_stake_cents,
@@ -416,7 +461,10 @@ def capture_bot_center_due(db, now=None):
                 fetched_at = dt.datetime.fromisoformat(decision["fetched_at"])
                 odds_age_minutes = (decision_at - fetched_at).total_seconds() / 60.0
 
-            db.execute(insert(BotCenterDecision).values(
+            snapshot = config.capital_method_params
+            if match.id in adaptive:
+                snapshot = {**snapshot, "adaptive": {**adaptive[match.id], "allocated_after_rules_cents": outcome.stake_cents}}
+            inserted = db.execute(insert(BotCenterDecision).values(
                 bot_id=bot.id, bot_config_id=config.id, match_id=match.id, strategy_capture_match_id=match.id,
                 strategy=config.strategy, strategy_schema_version=strategy_shadow.SCHEMA_VERSION, band=config.band,
                 market_scope=config.market_scope, decision_at=decision_at, kickoff_utc=match.kickoff_utc,
@@ -429,9 +477,13 @@ def capture_bot_center_due(db, now=None):
                 capital_available_before_cents=ledger.available_cents,
                 capital_committed_before_cents=ledger.committed_cents, stake_cents=outcome.stake_cents,
                 decision=outcome.decision, reason=outcome.reason, abstention_detail=None,
-                capital_config_snapshot=config.capital_method_params,
+                capital_config_snapshot=snapshot,
                 exposure_available_cents=ledger.available_cents, sequence_label="real_time", created_at=cutoff,
-            ).on_conflict_do_nothing(index_elements=["bot_id", "match_id", "market"]))
+            ).on_conflict_do_nothing(index_elements=["bot_id", "match_id", "market"]).returning(
+                BotCenterDecision.id,
+            )).scalar_one_or_none()
+            if inserted is None:
+                continue
 
             if outcome.decision == "selected":
                 ledger.available_cents -= outcome.stake_cents
@@ -449,9 +501,9 @@ def settle_bot_center_due(db, now=None):
     """Liquidacion idempotente -- nunca filtra por el estado del bot (un bot
     pausado/archivado sigue liquidando lo pendiente, spec 2) y nunca usa el
     kickoff como instante de liquidacion, solo `Match.status`."""
-    cutoff = _now(now)
     if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": BOT_CENTER_SETTLE_LOCK_ID})
+        db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": BOT_CENTER_CAPTURE_LOCK_ID})
+    cutoff = _now(now)
     insert = _insert(db)
     already = db.query(BotSettlement.decision_id)
     due = (
@@ -462,7 +514,8 @@ def settle_bot_center_due(db, now=None):
     )
     settled = 0
     for decision, match in due:
-        if match.status == "postponed":
+        if match.status == "postponed" or ((decision.capital_config_snapshot or {}).get("adaptive")
+                                            and match.status == "finished" and cutoff <= decision.kickoff_utc):
             continue
         if match.status == "cancelled":
             status, profit = "void", 0

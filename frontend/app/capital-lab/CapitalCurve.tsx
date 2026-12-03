@@ -17,6 +17,8 @@ export default function CapitalCurve({report}:{report:CapitalReport}) {
     <div className="space-y-2 p-4">
       <p className="text-xs text-slate-400">{report.chart_clock==="ledger_settlement"
         ? "Liquidaciones ordenadas por la hora guardada en el ledger. Las simultáneas se agrupan."
+        : report.chart_clock==="adaptive_historical"
+        ? "Se usa el registro del resultado cuando existe. En su ausencia, la simulación estima dos horas desde el inicio."
         : "Secuencia histórica simulada. Cada liquidación se coloca en el inicio del partido como referencia temporal."}</p>
       {rounds.length>1 && <label className="grid gap-1 text-xs">Tramo por jornada
         <select value={round} onChange={event=>setRound(event.target.value)} className="max-w-72 rounded border border-surface-border bg-surface-raised p-2">

@@ -19,7 +19,7 @@ export const BAND_LABELS: Record<string, string> = {
 };
 export const METHOD_LABELS: Record<string, string> = {
   fixed: "Importe fijo", percent: "Porcentaje del disponible", reinvestment: "Reinversión de beneficios",
-  reserve: "Importe fijo con reserva protegida", kelly: "Kelly fraccionado",
+  reserve: "Importe fijo con reserva protegida", kelly: "Kelly fraccionado", cai: "Capitalización Adaptativa Inteligente",
 };
 export const FAMILY_LABELS: Record<string, string> = {
   static: "Estático", adaptive: "Adaptativo", competitive: "Competitivo",
@@ -62,6 +62,9 @@ export type DecisionRow = {
   kickoff_utc: string; market: string | null; probability: number | null; odds_price: number | null;
   odds_age_minutes: number | null; stake_cents: number; decision: "selected" | "abstained"; reason: string;
   alternatives_discarded: {strategy_band: string; market: string | null; price: number | null; probability: number | null}[] | null;
+  adaptive?: {profile:string; p_robust:number; available_cents:number; committed_cents:number; batch_size:number;
+    history:{n:number;accuracy:number|null}};
+  settled_at?:string|null;
   status: "won" | "lost" | "void" | "pending" | null; profit_cents: number | null;
 };
 export type DecisionPage = {total: number; page: number; page_size: number; rows: DecisionRow[]};

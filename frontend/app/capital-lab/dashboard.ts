@@ -21,11 +21,13 @@ export const METHOD_LABELS: Record<string, string> = {
   reserva_50: "Capital protegido (reserva 50 %)", kelly_prudente: "Kelly fraccionado — prudente",
   kelly_moderado: "Kelly fraccionado — moderado",
   optima_retrospectiva: "Capitalización Matemática Optimizada",
+  cai_prudente: "CAI prudente", cai_equilibrada: "CAI equilibrada", cai_intensiva: "CAI intensiva",
 };
 export const METHOD_FAMILY: Record<string, string> = {
   fijo_10: "fixed", pct_baja_1: "percent", pct_media_2: "percent", pct_alta_5: "percent",
   reinversion_estandar: "reinvestment", reserva_50: "reserve", kelly_prudente: "kelly", kelly_moderado: "kelly",
   optima_retrospectiva: "optimal_fraction",
+  cai_prudente: "cai", cai_equilibrada: "cai", cai_intensiva: "cai",
 };
 export const STRESS_TEST_METHODS = new Set(["pct_alta_5"]);
 // Identificador reservado (nunca una fila real de CapitalMethodConfig):
@@ -60,6 +62,10 @@ export type CapitalSummary = {
 export type CapitalTicket = {
   match_id: number; match: string; league: string; competition: string; kickoff: string; decision_at: string;
   market: string | null; probability: number | null; price: number | null; bookmaker: string | null;
+  adaptive?: {profile:string; p_prediction:number; p_adapted:number; p_robust:number; fraction:number;
+    uncertainty_width:number; posterior_sigma:number; batch_size:number; throttle:number;
+    available_cents:number; committed_cents:number; cash_buffer_cents:number;
+    history:{n:number; accuracy:number|null; roi:number|null}; recent:Record<string,{n:number;accuracy:number|null;roi:number|null}>};
   stake_cents: number; status: string; profit_cents: number | null; capital_before_cents: number;
   capital_after_cents: number; reason: string; settled_at?: string | null; teams?: {name:string;logo_url:string|null}[];
 };
@@ -73,6 +79,7 @@ export type RiskResult = {
   max_drawdown_p95_cents?: number; cvar_5pct_cents?: number;
   evidence_by_sample_size?: Record<string, {n: number; accuracy: number; profit_cents: number; roi: number}>;
   deterioration_scenarios?: string[];
+  stress?: Record<string, {median_final_cents:number; probability_of_loss:number; cvar_5pct_cents:number}>;
 };
 export type OptimalCapitalizationAnalysis = {
   fraction: number | null; p_hat: number | null; n: number; wins: number; losses: number; voids: number;
@@ -90,7 +97,9 @@ export type CapitalReport = {
   method_family: string; is_stress_test: boolean; summary: CapitalSummary;
   history?: CapitalHistoryPage; equity_curve?: EquityPoint[];
   chart_curve?: (EquityPoint & {before_cents:number;kind:string;count?:number;match?:string|null;round?:string|null})[];
-  chart_clock?: "hypothetical_kickoff" | "ledger_settlement"; custom_methods?: string[];
+  adaptive?: {max_committed_cents:number; milestones:{target:number;reached:boolean}[];
+    points:{at:string; match_id:number; fraction:number; p_adapted:number; accuracy:number|null; committed_cents:number; stake_cents:number}[]};
+  chart_clock?: "hypothetical_kickoff" | "ledger_settlement" | "adaptive_historical"; custom_methods?: string[];
   optimal_capitalization?: OptimalCapitalizationAnalysis; needs_freeze?: boolean;
   comparison_curves?: Record<string, NonNullable<CapitalReport["chart_curve"]>>;
   comparison?: {compare_by: string; note: string; rows: ComparisonRow[]};

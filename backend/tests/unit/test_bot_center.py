@@ -269,3 +269,48 @@ def test_ensure_control_bots_es_idempotente(db_session):
     created_second = ensure_control_bots(db, now=NOW)
     assert len(created_first) == 2
     assert len(created_second) == 0
+
+
+def test_cai_shared_batch_is_idempotent_and_liquidates_after_kickoff(db_session):
+    from backend.app.db.models.bot_center import BotCenterDecision
+    from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalLabTicket, CapitalMethodConfig
+
+    db = db_session
+    league, season = make_league(db)
+    bot, _, bot_ledger = create_bot(
+        db, name="CAI unificado", family="adaptive", strategy="original", band="principal",
+        capital_method="cai", capital_method_params={"profile": 1},
+        initial_capital_cents=30000, competition_scope="all", market_scope="all", now=NOW,
+    )
+    start_bot(db, bot.id, now=NOW)
+    capital_lab.capture_capital_lab_due(db, now=NOW, bankroll_modes=("cumulative",))
+    kickoff = NOW + timedelta(hours=2)
+    fixtures = [make_match(db, league, season, kickoff=kickoff) for _ in range(2)]
+    cut = NOW + timedelta(minutes=5)
+    for fixture in fixtures:
+        db.add(capture_for(fixture, captured_at=cut, decisions={
+            "original:principal": decision(probability=.83, price=1.65)}))
+    db.flush()
+    assert capture_bot_center_due(db, now=cut) == 2
+    capital_lab.capture_capital_lab_due(db, now=cut, bankroll_modes=("cumulative",))
+    assert capture_bot_center_due(db, now=cut) == 0
+    assert capital_lab.capture_capital_lab_due(db, now=cut, bankroll_modes=("cumulative",)) == 0
+    config_id = db.query(CapitalMethodConfig.id).filter_by(name="cai_equilibrada").scalar()
+    lab_ledger = db.query(CapitalLabLedger).filter_by(
+        method_config_id=config_id, strategy="original", band="principal", market_scope="all",
+    ).one()
+    bot_tickets = db.query(BotCenterDecision).filter_by(bot_id=bot.id).order_by(BotCenterDecision.match_id).all()
+    lab_tickets = db.query(CapitalLabTicket).filter_by(ledger_id=lab_ledger.id).order_by(CapitalLabTicket.match_id).all()
+    assert [t.stake_cents for t in bot_tickets] == [t.stake_cents for t in lab_tickets]
+    assert all(t.adaptive_audit["batch_size"] == 2 for t in lab_tickets)
+    assert bot_ledger.committed_cents == lab_ledger.committed_cents > 0
+    for fixture in fixtures:
+        fixture.status, fixture.home_goals, fixture.away_goals = "finished", 2, 0
+    db.flush()
+    assert settle_bot_center_due(db, now=kickoff) == 0
+    capital_lab.settle_capital_lab_due(db, now=kickoff)
+    assert lab_ledger.committed_cents == bot_ledger.committed_cents > 0
+    assert settle_bot_center_due(db, now=kickoff + timedelta(hours=3)) == 2
+    capital_lab.settle_capital_lab_due(db, now=kickoff + timedelta(hours=3))
+    assert bot_ledger.available_cents == lab_ledger.available_cents > 30000
+    assert bot_ledger.committed_cents == lab_ledger.committed_cents == 0

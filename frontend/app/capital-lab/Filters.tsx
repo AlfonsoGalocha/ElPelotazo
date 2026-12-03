@@ -28,6 +28,7 @@ const familyLabel: Record<string, string> = {
   fixed: "A · Importe fijo", percent: "B · Porcentaje del capital disponible", reinvestment: "C · Reinversión de beneficios",
   reserve: "D · Capital protegido", kelly: "E · Kelly fraccionado",
   optimal_fraction: "F · Capitalización Matemática Optimizada",
+  cai: "G · Capitalización Adaptativa Inteligente",
 };
 
 export default function Filters({filters, competitions, tab, customMethods}: {filters: CapitalFilters; competitions: Competition[]; tab: string; customMethods: string[]}) {
@@ -36,6 +37,8 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
   const [scope, setScope] = useState<CompetitionScope>(
     filters.scope === "experimental" || filters.scope === "all" ? filters.scope : "primary",
   );
+  const [method, setMethod] = useState(filters.method ?? "fijo_10");
+  const adaptive = METHOD_FAMILY[method] === "cai";
   const [period, setPeriod] = useState(filters.period ?? "season");
   const [competition, setCompetition] = useState(filters.competition ?? "");
   const [marketMode, setMarketMode] = useState(
@@ -59,7 +62,7 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
     <div className="capital-primary-filters">
       <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
         <span>Método de gestión</span>
-        <select name="method" defaultValue={filters.method ?? "fijo_10"} className="w-full bg-transparent">
+        <select name="method" value={method} onChange={event => setMethod(event.target.value)} className="w-full bg-transparent">
           {Object.entries(methodsByFamily).map(([family, names]) => <optgroup key={family} label={familyLabel[family]}>
             {names.map(name => <option key={name} value={name}>{METHOD_LABELS[name]}</option>)}
           </optgroup>)}
@@ -94,9 +97,10 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
       <label>Escenario<select name="mode" defaultValue={filters.mode ?? "historical"}>
         <option value="historical">Simulación histórica</option><option value="prospective">Seguimiento prospectivo</option>
       </select></label>
-      <label>Modo de banca<select name="bankroll_mode" defaultValue={filters.bankroll_mode ?? "cumulative"}>
+      {adaptive ? <><input type="hidden" name="bankroll_mode" value="cumulative"/>
+        <div>Modo de banca · Acumulado</div></> : <label>Modo de banca<select name="bankroll_mode" defaultValue={filters.bankroll_mode ?? "cumulative"}>
         <option value="cumulative">Acumulado</option><option value="per_round">Por jornada</option>
-      </select></label>
+      </select></label>}
 
       <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
         <span>Ámbito</span>

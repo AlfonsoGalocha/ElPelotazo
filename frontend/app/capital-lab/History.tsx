@@ -69,7 +69,14 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
                 <p>Prob. {rate(row.probability)} · Cuota {row.price?.toFixed(2)??"—"} · {row.bookmaker??"—"}</p>
                 <p>Capital al decidir {money(row.capital_before_cents)} · Posterior {money(row.capital_after_cents)}</p>
                 {row.settled_at && <p>Liquidada {formatMatchDateTime(row.settled_at)}</p>}
-                {row.reason && <p>{row.reason}</p>}
+                {row.adaptive ? <>
+                  <p>CAI {row.adaptive.profile} · {rate(row.adaptive.fraction)} de exposición · {money(row.stake_cents)}</p>
+                  <p>Probabilidad de la estrategia {rate(row.adaptive.p_prediction)} · adaptada {rate(row.adaptive.p_adapted)} · robusta {rate(row.adaptive.p_robust)}</p>
+                  <p>Amplitud de incertidumbre {rate(row.adaptive.uncertainty_width)} · lote de {row.adaptive.batch_size}</p>
+                  <p>Muestra previa {row.adaptive.history.n} · acierto {rate(row.adaptive.history.accuracy)} · ROI {rate(row.adaptive.history.roi)}</p>
+                  <p>Disponible {money(row.adaptive.available_cents)} · comprometido {money(row.adaptive.committed_cents)} · colchón {money(row.adaptive.cash_buffer_cents)}</p>
+                  <ul>{Object.entries(row.adaptive.recent).map(([window,p])=><li key={window}>Últimas {window} · {p.n} liquidadas · {rate(p.accuracy)} de acierto · ROI {rate(p.roi)}</li>)}</ul>
+                </> : row.reason && <p>{row.reason}</p>}
               </details></td>
             <td>{money(row.stake_cents)}</td><td className={outcome[1]}>{outcome[0]}</td>
             <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td><td>{money(row.capital_after_cents)}</td>

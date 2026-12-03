@@ -496,3 +496,25 @@ def test_compact_comparison_preserves_all_strategies_and_curves(db_session):
         detail = capital_lab.capital_lab_report(db, view="evolution", strategy=strategy, method="fijo_10")
         assert row == {"strategy": strategy, "method": "fijo_10", **detail["summary"]}
         assert report["comparison_curves"][strategy] == detail["chart_curve"]
+
+
+def test_adaptive_historical_waits_two_hours_and_preserves_audit(db_session):
+    db = db_session
+    league, season = make_league(db)
+    first = make_match(db, league, season, kickoff=NOW, status="finished", home_goals=2, away_goals=0)
+    second = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                        home_goals=2, away_goals=0)
+    third = make_match(db, league, season, kickoff=NOW + timedelta(hours=4), status="finished",
+                       home_goals=2, away_goals=0)
+    for match, capture in [(first, NOW - timedelta(hours=1)), (second, NOW + timedelta(minutes=10)),
+                           (third, NOW + timedelta(hours=3))]:
+        db.add(capture_for(match, captured_at=capture, decisions={
+            "original:principal": decision(probability=.85)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="cai", params={"profile": 1})
+    prior = {ticket["match_id"]: ticket for ticket in result.tickets}
+    assert prior[second.id]["adaptive"]["history"]["n"] == 0
+    assert prior[second.id]["adaptive"]["committed_cents"] == prior[first.id]["stake_cents"]
+    assert prior[third.id]["adaptive"]["history"]["n"] == 1
+    assert prior[first.id]["settled_at"] == (NOW + timedelta(hours=2)).isoformat() + "Z"
+    assert result.committed_cents == 0

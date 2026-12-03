@@ -153,6 +153,7 @@ class CapitalLabTicket(Base):
     stake_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     decision: Mapped[str] = mapped_column(String(16), nullable=False)  # "selected" | "abstained"
     reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    adaptive_audit: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # "real_time" | "hypothetical_sequential" -- ver capital_lab.py:_sequence_label.
     sequence_label: Mapped[str] = mapped_column(String(32), nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)

@@ -29,7 +29,7 @@ def catalog():
     existentes en los dos laboratorios."""
     return {
         "strategies": sorted(WEIGHTS), "bands": sorted(BANDS),
-        "capital_methods": [m for m in METHOD_SIZERS if m != "optimal_fraction"],
+        "capital_methods": [m for m in METHOD_SIZERS if m != "optimal_fraction"] + ["cai"],
         "capital_methods_restricted": ["optimal_fraction"],
         "competition_scopes": ["main", "experimental", "all", "individual"],
         "primary_competitions": list(PRIMARY_COMPETITIONS), "experimental_competitions": list(EXPERIMENTAL_COMPETITIONS),
@@ -237,6 +237,10 @@ def _decision_row(d, settlement, *, with_bot_id=False):
         "status": settlement.status if settlement else ("pending" if d.decision == "selected" else None),
         "profit_cents": settlement.profit_cents if settlement else None,
     }
+    audit = (d.capital_config_snapshot or {}).get("adaptive")
+    if audit:
+        row["adaptive"] = audit
+        row["settled_at"] = settlement.settled_at.isoformat() + "Z" if settlement else None
     if with_bot_id:
         row["bot_id"] = d.bot_id
     return row
