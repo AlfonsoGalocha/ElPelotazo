@@ -26,4 +26,3 @@ export default function CapitalSeries({sets}: {sets:CapitalSeriesInput[]}) {
     </ComposedChart></ResponsiveContainer>
   </div>;
 }
-
