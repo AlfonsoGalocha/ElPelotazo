@@ -702,6 +702,17 @@ def capture_experimental_strategies() -> None:
     typer.echo(f"[capture-experimental-strategies] {count} cortes registrados")
 
 
+@app.command("capture-fixed-strategy-bots")
+def capture_fixed_strategy_bots() -> None:
+    """Scan both scopes for fixed-stake cuts during the five-hour window."""
+    from backend.app.services.strategy_shadow import capture_strategy_due
+
+    with session_scope() as db:
+        count = capture_strategy_due(db, fixed_bots=True)
+        count += capture_strategy_due(db, experimental=True, fixed_bots=True)
+    typer.echo(f"[capture-fixed-strategy-bots] {count} cortes registrados")
+
+
 @app.command("capture-capital-lab")
 def capture_capital_lab() -> None:
     """Laboratorio de Capital: congela tickets de capital sobre las
@@ -726,9 +737,19 @@ def settle_capital_lab() -> None:
     typer.echo(f"[settle-capital-lab] {count} tickets liquidados")
 
 
+@app.command("refresh-lab-odds")
+def refresh_lab_odds() -> None:
+    from backend.app.services.bot_bankroll import refresh_imminent_odds
+    from backend.app.services.strategy_shadow import STRATEGY_CAPTURE_LEAD
+
+    with session_scope() as db:
+        refreshed = refresh_imminent_odds(db, horizon=STRATEGY_CAPTURE_LEAD)
+    typer.echo(f"[refresh-lab-odds] {sum(refreshed.values())} partidos actualizados")
+
+
 @app.command("capture-strategies")
 def capture_strategies() -> None:
-    """Archive prospective selections for fixtures entering the final hour."""
+    """Archive prospective selections for fixtures entering the five-hour window."""
     from backend.app.services.strategy_operations import run_strategy_scan
 
     count = run_strategy_scan()

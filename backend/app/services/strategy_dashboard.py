@@ -30,8 +30,11 @@ def selection_history(rows, stake_cents, options, *, export=False):
     market = options.get("market")
     sort = options.get("sort", "kickoff")
     page_size = options.get("page_size", 25)
+    kickoff_until = options.get("kickoff_until")
     results = []
     for row in rows:
+        if kickoff_until and row["kickoff"] > kickoff_until:
+            continue
         if market and row["market"] != market:
             continue
         if outcome and row["outcome"] != outcome and not (outcome == "pending" and row["outcome"] == "unverified"):
@@ -41,8 +44,15 @@ def selection_history(rows, stake_cents, options, *, export=False):
         result = {key: row.get(key) for key in HISTORY_FIELDS}
         result["profit_cents"] = ticket_profit(row, stake_cents)
         result["teams"] = row.get("teams", [])
+        result["observed_corners"] = row.get("observed_corners")
         results.append(result)
     results.sort(key=lambda row: (row["kickoff"], row["match_id"]), reverse=True)
+    win_streak = 0
+    for row in results:
+        if row["outcome"] == "lost":
+            break
+        if row["outcome"] == "won":
+            win_streak += 1
     results.sort(key=lambda row: (row[sort] is None, 0 if row[sort] is None else row[sort]))
     if options.get("direction", "desc") == "desc":
         present = [row for row in results if row[sort] is not None]
@@ -52,7 +62,7 @@ def selection_history(rows, stake_cents, options, *, export=False):
     page = min(options.get("page", 1), max(1, (total + page_size - 1) // page_size))
     start = (page - 1) * page_size
     return {"rows": results if export else results[start:start + page_size],
-            "total": total, "page": page, "page_size": page_size}
+            "total": total, "page": page, "page_size": page_size, "win_streak": win_streak}
 
 
 def history_csv(rows):

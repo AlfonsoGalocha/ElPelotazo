@@ -217,6 +217,39 @@ def bot_bankroll(trial: bool = False, live: bool = False, db: Session = Depends(
     return bot_report(db, trial=trial, include_live=live)
 
 
+@router.get("/bot-bankroll/fixed-strategies")
+def fixed_strategy_bots(db: Session = Depends(get_db)):
+    from datetime import timedelta
+
+    from backend.app.db.models.publication import FixedStrategyCapture
+    from backend.app.normalization.competitions import competition_scope_codes
+    from backend.app.services.strategy_operations import utc_now
+    from backend.app.services.strategy_shadow import FIXED_CAPTURE_DEADLINE, STRATEGY_CAPTURE_LEAD, FIXED_BAND, FIXED_STAKE_CENTS, FIXED_STRATEGIES, strategy_report
+
+    now = utc_now()
+    report = strategy_report(db, FIXED_BAND, scope="all", fixed_bots=True)
+    baseline = strategy_report(db, FIXED_BAND, scope="all", cohort="baseline", stake_cents=FIXED_STAKE_CENTS, history_limit=None)
+    report["baseline"] = {
+        "fixtures": baseline["fixtures"], "fixtures_by_league": baseline["fixtures_by_league"],
+        "strategies": {name: baseline["strategies"][name] for name in FIXED_STRATEGIES},
+        "history": [{**row, "decisions": {name: row["decisions"].get(name) for name in FIXED_STRATEGIES}}
+                    for row in baseline["history"] if any(row["decisions"].get(name) for name in FIXED_STRATEGIES)],
+    }
+    upcoming = db.query(Match).join(Competition).filter(
+        Competition.code.in_(competition_scope_codes("all")), Match.status == "scheduled",
+        Match.kickoff_utc > now, Match.kickoff_utc <= now + timedelta(days=7),
+        ~Match.id.in_(db.query(FixedStrategyCapture.match_id)),
+    ).order_by(Match.kickoff_utc, Match.id).limit(12).all()
+    report["next_windows"] = [
+        {"match_id": match.id, "match": f"{match.home_team.canonical_name} – {match.away_team.canonical_name}",
+         "kickoff": match.kickoff_utc.isoformat() + "Z",
+         "opens": (match.kickoff_utc - STRATEGY_CAPTURE_LEAD).isoformat() + "Z",
+         "deadline_passed": match.kickoff_utc - FIXED_CAPTURE_DEADLINE < now}
+        for match in upcoming
+    ]
+    return report
+
+
 @router.get("/bot-plan")
 def bot_plan():
     from backend.app.db.database import SessionLocal
@@ -251,7 +284,7 @@ def strategies(
     round_number: int | None = Query(None, ge=1, le=150),
     market: str | None = None, strategy: str | None = None,
     date_from: date | None = None, date_to: date | None = None,
-    view: Literal["results", "comparison", "evolution", "markets", "calibration", "export"] | None = None,
+    view: Literal["results", "comparison", "evolution", "markets", "calibration", "ranking", "export"] | None = None,
     focus: str | None = None,
     history_search: str = Query("", max_length=120),
     history_market: str | None = Query(None, max_length=100),
@@ -260,6 +293,7 @@ def strategies(
     history_direction: Literal["asc", "desc"] = "desc",
     history_page: int = Query(1, ge=1),
     history_size: int = Query(25),
+    history_preview: bool = False,
     db: Session = Depends(get_db),
 ):
     from backend.app.services.strategy_shadow import BANDS, WEIGHTS, strategy_report
@@ -277,7 +311,12 @@ def strategies(
         raise HTTPException(status_code=422, detail="Estrategia o tamaño de página desconocido")
     dashboard = {"view": view, "focus": focus, "search": history_search, "market": history_market,
                  "outcome": history_outcome, "sort": history_sort, "direction": history_direction,
-                 "page": history_page, "page_size": history_size} if view else None
+                 "page": history_page, "page_size": 7 if history_preview else history_size,
+                 "kickoff_until": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+                 if history_preview else None} if view else None
+    if view == "ranking":
+        return strategy_report(db, scope="all", cohort=cohort, period=period, round_number=round_number,
+                               date_from=date_from, date_to=date_to, dashboard=dashboard)
     selected = focus if view in ("results", "markets", "calibration", "export") else strategy
     report = strategy_report(db, band, competition, scope=scope, market=market, strategy=selected,
                              date_from=date_from, date_to=date_to, cohort=cohort, period=period, round_number=round_number,

@@ -9,7 +9,7 @@ export const labels: Record<string, string> = {
 };
 export const short = ["Original", "Corregida", "80/20", "65/35", "50/50", "35/65", "20/80", "Mercado"];
 export const tabs = {upcoming: "Próximos partidos", results: "Resultados", history: "Historial", comparison: "Comparativa", evolution: "Evolución",
-  markets: "Análisis por mercado", calibration: "Calibración", consensus: "Investigación de consenso"};
+  markets: "Análisis por mercado", calibration: "Calibración", consensus: "Investigación de consenso", ranking: "Mejores estrategias"};
 export type View = keyof typeof tabs;
 export type Search = StrategyFilters & {
   tab?: View; focus?: string; upcoming_page?: string; history_search?: string; history_market?: string; history_outcome?: string;
@@ -19,9 +19,9 @@ export type Search = StrategyFilters & {
 export type Ticket = {
   match_id: number; match: string; league: string; competition: string; kickoff: string; capture: string;
   market: string; probability: number; price: number; bookmaker: string; ev: number | null;
-  outcome: string; profit_cents: number | null; teams: {name: string; logo_url: string | null}[];
+  outcome: string; observed_corners?: number | null; profit_cents: number | null; teams: {name: string; logo_url: string | null}[];
 };
-export type HistoryPage = {rows: Ticket[]; total: number; page: number; page_size: number};
+export type HistoryPage = {rows: Ticket[]; total: number; page: number; page_size: number; win_streak?: number};
 export type Bucket = {low: number; high: number; n: number; wins: number; mean: number | null; frequency: number | null};
 export type Calibration = {n: number; date_blocks: number; brier: number | null; log_loss: number | null;
   ece: number | null; bins: Bucket[]};
@@ -60,7 +60,8 @@ export function reportQuery(search: Search, view: View | "export", focus: string
     date_from: period === "custom" ? search.date_from : undefined, date_to: period === "custom" ? search.date_to : undefined,
     history_search: search.history_search, history_market: search.history_market, history_outcome: search.history_outcome,
     history_sort: search.history_sort, history_direction: search.history_direction,
-    history_page: search.history_page, history_size: search.history_size, focus, view: view === "upcoming" || view === "consensus" ? "comparison" : view === "history" ? "results" : view};
+    history_page: search.history_page, history_size: search.history_size, history_preview: view === "results" ? "true" : undefined,
+    focus, view: view === "upcoming" || view === "consensus" ? "comparison" : view === "history" ? "results" : view};
   return {query: new URLSearchParams(Object.entries(values).filter((entry): entry is [string, string] =>
     typeof entry[1] === "string" && entry[1] !== "")), period};
 }

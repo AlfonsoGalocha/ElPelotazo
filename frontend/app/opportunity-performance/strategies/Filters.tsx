@@ -25,7 +25,7 @@ export default function Filters({filters, competitions, strategies, band, bands}
   const [competition, setCompetition] = useState(filters.competition ?? "");
   const available = competitions.filter(c => inCompetitionScope(c, scope));
   const options = (values: Record<string, string>) => Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
-  return <form action={route} className="lab-filters" aria-label="Filtros del Laboratorio">
+  return <form action={route} className={filters.tab === "ranking" ? "lab-filters lab-ranking-filters" : "lab-filters"} aria-label="Filtros del Laboratorio">
     {filters.tab && <input type="hidden" name="tab" value={filters.tab}/>}
     {filters.focus && <input type="hidden" name="focus" value={filters.focus}/>}
     {filters.cohort && <input type="hidden" name="cohort" value={filters.cohort}/>}

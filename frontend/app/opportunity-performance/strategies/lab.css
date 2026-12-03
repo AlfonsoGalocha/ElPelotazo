@@ -44,8 +44,14 @@ body:has(.lab-shell) aside a[aria-current="page"] svg {color:#eddcff}
 .lab-panel {min-width:0;display:flex;flex-direction:column;min-height:402px;border:1px solid #5b497d;border-radius:15px;background:radial-gradient(ellipse at top,#3825539c,transparent 70%),linear-gradient(145deg,#191a33,#111426);overflow:hidden}
 .lab-panel h2 {display:flex;align-items:center;gap:10px;padding:14px 17px;border-bottom:1px solid #413759;font-size:clamp(17px,1.2vw,24px);font-weight:680;line-height:1.2}
 .lab-panel h2 svg {width:24px;height:24px;color:#d3bee9;flex:none}
+.lab-win-streak {display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:999px;background:#ff923522;color:#ffb36b;font-size:.75em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lab-panel h2 .lab-win-streak svg {width:1em;height:1em;color:inherit;fill:#ff923540}
 .lab-panel footer {margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 15px;border-top:1px solid #413759;font-size:12px;color:#cbd0e1}
 .lab-panel footer a {display:inline-flex;align-items:center;gap:7px;border:1px solid #6f5599;border-radius:8px;background:#282044;padding:8px 10px;color:#f1e8ff}
+.lab-panel footer {flex-wrap:wrap}
+.lab-panel footer > a {margin-left:auto}
+.lab-panel-pages {display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lab-panel footer .lab-panel-pages a {padding:6px}
 .lab-panel footer svg {width:16px;height:16px;flex:none}
 .lab-picks {margin:0 14px;padding:0}
 .lab-picks li+li,.lab-history-preview tbody tr+tr {border-top:1px solid #34314c}
@@ -91,3 +97,12 @@ body:has(.lab-shell) aside a[aria-current="page"] svg {color:#eddcff}
 @media(max-width:680px) {
   .lab-hero::before {background-size:auto 155%;mask-image:linear-gradient(90deg,transparent 23%,#000 92%)}
 }
+
+.lab-overview .lab-history-scroll {max-height:26rem;overflow:auto;scrollbar-width:thin}
+.lab-overview .lab-history-scroll:focus-visible {outline:2px solid #a78bfa;outline-offset:-2px}
+@media(min-width:681px) {
+  .lab-overview .lab-history-scroll thead {position:sticky;top:0;background:#241d39;z-index:1}
+}
+
+.lab-ranking-filters .lab-field:has(select:not([name="period"])) {display:none}
+.lab-ranking-filters .lab-filter-grid {grid-template-columns:minmax(0,240px) auto auto;justify-content:start}

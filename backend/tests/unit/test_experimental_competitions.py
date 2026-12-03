@@ -29,7 +29,7 @@ def test_experimental_fixture_is_visible_only_in_its_scope_and_never_in_official
     db.add_all([*teams, season, version])
     db.flush()
     match = Match(provider="test", provider_id="experimental-isolation", competition_id=competition_id,
-                  season_id=season.id, kickoff_utc=now + dt.timedelta(minutes=10), home_team_id=teams[0].id,
+                  season_id=season.id, kickoff_utc=now + dt.timedelta(hours=5), home_team_id=teams[0].id,
                   away_team_id=teams[1].id, status="scheduled")
     db.add(match)
     db.flush()
@@ -58,11 +58,16 @@ def test_experimental_fixture_is_visible_only_in_its_scope_and_never_in_official
 
     from backend.app.services.strategy_operations import operations_report
 
-    assert operations_report(db, now, scope="experimental")["upcoming"][0]["reason"] == "pending_analysis"
+    upcoming = operations_report(db, now, scope="experimental")["upcoming"][0]
+    assert upcoming["reason"] == "pending_analysis"
+    assert upcoming["window_opens"] == now.isoformat() + "Z"
+    assert capture_strategy_due(db, now - dt.timedelta(seconds=1), experimental=True) == 0
     preview = capture_strategy_due(db, now, experimental=True, preview_match_ids=[match.id])[match.id]
     assert preview["predictions"] == 1 and len(preview["decision_reasons"]) == 48
     assert db.get(StrategyCapture, match.id) is None
     assert capture_strategy_due(db, now) == 0
+    assert capture_strategy_due(db, now, experimental=True) == 0
+    now = match.kickoff_utc - dt.timedelta(minutes=10)
     assert capture_strategy_due(db, now, experimental=True) == 1
     saved = db.get(StrategyCapture, match.id)
     assert saved.captured_at < match.kickoff_utc

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import {ArrowRight, CalendarDays, Coins, Flag, FlaskConical, Layers3, Target, TrendingUp} from "lucide-react";
+import {ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Coins, Flag, Flame, FlaskConical, Layers3, Target, TrendingUp} from "lucide-react";
 import CompetitionBadge from "@/components/CompetitionBadge";
 import TeamLogo from "@/components/TeamLogo";
 import {getMatch, type ShadowEconomics} from "@/lib/api";
@@ -46,19 +46,37 @@ function Crests({teams}: {teams: {name: string; logo_url: string | null}[]}) {
 }
 const teamsFor = (match?: Match) => match ? [match.home_team, match.away_team].map(team => ({name: team.canonical_name, logo_url: team.logo_url})) : [];
 
+function PanelPages({page, size, total, search, parameter}: {
+  page: number; size: number; total: number; search: Search; parameter: "upcoming_page" | "history_page";
+}) {
+  if (!total) return null;
+  const name = parameter === "upcoming_page" ? "próximas selecciones" : "historial de selecciones";
+  const pageUrl = (target: number) => url({...search, tab: "results", [parameter]: String(target)});
+  return <nav className="lab-panel-pages" aria-label={`Paginación de ${name}`}>
+    {page > 1 && <Link href={pageUrl(page - 1)} scroll={false} prefetch={false} aria-label={`Página anterior de ${name}`}><ChevronLeft aria-hidden/></Link>}
+    <span>{(page - 1) * size + 1}–{Math.min(page * size, total)} de {total}</span>
+    {page * size < total && <Link href={pageUrl(page + 1)} scroll={false} prefetch={false} aria-label={`Página siguiente de ${name}`}><ChevronRight aria-hidden/></Link>}
+  </nav>;
+}
+
 export default async function ResultsOverview({report, stats, focus, search, competitions}: {
   report: Dashboard; stats: ShadowEconomics; focus: string; search: Search; competitions: Competition[];
 }) {
   const upcoming = (report.upcoming ?? []).filter(row => row.kickoff && Date.parse(row.kickoff) > Date.now() && row.decisions[focus])
     .sort((a, b) => Date.parse(a.kickoff!) - Date.parse(b.kickoff!));
-  const picks = upcoming.slice(0, 5);
-  const upcomingIds = new Set(upcoming.map(row => row.match_id));
-  const history = (report.selection_history?.rows ?? []).filter(row => !upcomingIds.has(row.match_id)).slice(0, 5);
+  const upcomingSize = 5;
+  const requestedPage = Number.parseInt(search.upcoming_page ?? "", 10) || 1;
+  const upcomingPage = Math.max(1, Math.min(requestedPage, Math.ceil(upcoming.length / upcomingSize)));
+  const picks = upcoming.slice((upcomingPage - 1) * upcomingSize, upcomingPage * upcomingSize);
+  const historyPage = report.selection_history;
+  const history = historyPage?.rows ?? [];
   const matches = new Map(await Promise.all([...new Set([...picks, ...history].map(row => row.match_id))].map(async id =>
     [id, await getMatch(id).catch(() => undefined)] as const)));
   const historyUrl = url({...search, tab: "history", history_page: undefined});
   const upcomingUrl = url({...search, tab: "upcoming", upcoming_page: undefined});
   const historyTotal = report.selection_history?.total ?? stats.selections;
+  const winStreak = report.selection_history?.win_streak ?? 0;
+  const streakLabel = `${winStreak} aciertos seguidos por fecha de partido`;
   return <div className="lab-overview">
     <Summary stats={stats} focus={focus}/>
     <div className="lab-panels">
@@ -77,27 +95,34 @@ export default async function ResultsOverview({report, stats, focus, search, com
           </Link></li>;
         })}</ul> : <div className="lab-empty"><CalendarDays aria-hidden/><p>Sin próximas selecciones confirmadas</p>
           <span>Por ahora, esta estrategia no tiene selecciones capturadas para los filtros activos.</span></div>}
-        <footer><span>{upcoming.length > picks.length ? `Mostrando ${picks.length} de ${upcoming.length}` : "Ventana desde 5 h antes del inicio"}</span>
+        <footer>{!upcoming.length && <span>Ventana desde 5 h antes del inicio</span>}
+          <PanelPages page={upcomingPage} size={upcomingSize} total={upcoming.length} search={search} parameter="upcoming_page"/>
           <Link href={upcomingUrl} prefetch={false}>Ver próximos partidos <ArrowRight aria-hidden/></Link></footer>
       </section>
       <section className="lab-panel">
-        <h2><Flag aria-hidden/>Historial de selecciones ({historyTotal})</h2>
-        {history.length ? <div className="lab-history-preview">
+        <h2><Flag aria-hidden/>Historial de selecciones ({historyTotal})
+          {winStreak >= 2 && <span className="lab-win-streak" title={streakLabel}>
+            <Flame aria-hidden/><span aria-hidden>{winStreak}</span><span className="sr-only">{streakLabel}</span>
+          </span>}
+        </h2>
+        {history.length ? <div className="lab-history-preview lab-history-scroll" tabIndex={0} role="region" aria-label="Desplazar historial de selecciones">
           <table><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
           <tbody>{history.map(row => {
             const result = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
             const match = matches.get(row.match_id);
             const score = match?.status === "finished" && match.home_goals != null && match.away_goals != null ? ` · ${match.home_goals}–${match.away_goals}` : "";
+            const corners = row.market.startsWith("corners_") && row.observed_corners != null
+              ? ` · ${row.observed_corners} córners` : "";
             return <tr key={row.match_id}>
               <td><time dateTime={row.kickoff}>{shortDate(row.kickoff)}</time></td>
               <td><Link href={`/matches/${row.match_id}`} prefetch={false} className="lab-match"><Crests teams={row.teams}/><div><strong>{row.match}</strong>
-                <small className={result[1]}>{result[0]}{score}</small></div></Link></td>
+                <small className={result[1]}>{result[0]}{score}{corners}</small></div></Link></td>
               <td>{market(row.market)}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
               <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
             </tr>;
           })}</tbody></table>
         </div> : <div className="lab-empty"><Flag aria-hidden/><p>Sin selecciones en este periodo</p><span>Prueba otro periodo, mercado o rango de cuota.</span></div>}
-        <footer><span>Mostrando {history.length} de {historyTotal} selecciones</span>
+        <footer>{historyPage && <PanelPages page={historyPage.page} size={historyPage.page_size} total={historyTotal} search={search} parameter="history_page"/>}
           <Link href={historyUrl} prefetch={false}>Ver historial completo <ArrowRight aria-hidden/></Link></footer>
       </section>
     </div>

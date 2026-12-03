@@ -3,6 +3,7 @@
 import Link from "next/link";
 import {useEffect, useRef, useState} from "react";
 import {ArrowUpRight, Grid3X3} from "lucide-react";
+import ScenarioTable from "./ScenarioTable";
 import {scenarioQuery, useScenarios, type Scenario} from "./scenarios";
 import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, url,
   type CapitalSummary, type Search} from "./dashboard";
@@ -55,6 +56,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
 }) {
   const [perspective,setPerspective]=useState<keyof typeof perspectives>("method_band");
   const [metric,setMetric]=useState("profit");
+  const [showTable,setShowTable]=useState(false);
   const [visible,setVisible]=useState(false);
   const [tooltip,setTooltip]=useState<Scenario | null>(null);
   const matrix=useRef<HTMLElement>(null);
@@ -93,7 +95,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
   const supportsRisk=search.mode!=="prospective" && search.bankroll_mode!=="per_round" &&
     search.period!=="round" && !search.date_from && !search.date_to;
   const riskKey=scenarioQuery(search,selection,"risk");
-  const risk=useScenarios(supportsRisk && metric==="risk" ? [riskKey] : [])[riskKey];
+  const risk=useScenarios(supportsRisk && !showTable && metric==="risk" ? [riskKey] : [])[riskKey];
   const cellValue=(summary:CapitalSummary):number|null => summary.sample_size ? metrics[metric].value(summary) : null;
   const scale=Math.max(1,...matrixCells.flat().map(cell=>{
     const summary=getSummary(cell);
@@ -107,9 +109,13 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
   const failed=matrixCells.flat().some(cell=>results[cell.query]===null);
   return <div className="capital-matrix-grid">
     <section ref={matrix} className="capital-workbench-panel">
-      <div className="capital-panel-heading"><h2><Grid3X3 size={18} aria-hidden/> Matriz de rendimiento</h2>
-        <label>Métrica <select value={metric} onChange={event=>setMetric(event.target.value)}>{Object.entries(metrics).filter(([key])=>key!=="risk" || supportsRisk).map(([key,item])=>
-          <option key={key} value={key}>{item.label}</option>)}</select></label>
+      <div className="capital-panel-heading"><h2><Grid3X3 size={18} aria-hidden/> {showTable ? "Resumen de escenarios" : "Matriz de rendimiento"}</h2>
+        {!showTable && <label>Métrica <select value={metric} onChange={event=>setMetric(event.target.value)}>{Object.entries(metrics).filter(([key])=>key!=="risk" || supportsRisk).map(([key,item])=>
+          <option key={key} value={key}>{item.label}</option>)}</select></label>}
+      </div>
+      <div className="capital-perspectives" aria-label="Formato de resultados">
+        <button type="button" aria-pressed={!showTable} onClick={()=>setShowTable(false)}>Mapa de calor</button>
+        <button type="button" aria-pressed={showTable} onClick={()=>setShowTable(true)}>Tabla de escenarios</button>
       </div>
       <div className="capital-perspectives" aria-label="Perspectiva de la matriz">
         {(Object.entries(perspectives) as [keyof typeof perspectives,string][]).map(([key,label])=><button type="button"
@@ -117,8 +123,11 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
       </div>
       <p className="capital-note">{perspective==="method_band" ? STRATEGY_LABELS[selection.strategy] :
         perspective==="strategy_band" ? methodLabel(selection.method) : bandLabel(selection.band)} · Cada celda es un escenario independiente.
-        {metric==="risk" && " La simulación se carga para la celda seleccionada."}
+        {!showTable && metric==="risk" && " La simulación se carga para la celda seleccionada."}
         {failed && " Hay consultas que no pudieron completarse."}</p>
+      {showTable ? <ScenarioTable selected={selection} onSelect={onSelect} rows={matrixCells.flat().map(cell=>({
+        scenario:cell.scenario,summary:getSummary(cell),loading:results[cell.query]===undefined,
+      }))}/> : <>
       <div className="capital-table-scroll" tabIndex={0} role="region" aria-label="Matriz de rendimiento">
         <table className="capital-data-table capital-heatmap"><thead><tr>
           <th scope="col">{perspective==="method_band" ? "Método" : "Estrategia"}</th>
@@ -151,6 +160,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
             {" · "}{hovered.abstained} abstenciones · {hovered.sample_size} liquidadas · Caída {money(hovered.max_drawdown_cents)}</p> :
             <p>Sin datos para esta celda o consulta en curso.</p>}</> : <p>Pasa el cursor o enfoca una celda para consultar sus métricas.</p>}
       </div>
+      </>}
     </section>
     <Detail key={identity(selection)} selection={selection} summary={detail} search={search}/>
   </div>;

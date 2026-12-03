@@ -78,6 +78,16 @@ class StrategyCapture(Base):
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
+class FixedStrategyCapture(Base):
+    """Independent early cuts shared by the two fixed-stake simulations."""
+
+    __tablename__ = "fixed_strategy_captures"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    captured_at = mapped_column(DateTime, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 class StrategyScan(Base):
     """Durable observations of automatic laboratory scans."""
 

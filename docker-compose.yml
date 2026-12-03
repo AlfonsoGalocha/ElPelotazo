@@ -183,13 +183,17 @@ services:
         (while true; do
           timeout 300 football-edge refresh-recent-results || echo "[scheduler] fallo o tiempo agotado: resultados recientes";
           timeout 600 football-edge archive-forecasts || echo "[scheduler] fallo o tiempo agotado: archivo de previsiones";
-          timeout 600 football-edge bot-decision --trial --continuous --refresh-odds || echo "[scheduler] fallo o tiempo agotado: banca virtual";
+          timeout 600 football-edge refresh-lab-odds || echo "[scheduler] fallo o tiempo agotado: cuotas prepartido";
           timeout 600 football-edge capture-strategies || echo "[scheduler] fallo o tiempo agotado: corte de estrategias";
           timeout 600 football-edge capture-selector-decisions || echo "[scheduler] fallo o tiempo agotado: aprendizaje del selector";
           timeout 600 football-edge publish-upcoming || echo "[scheduler] fallo o tiempo agotado: corte prepartido";
           free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
           if [ "$$free_mb" -lt 5000 ]; then echo "[scheduler] AVISO: solo $${free_mb} MB libres en disco"; fi;
           sleep 600;
+        done) &
+        (while true; do
+          timeout 120 football-edge capture-fixed-strategy-bots || echo "[scheduler] fallo captura de los dos bots";
+          sleep 300;
         done) &
         (while true; do
           timeout 300 football-edge capture-capital-lab || echo "[scheduler] fallo captura Laboratorio de Capital";

@@ -52,3 +52,19 @@ def test_reliability_uses_each_settled_ticket_once_at_band_boundaries():
     assert report["bins"][-1]["wins"] == 2
     assert 0 < report["ece"] < 1
     assert selection_calibration([], _probability_metrics)["ece"] is None
+
+
+def test_win_streak_is_chronological_and_independent_of_sort_and_pagination():
+    tickets = [ticket(1), ticket(2, outcome="lost"), ticket(3), ticket(4, outcome="void"),
+               ticket(5), ticket(6, outcome="pending"), ticket(7, outcome="unverified")]
+    options = {"sort": "kickoff", "direction": "asc", "page_size": 1}
+    assert selection_history(tickets, 1000, options)["win_streak"] == 2
+    assert selection_history(tickets + [ticket(8, outcome="lost")], 1000, options)["win_streak"] == 0
+
+
+def test_preview_pages_only_started_matches():
+    tickets = [ticket(number) for number in range(1, 13)]
+    options = {"kickoff_until": tickets[10]["kickoff"], "page_size": 5}
+    pages = [selection_history(tickets, 1000, {**options, "page": page}) for page in (1, 2, 3)]
+    assert [page["total"] for page in pages] == [11, 11, 11]
+    assert [row["match_id"] for page in pages for row in page["rows"]] == list(range(11, 0, -1))

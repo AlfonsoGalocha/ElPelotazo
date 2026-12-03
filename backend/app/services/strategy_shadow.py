@@ -16,7 +16,7 @@ from backend.app.config.settings import get_settings
 from backend.app.db.models.core import Competition
 from backend.app.db.models.matches import Match, MatchOdds
 from backend.app.db.models.modeling import ModelVersion, Prediction
-from backend.app.db.models.publication import StrategyCapture
+from backend.app.db.models.publication import FixedStrategyCapture, StrategyCapture
 from backend.app.models.calibration.coherent import RESULT, corrected_forecasts
 from backend.app.normalization.bookmakers import is_excluded_bookmaker
 from backend.app.prediction.anomaly import CONTRADICTION, HIGH_UNCERTAINTY, LOW_RELIABILITY, compute_anomaly_flags
@@ -39,8 +39,12 @@ BANDS = {"principal": (1.35, 1.90), "1.20-1.34": (1.20, 1.35), "1.35-1.50": (1.3
 LEAGUES = PRIMARY_COMPETITIONS
 # v2-2: quote currency follows the last confirmed download (as in the ranking), not the origin stamp.
 SCHEMA_VERSION = "shadow-v2-2"
-STRATEGY_CAPTURE_LEAD = dt.timedelta(hours=1)
 # Midnight in Madrid after 29 November 2026, expressed as naive UTC.
+FIXED_STRATEGIES = ("original", "corregida")
+FIXED_BAND = "1.35-1.50"
+FIXED_STAKE_CENTS = 10000
+FIXED_CAPTURE_DEADLINE = dt.timedelta(minutes=15)
+STRATEGY_CAPTURE_LEAD = dt.timedelta(hours=5)
 PROSPECTIVE_CUTOFF = dt.datetime(2026, 11, 29, 23)
 
 
@@ -116,7 +120,7 @@ def choose(candidates, strategy, band, minimum):
     return {**record, "probability": probability, "ev": ev_plus_one-1, "score": score}
 
 
-def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, preview_decisions=False):
+def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, fixed_bots=False, preview_decisions=False):
     from backend.app.services.model_service import load_model_artifact
     from backend.app.services.prediction_service import (
         ALL_MARKET_TO_ODDS_LOOKUP as lookup, _market_line_and_selection, score_api_candidate, score_champions_candidate, shadow_result_forecasts,
@@ -151,7 +155,13 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         Competition.code.in_(EXPERIMENTAL_COMPETITIONS if experimental else LEAGUES), Match.status == "scheduled",
         Match.kickoff_utc > cutoff,
     )
-    if preview_match_ids is None:
+    capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
+    if fixed_bots:
+        due = due.filter(
+            Match.kickoff_utc >= cutoff + FIXED_CAPTURE_DEADLINE, Match.kickoff_utc <= cutoff + STRATEGY_CAPTURE_LEAD,
+            ~Match.id.in_(db.query(FixedStrategyCapture.match_id)),
+        )
+    elif preview_match_ids is None:
         due = due.filter(Match.kickoff_utc <= cutoff + STRATEGY_CAPTURE_LEAD,
                          ~Match.id.in_(db.query(StrategyCapture.match_id)))
     else:
@@ -269,8 +279,9 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         for row in sorted(candidates, key=lambda r: (-r["price"], r["quote_id"])):
             if row["reference"] and in_band(row["price"], "principal"):
                 common.setdefault(row["market"], row)
+        strategies, bands = (FIXED_STRATEGIES, (FIXED_BAND,)) if fixed_bots else (WEIGHTS, BANDS)
         decisions = {f"{strategy}:{band}": choose(candidates, strategy, band, minimum)
-                     for strategy in WEIGHTS for band in BANDS}
+                     for strategy in strategies for band in bands}
         passes = {
             key: ("selected" if selected else ("no_prediction" if not predictions else
                   "no_valid_quotes" if not candidates else
@@ -288,14 +299,20 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
             if preview_decisions:
                 previews[match.id]["decisions"] = decisions
             continue
-        # Give the regular refresh another chance when its inputs are absent.
-        if reason in ("no_prediction", "no_valid_quotes") and match.kickoff_utc-cutoff > dt.timedelta(minutes=15):
+        # Retry missing inputs until the last scan that can meet the publication deadline.
+        wait_until = FIXED_CAPTURE_DEADLINE + dt.timedelta(minutes=5) if fixed_bots else dt.timedelta(minutes=15)
+        if reason in ("no_prediction", "no_valid_quotes") and match.kickoff_utc - cutoff > wait_until:
             continue
+        captured_at = cutoff
+        if fixed_bots:
+            captured_at = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+            if match.kickoff_utc - captured_at < FIXED_CAPTURE_DEADLINE:
+                continue
         # Guard a long-running capture that crossed kickoff after querying the fixtures.
         if (now is None and dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) >= match.kickoff_utc):
             continue
         research = {}
-        if experimental:
+        if experimental and not fixed_bots:
             from backend.app.services.bot_bankroll import INITIAL_CENTS, evaluate_cut
             from backend.app.services.evaluation_service import market_track_records_with_provenance
 
@@ -311,14 +328,14 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
             }}
             if now is None and dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) >= match.kickoff_utc:
                 continue
-        result = db.execute(insert(StrategyCapture).values(
-            match_id=match.id, captured_at=cutoff,
+        result = db.execute(insert(capture_model).values(
+            match_id=match.id, captured_at=captured_at,
             payload={"version": SCHEMA_VERSION, "scheduled_kickoff": match.kickoff_utc.isoformat(),
                      "minimum": minimum, "max_age_minutes": max_age, "universe": len(predictions),
                      "candidate_count": len(candidates), "bands": BANDS, "reason": reason,
                      "blocked_by_quality_gate": sorted(blocked_markets),
                      "common": list(common.values()), "decisions": decisions, "decision_reasons": passes, **research},
-        ).on_conflict_do_nothing(index_elements=["match_id"]).returning(StrategyCapture.match_id))
+        ).on_conflict_do_nothing(index_elements=["match_id"]).returning(capture_model.match_id))
         captured += result.scalar_one_or_none() is not None
     return captured if preview_match_ids is None else previews
 
@@ -438,11 +455,12 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, dashboard=None, capital_history=False):
-    stake_cents = 1000
-    query = db.query(StrategyCapture, Match, observed_corner_total()).join(
-        Match, Match.id == StrategyCapture.match_id,
-    ).filter(StrategyCapture.captured_at < Match.kickoff_utc)
+                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False):
+    capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
+    stake_cents = stake_cents if stake_cents is not None else FIXED_STAKE_CENTS if fixed_bots else 1000
+    query = db.query(capture_model, Match, observed_corner_total()).join(
+        Match, Match.id == capture_model.match_id,
+    ).filter(capture_model.captured_at < Match.kickoff_utc)
     visible = set(competition_scope_codes(scope))
     query = query.join(Competition).filter(Competition.code.in_(visible))
     if cohort == "baseline":
@@ -464,7 +482,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         query = query.filter(Match.kickoff_utc >= date_from)
     if date_to:
         query = query.filter(Match.kickoff_utc < date_to + dt.timedelta(days=1))
-    strategies = (strategy,) if strategy else tuple(WEIGHTS)
+    strategies = (strategy,) if strategy else FIXED_STRATEGIES if fixed_bots else tuple(WEIGHTS)
     if dashboard or capital_history:
         query = query.options(joinedload(Match.home_team), joinedload(Match.away_team),
                               joinedload(Match.competition), joinedload(Match.statistics))
@@ -482,6 +500,10 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     quality_by_league = defaultdict(list)
     history = []
     fixture_counts = defaultdict(int)
+    if view == "ranking":
+        configurations = {(name, key, variant): {"wins": 0, "losses": 0, "profit_cents": 0}
+                          for name in strategies for key in BANDS for variant in ("all", "no_corners", "only_corners")}
+
     for capture, match, corners in captures:
         if not capital_history:
             fixture_counts[match.competition.code] += 1
@@ -498,6 +520,25 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             settled = selection_outcome(market, match.home_goals, match.away_goals, corners)
             return "unverified" if settled is None else "won" if settled else "lost"
 
+        if view == "ranking":
+            if match.status != "finished":
+                continue
+            for name in strategies:
+                for key in BANDS:
+                    row = capture.payload["decisions"].get(f"{name}:{key}")
+                    if not row:
+                        continue
+                    result = outcome(row["market"])
+                    if result not in ("won", "lost"):
+                        continue
+                    profit = ticket_profit({**row, "outcome": result}, stake_cents)
+                    variant = "only_corners" if market_in_variant(row["market"], "only_corners") else "no_corners"
+                    for group in ("all", variant):
+                        counts = configurations[name, key, group]
+                        counts["wins" if result == "won" else "losses"] += 1
+                        counts["profit_cents"] += profit
+            continue
+
         label = f"{match.home_team.canonical_name} – {match.away_team.canonical_name}"
         fixture = {"match_id": match.id, "match": label, "league": match.competition.code,
                    "kickoff": match.kickoff_utc.isoformat()+"Z", "capture": capture.captured_at.isoformat()+"Z"}
@@ -505,6 +546,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             fixture["quality_gate_blocked"] = capture.payload.get("blocked_by_quality_gate")
         if view in ("results", "evolution", "export"):
             fixture["competition"] = match.competition.name
+        if view == "results" and match.status == "finished":
+            fixture["observed_corners"] = corners
         if view in ("results", "export"):
             fixture["teams"] = [{"name": team.canonical_name, "logo_url": team.logo_url}
                                 for team in (match.home_team, match.away_team)]
@@ -532,6 +575,17 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                     observation = (row["probabilities"][name], result == "won", fixture["kickoff"])
                     comparisons[name].append(observation)
                     quality_by_league[name, match.competition.code].append(observation)
+
+    if view == "ranking":
+        rows = []
+        for (name, key, variant), counts in configurations.items():
+            settled = counts["wins"] + counts["losses"]
+            if settled:
+                rows.append({"strategy": name, "band": key, "variant": variant, **counts,
+                             "settled": settled, "accuracy": counts["wins"] / settled,
+                             "roi": counts["profit_cents"] / (stake_cents * settled)})
+        rows.sort(key=lambda row: (-row["accuracy"], -row["settled"], -row["profit_cents"]))
+        return {"ranking": rows, "configuration_count": len(configurations), "stake_cents": stake_cents}
 
     if capital_history:
         return {"history": history[::-1]}
@@ -602,5 +656,5 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                        (b for b in list(BANDS)[1:-1] if in_band(r["price"], b)), "other"))}
             for name in strategies
         },
-        "history": [] if dashboard else history[-60:][::-1],
+        "history": [] if dashboard else history[::-1] if history_limit is None else history[-history_limit:][::-1],
     }

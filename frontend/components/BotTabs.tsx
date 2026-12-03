@@ -4,8 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const TABS = [
-  { href: "/bot-bankroll", label: "Banca" },
-  { href: "/bot-bankroll/plan", label: "Próximas decisiones" },
+  { href: "/bot-bankroll", label: "Dos bots" },
+  { href: "/bot-bankroll/plan", label: "Historial anterior" },
 ];
 
 export default function BotTabs() {
