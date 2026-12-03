@@ -4,10 +4,9 @@ export const tabs = {
   supervisor: "Supervisor", elite: "Élite", evolution: "Evolución", history: "Histórico",
 } as const;
 export type View = keyof typeof tabs;
-// Fase 5 todavia no esta implementada -- nunca se inventan datos para
-// rellenarla, se muestra un estado vacio honesto (ver page.tsx). Arena
-// (Fase 3) y Supervisor/Élite (Fase 4) ya tienen datos reales.
-export const PENDING_VIEWS: View[] = ["evolution"];
+// Las 5 fases del encargo original ya estan implementadas -- ninguna
+// pestana muestra datos inventados en ninguna vista.
+export const PENDING_VIEWS: View[] = [];
 
 export const STRATEGY_LABELS: Record<string, string> = {
   original: "Modelo original", corregida: "Calibración corregida", mixta_80_20: "Mezcla 80/20",
@@ -114,6 +113,29 @@ export type SupervisorRow = {
   deterioration_z: number | null; simulated_loss_probability: number | null; reason?: string;
 };
 export type SupervisorPage = {total: number; page: number; page_size: number; rows: SupervisorRow[]};
+
+export const CHAMPION_STATUS_LABELS: Record<string, string> = {
+  crowned: "Coronado", vacated: "Vacante", unchanged: "Sin cambios",
+};
+export type ChallengerConsidered = {
+  bot_id: number; state: string; evidence_score: number | null; sustained_days: number; eligible: boolean;
+  reason_not_promoted: string | null;
+};
+export type ChampionRow = {
+  category: string; decided_at: string; bot_id: number | null; bot_name?: string | null;
+  previous_champion_bot_id: number | null; status: string; reason: string;
+  considered_challengers: ChallengerConsidered[]; evaluation_window_start: string; evaluation_window_end: string;
+};
+
+export const EVOLUTION_STATUS_LABELS: Record<string, string> = {
+  proposed: "Propuesta", approved: "Aprobada", rejected: "Rechazada", superseded: "Sustituida",
+};
+export type EvolutionProposalRow = {
+  id: number; parent_bot_id: number; proposed_at: string; parameter_diff: Record<string, unknown>;
+  justification: string; data_snapshot: Record<string, unknown>; status: string; reviewed_at: string | null;
+  reviewed_by: string | null; review_note: string | null; child_bot_id: number | null;
+};
+export type LineageLink = {bot_id: number; name: string; generation: number; parent_bot_id: number | null};
 
 const eur = new Intl.NumberFormat("es-ES", {style: "currency", currency: "EUR"});
 const pct = new Intl.NumberFormat("es-ES", {style: "percent", maximumFractionDigits: 1});

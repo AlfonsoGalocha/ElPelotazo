@@ -817,6 +817,35 @@ def run_bot_supervisor() -> None:
     typer.echo(f"[run-bot-supervisor] {evaluated} bots evaluados, {new_milestones} hitos nuevos, {elapsed:.2f}s")
 
 
+@app.command("run-bot-champions")
+def run_bot_champions() -> None:
+    """Centro de Bots (Fase 5): evalua Campeon-Aspirante por categoria --
+    nunca sustituye un campeon por una sola jornada (solo mira el ultimo
+    estado del Supervisor, y exige que un aspirante sostenga su evidencia
+    durante `CHALLENGE_MIN_DAYS` antes de poder coronarse)."""
+    from backend.app.services.bot_center_champion import run_champion_evaluation
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = run_champion_evaluation(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[run-bot-champions] {count} categorias evaluadas, {elapsed:.2f}s")
+
+
+@app.command("propose-bot-evolution")
+def propose_bot_evolution() -> None:
+    """Centro de Bots (Fase 5): propone variantes experimentales de un
+    solo parametro a partir de bots elite/candidato_elite -- nunca muta el
+    bot padre, nunca busqueda combinatoria."""
+    from backend.app.services.bot_center_evolution import propose_evolution_variants
+
+    started = time.monotonic()
+    with session_scope() as db:
+        proposals = propose_evolution_variants(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[propose-bot-evolution] {len(proposals)} propuestas nuevas, {elapsed:.2f}s")
+
+
 @app.command("activate-bot-catalog")
 def activate_bot_catalog(
     strategy: str = typer.Option(None, help="Filtra por estrategia (p.ej. 'original')."),

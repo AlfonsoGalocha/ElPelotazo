@@ -524,3 +524,115 @@ def bot_supervisor_history(bot_id: int, db: Session = Depends(get_db)):
         .order_by(SupervisorReport.run_at.desc()).all()
     )
     return [{"run_at": r.run_at.isoformat() + "Z", "report_type": r.report_type, "payload": r.payload} for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Campeon-Aspirante y Evolucion (Fase 5): solo LEEN lo que ya escribieron
+# `bot_center_champion.run_champion_evaluation`/
+# `bot_center_evolution.propose_evolution_variants` -- nunca reclasifican ni
+# generan propuestas en caliente.
+# ---------------------------------------------------------------------------
+
+def _champion_row(record):
+    return {
+        "category": record.category, "decided_at": record.decided_at.isoformat() + "Z",
+        "bot_id": record.bot_id, "previous_champion_bot_id": record.previous_champion_bot_id,
+        "status": record.status, "reason": record.reason, "considered_challengers": record.considered_challengers,
+        "evaluation_window_start": record.evaluation_window_start.isoformat() + "Z",
+        "evaluation_window_end": record.evaluation_window_end.isoformat() + "Z",
+    }
+
+
+@router.get("/champions")
+def champions(db: Session = Depends(get_db)):
+    from backend.app.services.bot_center_champion import current_champions
+
+    rows = current_champions(db)
+    bot_ids = {r.bot_id for r in rows if r.bot_id is not None}
+    names = {
+        bot_id: config.name for bot_id, config in
+        db.query(Bot.id, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id).filter(Bot.id.in_(bot_ids))
+    } if bot_ids else {}
+    payload = []
+    for record in rows:
+        row = _champion_row(record)
+        row["bot_name"] = names.get(record.bot_id)
+        payload.append(row)
+    return {"rows": payload}
+
+
+@router.get("/champions/history")
+def champions_history(category: str = Query(...), db: Session = Depends(get_db)):
+    from backend.app.db.models.bot_center import ChampionRecord
+
+    rows = (
+        db.query(ChampionRecord).filter(ChampionRecord.category == category)
+        .order_by(ChampionRecord.decided_at.desc()).all()
+    )
+    return {"category": category, "rows": [_champion_row(r) for r in rows]}
+
+
+def _evolution_proposal_row(proposal: "EvolutionProposal"):
+    return {
+        "id": proposal.id, "parent_bot_id": proposal.parent_bot_id, "proposed_at": proposal.proposed_at.isoformat() + "Z",
+        "parameter_diff": proposal.parameter_diff, "justification": proposal.justification,
+        "data_snapshot": proposal.data_snapshot, "status": proposal.status,
+        "reviewed_at": proposal.reviewed_at.isoformat() + "Z" if proposal.reviewed_at else None,
+        "reviewed_by": proposal.reviewed_by, "review_note": proposal.review_note,
+        "child_bot_id": proposal.child_bot_id,
+    }
+
+
+@router.get("/evolution/proposals")
+def evolution_proposals(
+    status: Literal["proposed", "approved", "rejected", "superseded"] | None = None, db: Session = Depends(get_db),
+):
+    from backend.app.db.models.bot_center import EvolutionProposal
+
+    query = db.query(EvolutionProposal)
+    if status:
+        query = query.filter(EvolutionProposal.status == status)
+    rows = query.order_by(EvolutionProposal.proposed_at.desc()).all()
+    return [_evolution_proposal_row(r) for r in rows]
+
+
+class EvolutionReviewRequest(BaseModel):
+    reviewed_by: str
+    review_note: str | None = None
+
+
+@router.post("/evolution/proposals/{proposal_id}/approve")
+def approve_evolution_proposal_route(proposal_id: int, request: EvolutionReviewRequest, db: Session = Depends(get_db)):
+    from backend.app.services.bot_center_evolution import approve_evolution_proposal
+
+    try:
+        child, proposal = approve_evolution_proposal(
+            db, proposal_id, reviewed_by=request.reviewed_by, review_note=request.review_note,
+        )
+    except BotCenterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    return {"child_bot_id": child.id, "proposal": _evolution_proposal_row(proposal)}
+
+
+@router.post("/evolution/proposals/{proposal_id}/reject")
+def reject_evolution_proposal_route(proposal_id: int, request: EvolutionReviewRequest, db: Session = Depends(get_db)):
+    from backend.app.services.bot_center_evolution import reject_evolution_proposal
+
+    if not request.review_note:
+        raise HTTPException(status_code=422, detail="review_note es obligatorio al rechazar una propuesta")
+    try:
+        proposal = reject_evolution_proposal(
+            db, proposal_id, reviewed_by=request.reviewed_by, review_note=request.review_note,
+        )
+    except BotCenterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    return _evolution_proposal_row(proposal)
+
+
+@router.get("/bots/{bot_id}/lineage")
+def bot_lineage_route(bot_id: int, db: Session = Depends(get_db)):
+    from backend.app.services.bot_center_evolution import bot_lineage
+
+    return {"chain": bot_lineage(db, bot_id)}

@@ -218,6 +218,15 @@ services:
           timeout 600 football-edge run-bot-supervisor || echo "[scheduler] fallo Supervisor Centro de Bots";
           sleep 1200;
         done) &
+        # Fase 5 -- Campeon-Aspirante y Evolucion: cadencia DIARIA a
+        # proposito (seccion 6: "nunca sustituir por una mala jornada" --
+        # la proteccion viene tanto del minimo de dias sostenidos como de
+        # evaluar con poca frecuencia, nunca cada pocos minutos).
+        (sleep 360; while true; do
+          timeout 600 football-edge run-bot-champions || echo "[scheduler] fallo Campeon-Aspirante Centro de Bots";
+          timeout 600 football-edge propose-bot-evolution || echo "[scheduler] fallo propuestas de Evolucion";
+          sleep 86400;
+        done) &
         if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
           (sleep 90; while true; do
             exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');

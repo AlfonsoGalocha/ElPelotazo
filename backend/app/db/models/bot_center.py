@@ -341,3 +341,38 @@ class EvolutionProposal(Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     child_bot_id: Mapped[int | None] = mapped_column(ForeignKey("bots.id"), nullable=True)
+
+
+class ChampionRecord(Base):
+    """Fase 5: historial append-only de evaluaciones Campeon-Aspirante.
+
+    Una fila POR CATEGORIA (`f"{strategy}:{band}:{market_scope}"`) en CADA
+    ejecucion de `bot_center_champion.run_champion_evaluation` -- incluso
+    cuando no hay cambio (`status="unchanged"`): el encargo pide conservar
+    "fechas de evaluacion", no solo los cambios de campeon. Nunca se
+    sustituye un campeon por un resultado aislado: la logica de servicio
+    exige que un aspirante sostenga su estado del Supervisor durante un
+    minimo de dias antes de poder coronarse (`CHALLENGE_MIN_DAYS`).
+    `considered_challengers` guarda, para cada aspirante evaluado y no
+    coronado en esa pasada, su estado/metricas/motivo de descarte -- cubre
+    "aspirantes" y "motivos de descarte" del encargo sin una tabla aparte.
+    """
+
+    __tablename__ = "champion_records"
+    __table_args__ = (
+        Index("ix_champion_record_category_decided_at", "category", "decided_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    category: Mapped[str] = mapped_column(String(160), nullable=False)
+    decided_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
+    # `None` cuando la categoria queda sin campeon (vacante tras un
+    # deterioro sin aspirante elegible), nunca un placeholder inventado.
+    bot_id: Mapped[int | None] = mapped_column(ForeignKey("bots.id"), nullable=True)
+    previous_champion_bot_id: Mapped[int | None] = mapped_column(ForeignKey("bots.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # crowned | vacated | unchanged
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    considered_challengers: Mapped[list] = mapped_column(JSON, nullable=False)
+    evaluation_window_start: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
+    evaluation_window_end: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)

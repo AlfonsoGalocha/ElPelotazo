@@ -196,16 +196,23 @@ def create_bot_version(db, bot_id, *, change_reason, created_by=None, now=None, 
     return bot, new_config
 
 
-def duplicate_bot(db, bot_id, *, name=None, initial_capital_cents=None, carry_lineage=False, now=None):
+def duplicate_bot(db, bot_id, *, name=None, initial_capital_cents=None, carry_lineage=False, overrides=None,
+                  now=None):
     """Nuevo `Bot` independiente (identidad, banca y muestra desde cero) a
     partir de la configuracion actual de otro bot -- usado tanto por
-    "duplicar" (spec 2) como por la aprobacion de una evolucion (spec 7)."""
+    "duplicar" (spec 2) como por la aprobacion de una evolucion (spec 7).
+
+    `overrides` (Fase 5, `bot_center_evolution.approve_evolution_proposal`):
+    parcheo superficial de UN solo campo de nivel superior (p.ej.
+    `capital_method`+`capital_method_params`, o `exposure_rules`) -- nunca
+    muta la configuracion copiada del PADRE, solo los valores que recibe el
+    `create_bot(...)` del HIJO nuevo."""
     source = db.get(Bot, bot_id)
     if source is None:
         raise BotCenterError(f"bot {bot_id} no existe")
     current = db.get(BotConfig, source.current_config_id)
-    return create_bot(
-        db, name=name or f"{current.name} (copia)", description=current.description, family=current.family,
+    fields = dict(
+        name=name or f"{current.name} (copia)", description=current.description, family=current.family,
         strategy=current.strategy, band=current.band, capital_method=current.capital_method,
         capital_method_params=current.capital_method_params,
         initial_capital_cents=initial_capital_cents if initial_capital_cents is not None else current.initial_capital_cents,
@@ -214,7 +221,11 @@ def duplicate_bot(db, bot_id, *, name=None, initial_capital_cents=None, carry_li
         decision_timestamp_offset_minutes=current.decision_timestamp_offset_minutes,
         exposure_rules=current.exposure_rules, experimental_group=current.experimental_group,
         adaptive_policy=current.adaptive_policy, parent_bot_id=(bot_id if carry_lineage else None),
-        generation=(current.generation + 1 if carry_lineage else 0), now=now,
+        generation=(current.generation + 1 if carry_lineage else 0),
+    )
+    fields.update(overrides or {})
+    return create_bot(
+        db, now=now, **fields,
     )
 
 
