@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useEffect, useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp, FlaskConical, Shield, Target, TrendingUp} from "lucide-react";
 import ComparisonCurve from "./ComparisonCurve";
@@ -80,7 +81,7 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
         <div className="capital-panel-heading"><h2>Comparativa de estrategias</h2><span>{pending ? previous ? "Actualizando escenarios…" : "Cargando escenarios…" : "8 estrategias"}</span></div>
         <p className="capital-note">{METHOD_LABELS[method]??method} · {bandLabel(band)}. Los máximos describen la muestra observada. Evidencia estadística no evaluada.</p>
         <div className="capital-table-scroll" tabIndex={0} role="region" aria-label="Comparativa de ocho estrategias">
-          <table className="capital-data-table">
+          <ResponsiveTable mode="matrix" className="capital-data-table">
             <thead><tr>{columns.map(({label},i)=>{
               const active=sort.active && sort.column===i;
               const Icon=active ? sort.ascending ? ArrowUp : ArrowDown : ArrowDownUp;
@@ -97,7 +98,7 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
                 ) : <td colSpan={8}>{needsFreeze ? "Requiere congelar un método" : pending ? "Cargando…" : "Sin datos"}</td>}
               </tr>;
             })}</tbody>
-          </table>
+          </ResponsiveTable>
         </div>
       </section>
       <ComparisonCurve curves={curves} selected={selection.strategy} prospective={search.mode==="prospective"} pending={pending || (!!response?.comparison && curveResult === undefined)}/>

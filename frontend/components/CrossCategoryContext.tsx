@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import type { CrossCategoryContext as CrossCategoryContextData } from "@/lib/api";
 import { MARKET_DISPLAY_NAMES } from "@/types";
 
@@ -93,7 +94,7 @@ export default function CrossCategoryContext({ context }: { context: CrossCatego
 
           {context.markets && (
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full whitespace-nowrap text-left text-sm">
+              <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
                 <thead>
                   <tr>
                     {["Mercado", "Probabilidad", "Confianza", "Intervalo de incertidumbre"].map((label) => (
@@ -120,7 +121,7 @@ export default function CrossCategoryContext({ context }: { context: CrossCatego
                     );
                   })}
                 </tbody>
-              </table>
+              </ResponsiveTable>
             </div>
           )}
         </>

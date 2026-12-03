@@ -1,3 +1,4 @@
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {money, rate, botUrl, type DecisionPage} from "../../app/bot-center/dashboard";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -14,7 +15,7 @@ export default function History({page}: {page: DecisionPage}) {
     aquí con trazabilidad completa.
   </section>;
   return <section className={panel + " overflow-x-auto"}>
-    <table className="w-full min-w-[760px] text-sm">
+    <ResponsiveTable mode="cards" primary="0,3,4,5,6" className="w-full min-w-[760px] text-sm">
       <thead className="text-left text-xs uppercase text-slate-400">
         <tr><th className="pb-2 pr-3">Partido</th><th className="pb-2 pr-3">Estrategia</th><th className="pb-2 pr-3">Mercado</th>
           <th className="pb-2 pr-3">Probabilidad · cuota</th><th className="pb-2 pr-3">Importe</th><th className="pb-2 pr-3">Resultado</th>
@@ -22,7 +23,7 @@ export default function History({page}: {page: DecisionPage}) {
       </thead>
       <tbody>{page.rows.map(row => {
         const [label, color] = row.status ? OUTCOME_LABELS[row.status] ?? [row.status, ""] : ["Abstención", "text-slate-500"];
-        return <tr key={row.id} className="border-t border-surface-border/60">
+        return <ResponsiveRow key={row.id} className="border-t border-surface-border/60">
           <td className="py-2 pr-3">
             <Link className="hover:text-accent" href={`/matches/${row.match_id}`}>Partido #{row.match_id}</Link>
             <div className="text-xs text-slate-400">{formatMatchDateTime(row.kickoff_utc)}</div>
@@ -50,9 +51,9 @@ export default function History({page}: {page: DecisionPage}) {
           <td className="py-2 pr-3">{row.decision === "selected" ? money(row.stake_cents) : "—"}</td>
           <td className={`py-2 pr-3 font-medium ${color}`}>{label}</td>
           <td className="py-2">{money(row.profit_cents)}</td>
-        </tr>;
+        </ResponsiveRow>;
       })}</tbody>
-    </table>
+    </ResponsiveTable>
 
   </section>;
 }

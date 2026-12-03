@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {apiFetch} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -16,14 +17,14 @@ type Research = {start:string; cuts:number; baseline_cuts:number; unique_selecti
 
 function Table({rows}: {rows:{name:string;metrics:Metrics}[]}) {
   if (!rows.length) return <p className="text-sm text-slate-400">Todavía no hay observaciones en la muestra prospectiva.</p>;
-  return <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left text-sm">
+  return <div className="overflow-auto"><ResponsiveTable mode="matrix" className="w-full whitespace-nowrap text-left text-sm">
     <thead><tr>{["Grupo","Partidos","Selecciones","Liquidadas","A/F","Acierto","IC aprox.","Días","Prob. media","Cuota media","ROI virtual"].map(label =>
       <th className="p-2" key={label} scope="col">{label}</th>)}</tr></thead>
     <tbody>{rows.map(({name,metrics:m}) => <tr key={name} className="border-t border-surface-border">
       {[name,m.matches,m.selections,m.settled,`${m.wins}/${m.losses}`,rate(m.accuracy),m.accuracy_interval?.map(rate).join(" a ") ?? "—",
         m.date_blocks,rate(m.mean_probability),number(m.mean_odds),rate(m.roi)].map((value,i) => <td className="p-2" key={i}>{value}</td>)}
     </tr>)}</tbody>
-  </table></div>;
+  </ResponsiveTable></div>;
 }
 
 export default async function ConsensusResearch({search}: {search: Search}) {

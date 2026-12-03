@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp} from "lucide-react";
 import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, type CapitalSummary} from "./dashboard";
@@ -41,7 +42,7 @@ export default function ScenarioTable({rows,selected,onSelect}:{rows:Row[];selec
       {sort.length>0 && <button className="ml-2 text-violet-300 hover:underline" type="button" onClick={()=>setSort([])}>Restablecer orden</button>}
     </p>
     <div className="capital-table-scroll max-h-[34rem]" tabIndex={0} role="region" aria-label="Tabla de escenarios">
-      <table className="capital-data-table">
+      <ResponsiveTable mode="matrix" className="capital-data-table">
         <thead className="sticky top-0 z-10"><tr>{columns.map(({label},index)=>{
           const priority=sort.findIndex(item=>item.index===index);
           const criterion=sort[priority];
@@ -60,7 +61,7 @@ export default function ScenarioTable({rows,selected,onSelect}:{rows:Row[];selec
             className={column.signed ? tone(Number(column.value(row))) : undefined}>{column.display?.(row) ?? column.value(row) ?? "—"}</td>) :
             <td colSpan={columns.length-3}>{row.loading ? "Cargando…" : "Sin datos"}</td>}
         </tr>)}</tbody>
-      </table>
+      </ResponsiveTable>
     </div>
   </>;
 }

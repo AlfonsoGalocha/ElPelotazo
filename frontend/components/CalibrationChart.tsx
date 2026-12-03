@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { CartesianGrid, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from "recharts";
 import type { PerformanceBucket } from "@/types";
 
@@ -80,7 +81,7 @@ export default function CalibrationChart({ buckets }: { buckets: PerformanceBuck
       </p>
       <details className="mt-2 text-xs text-slate-400">
         <summary className="cursor-pointer text-slate-500 hover:text-slate-300">Ver valores exactos</summary>
-        <table className="mt-2 w-full min-w-[300px] text-left text-xs">
+        <ResponsiveTable className="mt-2 w-full min-w-[300px] text-left text-xs">
           <thead className="text-slate-500">
             <tr>
               <th className="py-1">Probabilidad</th>
@@ -99,7 +100,7 @@ export default function CalibrationChart({ buckets }: { buckets: PerformanceBuck
               </tr>
             ))}
           </tbody>
-        </table>
+        </ResponsiveTable>
       </details>
     </div>
   );

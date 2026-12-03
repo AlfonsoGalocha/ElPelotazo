@@ -29,7 +29,7 @@ export default function TeamsDirectory() {
         </select>
       </div>
       <p className="text-xs text-slate-500">{teams.length} equipos con partidos en el último año.</p>
-      <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <ul className="team-directory grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {teams.slice(0, 300).map(t => (
           <li key={t.id}>
             <Link href={`/teams/${t.id}`} className="flex items-center gap-2 rounded-lg border border-surface-border bg-card px-3 py-2 hover:bg-surface-alt/50">

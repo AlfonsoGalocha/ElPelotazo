@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import RoundAccuracyPanel from "@/components/RoundAccuracy";
 import { BarChart3 } from "lucide-react";
 import { getCompetitionResearch, getHistory, getModelPerformance, getPublicationCoverage, getPublications } from "@/lib/api";
@@ -60,13 +61,13 @@ export default async function ModelPerformancePage({
             {row.model?.validation && <details className="mt-2 text-xs">
               <summary className="cursor-pointer">Validación temporal por mercado</summary>
               <div className="overflow-x-auto">
-                <table className="w-full text-left">
+                <ResponsiveTable className="w-full text-left">
                   <thead><tr><th>Mercado</th><th>N</th><th>Brier</th><th>Log Loss</th><th>ECE</th></tr></thead>
                   <tbody>{Object.entries(row.model.validation.metrics).map(([market, score]) => {
                     const values = score.calibrated ?? score.original;
                     return <tr key={market}><td>{market}</td><td>{score.n}</td><td>{values.brier.toFixed(3)}</td><td>{values.log_loss.toFixed(3)}</td><td>{values.ece.toFixed(3)}</td></tr>;
                   })}</tbody>
-                </table>
+                </ResponsiveTable>
               </div>
             </details>}
           </article>)}

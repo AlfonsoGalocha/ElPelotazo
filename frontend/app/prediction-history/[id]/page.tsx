@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { formatMatchDateTime } from "@/lib/dates";
 import { getPublication } from "@/lib/api";
@@ -59,7 +60,7 @@ export default async function CapturedPrediction({ params }: { params: { id: str
         <section className="space-y-2">
           <h2 className="font-semibold">Selecciones con cuota en el corte</h2>
           <div className="overflow-x-auto rounded-lg border border-surface-border">
-            <table className="w-full text-left text-sm">
+            <ResponsiveTable className="w-full text-left text-sm">
               <thead className="bg-card text-slate-400">
                 <tr>{["Selección", "Probabilidad", "Cuota", "Decisión"].map(label =>
                   <th key={label} scope="col" className="px-3 py-2">{label}</th>
@@ -87,7 +88,7 @@ export default async function CapturedPrediction({ params }: { params: { id: str
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResponsiveTable>
           </div>
         </section>
       )}

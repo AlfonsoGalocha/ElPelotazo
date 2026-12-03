@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import type {ShadowOperations, ShadowReport} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -44,7 +45,7 @@ export default function NextMatches({operations, captured, names, search, recent
     <p className="my-2 text-sm text-slate-400">La ventana abre 5 horas antes del inicio. Pulsa una selección confirmada para ver los datos de su corte. Horas de Madrid.</p>
     {matches.length ? <>
       <div className="max-h-[520px] overflow-auto rounded-lg border border-surface-border" tabIndex={0} role="region" aria-label="Calendario de decisiones">
-        <table className="w-full min-w-[1100px] text-left text-xs">
+        <ResponsiveTable className="w-full min-w-[1100px] text-left text-xs">
           <thead className="sticky top-0 z-10 bg-surface-raised"><tr>
             <th scope="col" className="min-w-[220px] px-3 py-2">Partido y ventana</th>
             {Object.keys(labels).map((key, index) => <th scope="col" key={key} title={labels[key]} className="min-w-24 px-2 py-2">{short[index]}</th>)}
@@ -75,7 +76,7 @@ export default function NextMatches({operations, captured, names, search, recent
               </td>;
             }) : <td colSpan={8} className="px-2 py-2 text-amber-300">{Date.parse(row.opens) <= now ? "Ventana abierta · esperando corte para las ocho estrategias" : "Ventana por abrir"}</td>}
           </tr>)}</tbody>
-        </table>
+        </ResponsiveTable>
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
         <p>Mostrando {(page - 1) * size + 1}–{Math.min(page * size, matches.length)} de {matches.length} partidos.</p>

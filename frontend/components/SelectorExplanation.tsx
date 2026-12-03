@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import type { SelectorDecisionsForMatch } from "@/types";
 import { MARKET_DISPLAY_NAMES } from "@/types";
 import { formatMatchDateTime } from "@/lib/dates";
@@ -42,7 +43,7 @@ export default function SelectorExplanation({
         Compara todas las alternativas con cuota que evaluó para este partido, no solo la elegida.
       </p>
       <div className="overflow-x-auto rounded-lg border border-surface-border">
-        <table className="w-full text-sm">
+        <ResponsiveTable className="w-full text-sm">
           <thead className="bg-surface-raised text-left text-[11px] uppercase text-slate-500">
             <tr>
               <th className="px-3 py-2">Mercado</th>
@@ -104,7 +105,7 @@ export default function SelectorExplanation({
               );
             })}
           </tbody>
-        </table>
+        </ResponsiveTable>
       </div>
     </div>
   );

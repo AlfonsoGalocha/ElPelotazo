@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp} from "lucide-react";
 import Link from "next/link";
@@ -57,7 +58,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
         onClick={() => setSort(defaultSort)}>Restablecer orden</button>}
     </div>}
     {rows.length ? <div className="max-h-[34rem] overflow-auto" role="region" aria-label="Clasificación de estrategias" tabIndex={0}>
-      <table className="w-full min-w-[690px] text-left text-sm tabular-nums">
+      <ResponsiveTable mode="matrix" className="w-full min-w-[690px] text-left text-sm tabular-nums">
         <thead className="sticky top-0 bg-surface-raised text-slate-300"><tr>
           {columns.map(column => {
             const priority = sort.findIndex(item => item.id === column.id);
@@ -93,7 +94,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
           <td className={`px-3 py-2 ${tone(row.profit_cents)}`}>{money(row.profit_cents)}</td>
           <td className={`px-3 py-2 ${tone(row.roi)}`}>{rate(row.roi)}</td>
         </tr>)}</tbody>
-      </table>
+      </ResponsiveTable>
     </div> : <p className="text-slate-400">Todavía no hay resultados liquidados en este periodo.</p>}
   </section>;
 }

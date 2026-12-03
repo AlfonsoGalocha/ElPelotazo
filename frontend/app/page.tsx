@@ -1,3 +1,5 @@
+import MobileFilters from "@/components/MobileFilters";
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {Suspense} from "react";
 import Link from "next/link";
 import {CalendarDays, ChevronDown, Filter, Layers3} from "lucide-react";
@@ -81,7 +83,7 @@ function MatchCard({row, mode}: {row:HomeRow;mode:string}) {
           <div className="home-vote-track"><span style={{width:`${item.strategies.length/8*100}%`}}/></div>
         </li>)}</ul>}
         <div className="overflow-auto">
-          <table><thead><tr>{["Estrategia","Mercado / estado","Prob.","Cuota","EV"].map(name => <th key={name}>{name}</th>)}</tr></thead>
+          <ResponsiveTable><thead><tr>{["Estrategia","Mercado / estado","Prob.","Cuota","EV"].map(name => <th key={name}>{name}</th>)}</tr></thead>
           <tbody>{Object.entries(labels).map(([key,name]) => {
             const ticket = row.decisions[key];
             return <tr key={key}><th scope="row">{name}</th><td>{ticket ? <>{marketName(ticket.market)}<small>{ticket.bookmaker} · {row.capture ? "Capturada" : "Provisional"}
@@ -91,7 +93,7 @@ function MatchCard({row, mode}: {row:HomeRow;mode:string}) {
               {ticket.research_quality?.quote_confirmation_age_minutes != null ? ` · Cuota confirmada hace ${number(ticket.research_quality.quote_confirmation_age_minutes,0)} min al corte` : ""}
               {key === "corregida" && ticket.corrected_source?.includes("fallback") ? " · Prob. original" : ""}</small></> : why(row,key)}</td>
               <td>{rate(ticket?.probability)}</td><td>{number(ticket?.price,2)}</td><td>{rate(ticket?.ev)}</td></tr>;
-          })}</tbody></table>
+          })}</tbody></ResponsiveTable>
         </div>
       </details>
       <Link href={`/matches/${match.id}`} prefetch={false}>Ver análisis →</Link>
@@ -142,7 +144,7 @@ async function TodayContent({searchParams}: {searchParams: TodaySearch}) {
         <time dateTime={day}>{formatMatchDateOnly(day+"T12:00:00Z",{weekday:"long",day:"numeric",month:"long"})}</time>
       </div></div>
     </header>
-    <form className="lab-filters home-filters" action="/" aria-label="Filtros de Hoy">
+    <MobileFilters><form className="lab-filters home-filters" action="/" aria-label="Filtros de Hoy">
       <input type="hidden" name="mode" value={mode}/>
       <div className="lab-filter-grid">
         <label className="lab-field"><span className="sr-only">Ámbito</span><select name="scope" defaultValue={scope}><option value="primary">Principales</option><option value="experimental">Experimentales</option><option value="all">Todas las ligas</option></select></label>
@@ -160,7 +162,7 @@ async function TodayContent({searchParams}: {searchParams: TodaySearch}) {
         <button className="lab-apply"><Filter aria-hidden/>Aplicar filtros</button>
       </div>
       <label className="home-preview"><input type="checkbox" name="preview" value="1" defaultChecked={filters.preview === "1"}/> Consultar datos provisionales en ventana abierta</label>
-    </form>
+    </form></MobileFilters>
     <nav className="lab-strategy-selector home-modes" aria-label="Estrategia en Hoy">{Object.entries(modes).map(([key,label]) =>
       <Link key={key} href={`/?${new URLSearchParams(Object.entries({...filters,mode:key}).filter((pair):pair is [string,string] => typeof pair[1]==="string"))}`}
         scroll={false} prefetch={false} aria-current={key===mode ? "page" : undefined}>{label}</Link>)}</nav>

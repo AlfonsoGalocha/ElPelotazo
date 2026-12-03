@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import type { MatchHistory, PublishedHistorySelection } from "@/types";
@@ -65,7 +66,7 @@ function HistoryMatchRow({ row }: { row: MatchHistory }) {
 function HistoryMatchTable({ rows }: { rows: MatchHistory[] }) {
   return (
     <div className="overflow-hidden rounded-xl border border-surface-border bg-card">
-      <table className="w-full text-sm">
+      <ResponsiveTable mode="cards" primary="0,1,2" className="w-full text-sm">
         <thead className="bg-surface-alt/60 text-left text-[11px] uppercase text-slate-500">
           <tr>
             <th className="px-3 py-2">Partido</th>
@@ -78,7 +79,7 @@ function HistoryMatchTable({ rows }: { rows: MatchHistory[] }) {
             <HistoryMatchRow key={row.match.id} row={row} />
           ))}
         </tbody>
-      </table>
+      </ResponsiveTable>
     </div>
   );
 }

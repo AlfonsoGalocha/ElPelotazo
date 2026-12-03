@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { getModelLearning } from "@/lib/api";
 
@@ -14,7 +15,7 @@ type ExperimentalEvidence = {
 
 function ExperimentalMarketTable({markets}: {markets: Record<string, MarketEvidence>}) {
   return <div className="overflow-x-auto">
-    <table className="w-full whitespace-nowrap text-left text-sm">
+    <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
       <thead><tr>{["Mercado", "Estrategia", "Pares", "Liquidados", "Brier", "Log Loss", "ECE"].map(label =>
         <th className="px-2 py-1" key={label}>{label}</th>)}</tr></thead>
       <tbody>{Object.entries(markets).flatMap(([market, {settled, paired, scores}]) => {
@@ -25,7 +26,7 @@ function ExperimentalMarketTable({markets}: {markets: Record<string, MarketEvide
               .map((value, i) => <td className="px-2 py-1" key={i}>{value ?? "—"}</td>)}
           </tr>);
       })}</tbody>
-    </table>
+    </ResponsiveTable>
   </div>;
 }
 
@@ -58,14 +59,14 @@ export default async function LearningPage() {
           </p>
           {Object.keys(row.metrics).length > 0 && (
             <div className="overflow-x-auto">
-              <table className="w-full whitespace-nowrap text-left text-sm">
+              <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
                 <thead><tr>{["Mercado", "Partidos", "Brier titular", "Brier candidato", "Log Loss titular", "Log Loss candidato"].map(label => <th key={label} className="px-2 py-1">{label}</th>)}</tr></thead>
                 <tbody>{Object.entries(row.metrics).map(([market, metric]) => (
                   <tr className="border-t border-surface-border" key={market}>
                     {[market, metric.matches, number(metric.titular.brier), number(metric.candidate.brier), number(metric.titular.log_loss), number(metric.candidate.log_loss)].map((value, index) => <td key={index} className="px-2 py-1">{value}</td>)}
                   </tr>
                 ))}</tbody>
-              </table>
+              </ResponsiveTable>
             </div>
           )}
           {research.experimental_research && Object.keys(research.experimental_research).length > 0 && (

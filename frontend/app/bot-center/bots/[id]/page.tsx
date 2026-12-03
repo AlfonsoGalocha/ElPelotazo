@@ -3,7 +3,8 @@ import {notFound} from "next/navigation";
 import {apiFetch} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
 import History from "@/components/bot-center/History";
-import {Series, type Comparison} from "@/components/bot-center/Arena";
+import type {Comparison} from "@/components/bot-center/Arena";
+import Series from "@/components/bot-center/LazyCapitalSeries";
 import {Filters, Pager, SelectField} from "@/components/bot-center/ListControls";
 import {
   BAND_LABELS, METHOD_LABELS, STRATEGY_LABELS, STATUS_LABELS, SUPERVISOR_STATE_LABELS, botUrl, money, rate, url,

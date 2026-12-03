@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {Wrench} from "lucide-react";
 import {apiFetch, getModelLearning, getOddsDiagnostics, getCompetitions, getPublicationCoverage, getCompetitionResearch} from "@/lib/api";
@@ -70,7 +71,7 @@ async function Models({search}:{search:Record<string,string|undefined>}) {
             <option value="">Todas</option>{options.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>)}
       <button className="lab-apply">Aplicar</button>
     </form>
-    {!report ? <p>No se pudo consultar el aprendizaje.</p> : <div className="overflow-auto"><table className={table+" min-w-[900px]"}>
+    {!report ? <p>No se pudo consultar el aprendizaje.</p> : <div className="overflow-auto"><ResponsiveTable className={table+" min-w-[900px]"}>
       <thead><tr>{["Competición","Ámbito","Titular","Candidato","Último entrenamiento (candidato)","Partidos nuevos","Capturas","Validación","Promoción"].map(x=><th key={x}>{x}</th>)}</tr></thead>
       <tbody>{displayed.map(row=><tr key={row.competition}>
         <td><details><summary className="cursor-pointer font-medium">{row.name}</summary>
@@ -85,7 +86,7 @@ async function Models({search}:{search:Record<string,string|undefined>}) {
         <td>{row.titular ? `#${row.titular.id}` : "—"}{row.titular?.certification==="inconsistent_training_cutoff" && <span className="block text-xs text-amber-300">Sin certificar</span>}</td>
         <td>{row.candidate?`#${row.candidate.id}`:"—"}</td><td>{date(row.candidate?.trained_at)}</td><td>{row.candidate?.new_fit_matches??"—"}</td>
         <td>{row.experimental_capture_count ?? "—"}</td><td>{state[row.comparison_status]}</td><td className="text-amber-300">Bloqueada</td>
-      </tr>)}</tbody></table>
+      </tr>)}</tbody></ResponsiveTable>
       {!displayed.length && <p className="p-3 text-slate-400">Sin competiciones para los filtros seleccionados.</p>}</div>}
   </section>;
 }
@@ -94,7 +95,7 @@ async function Research() {
   const results=await getCompetitionResearch().catch(()=>null);
   return <section className={box+" space-y-3"}><h2 className="font-semibold">Investigación por competición</h2>
     <p className="text-sm text-slate-400">Evaluación temporal de candidatos y capturas prospectivas por separado.</p>
-    <div className="overflow-auto"><table className={table+" min-w-[650px]"}>
+    <div className="overflow-auto"><ResponsiveTable className={table+" min-w-[650px]"}>
       <thead><tr>{["Competición","Datos","Candidato","Evaluación temporal","Capturas","Finalizadas"].map(x=><th key={x}>{x}</th>)}</tr></thead>
       <tbody>{results?.map(row=><tr key={row.code}><td><details><summary className="cursor-pointer">{row.name}</summary>
         <ul className="my-2 text-xs">{row.seasons.map(s=><li key={s.season}>{s.season} · {s.finished} finalizados · {s.goals} con goles · {s.corners} con córners</li>)}</ul>
@@ -103,7 +104,7 @@ async function Research() {
         })}</ul>
       </details></td><td>{row.seasons.length ? `${row.seasons.length} temporadas` : "Pendiente"}</td>
       <td>{row.model?`#${row.model.id}`:"—"}</td><td>{row.model?.validation?.evaluation_matches??"—"}</td><td>{row.captures}</td><td>{row.settled_captures}</td></tr>)}</tbody>
-    </table></div>
+    </ResponsiveTable></div>
     {!results && <p>No se pudo cargar la investigación.</p>}
     <div className="flex flex-wrap gap-4 text-sm text-accent"><Link href="/model?tab=competiciones">Evaluaciones históricas y competiciones</Link>
       <Link href="/model?tab=versiones">Modelos y versiones</Link><Link href="/model?tab=fiabilidad-selector">Fiabilidad del selector y calibración</Link>

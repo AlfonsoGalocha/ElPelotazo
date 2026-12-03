@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import {useEffect, useState} from "react";
 import {formatMatchDateTime} from "@/lib/dates";
 import CapitalCurve from "./CapitalCurve";
@@ -107,15 +108,15 @@ function Details({data,onClose}: {data:Result; onClose:()=>void}) {
       {" · "}Compromiso heredado {money(row.metrics.opening_committed_cents)} · Liquidaciones heredadas {row.metrics.inherited_settled}</p>
     <CapitalCurve report={report}/>
     <div className="capital-table-scroll">
-      <table className="capital-data-table">
+      <ResponsiveTable mode="cards" primary="0,3,5,6" className="capital-data-table">
         <thead><tr>{["Partido","Decisión","Liquidación","Mercado","Cuota","Importe","Estado","Beneficio"].map(label=><th key={label}>{label}</th>)}</tr></thead>
-        <tbody>{detail.tickets.slice(offset,offset+20).map(t => <tr key={t.match_id}>
+        <tbody>{detail.tickets.slice(offset,offset+20).map(t => <ResponsiveRow key={t.match_id}>
           <td>{t.match}{t.inherited && " · Heredada"}</td><td>{formatMatchDateTime(t.decision_at)}</td>
           <td>{t.settled_at ? formatMatchDateTime(t.settled_at) : "—"}</td><td>{t.market}</td><td>{t.price}</td>
           <td>{money(t.stake_cents)}</td><td>{{won:"Acierto", lost:"Fallo", pending:"Pendiente", abstained:"Abstención", void:"Anulada"}[t.status] ?? t.status}</td>
           <td>{money(t.profit_cents)}</td>
-        </tr>)}</tbody>
-      </table>
+        </ResponsiveRow>)}</tbody>
+      </ResponsiveTable>
     </div>
     {detail.tickets.length > 20 && <div className="flex gap-2">
       <button className={input} disabled={!offset} onClick={()=>setOffset(offset-20)}>Anterior</button>
@@ -243,16 +244,16 @@ export default function Ranking({search}: {search:Search}) {
           <p className="capital-note">Las métricas ausentes mantienen un intervalo de puntuación. El orden usa el límite inferior. La sensibilidad varía un peso un 20 % y renormaliza.</p>
         </details>
         <div className="capital-table-scroll">
-          <table className="capital-data-table">
+          <ResponsiveTable mode="cards" primary="0,1,2,3,4,8" className="capital-data-table">
             <thead><tr>{["Estrategia","Cuota","Método","Puntos","Neto","ROI","Drawdown","Liquidadas","Simulación"].map(h=><th key={h}>{h}</th>)}</tr></thead>
-            <tbody>{result.rows.map(row=><tr key={row.id}>
+            <tbody>{result.rows.map(row=><ResponsiveRow key={row.id}>
               <td>{strategyName(row)}</td><td>{bandLabel(row.band)}</td><td>{name(row)}{row.equivalent>1 && " ×"+row.equivalent}</td>
               <td>{row.eligible ? number(row.grade.lower)+"–"+number(row.grade.upper) : "No clasificable"}</td>
               <td>{money(row.metrics.net_profit_cents)}</td><td>{rate(row.metrics.roi)}</td>
               <td>{rate(row.metrics.max_drawdown_pct)}</td><td>{row.confidence.sample}</td>
               <td><button className={input} type="button" onClick={()=>open(row.id)}>Abrir</button></td>
-            </tr>)}</tbody>
-          </table>
+            </ResponsiveRow>)}</tbody>
+          </ResponsiveTable>
         </div>
         <nav className="my-2 flex items-center gap-2" aria-label="Paginación de clasificación">
           <button className={input} disabled={result.page<=1 || loading} onClick={()=>setPage(result.page-1)}>Anterior</button>

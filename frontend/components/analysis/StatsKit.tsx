@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -85,7 +86,7 @@ export function LineTable({ title, lines, home, away, model }: {
   const hasModel = model && lines.some(line => model(line)?.probability != null || model(line)?.implied != null);
   return (
     <div className="overflow-x-auto">
-      <table className="w-full whitespace-nowrap text-sm">
+      <ResponsiveTable className="w-full whitespace-nowrap text-sm">
         <thead className="text-xs text-slate-400"><tr>
           <th scope="col" className="px-2 py-1.5 text-left">{title}</th>
           <th scope="col" className="px-2 py-1.5 text-right" title="Frecuencia histórica del local en la muestra elegida">A · Local</th>
@@ -107,7 +108,7 @@ export function LineTable({ title, lines, home, away, model }: {
             );
           })}
         </tbody>
-      </table>
+      </ResponsiveTable>
     </div>
   );
 }
@@ -116,7 +117,7 @@ export function SummaryStats({ label, home, away }: { label: string; home: Descr
   const cells = (d: Describe) => [fmt(d.mean), fmt(d.median, 1), fmt(d.std), d.min == null ? "—" : `${d.min}–${d.max}`];
   return (
     <div className="overflow-x-auto">
-      <table className="w-full whitespace-nowrap text-sm">
+      <ResponsiveTable className="w-full whitespace-nowrap text-sm">
         <thead className="text-xs text-slate-400"><tr>
           <th scope="col" className="px-2 py-1.5 text-left">{label}</th>
           {["Media", "Mediana", "Desv. típica", "Rango", "n"].map(h => <th key={h} scope="col" className="px-2 py-1.5 text-right">{h}</th>)}
@@ -132,7 +133,7 @@ export function SummaryStats({ label, home, away }: { label: string; home: Descr
             </tr>
           ))}
         </tbody>
-      </table>
+      </ResponsiveTable>
     </div>
   );
 }

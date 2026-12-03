@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { useEffect, useState } from "react";
 import { Activity, RefreshCw } from "lucide-react";
 import { getOddsDiagnostics } from "@/lib/api";
@@ -125,7 +126,7 @@ export default function OddsDiagnosticsPanel() {
             </p>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-surface-border">
-              <table className="w-full text-sm">
+              <ResponsiveTable className="w-full text-sm">
                 <thead className="bg-surface-raised text-left text-[11px] uppercase text-slate-500">
                   <tr>
                     <th className="px-3 py-2">Competicion</th>
@@ -143,7 +144,7 @@ export default function OddsDiagnosticsPanel() {
                     <RunRow key={`${run.provider}-${run.operation}-${run.competition_code}`} run={run} />
                   ))}
                 </tbody>
-              </table>
+              </ResponsiveTable>
             </div>
           )}
         </>

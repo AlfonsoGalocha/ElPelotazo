@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { useState } from "react";
 import TeamLogo from "@/components/TeamLogo";
@@ -36,7 +37,7 @@ export default function CompetitionsBoard() {
   const current = data?.coverage.at(-1);
   return (
     <div className="space-y-3">
-      <div className="-mx-1 flex gap-1 overflow-x-auto px-1">
+      <div className="competition-tabs -mx-1 flex gap-1 overflow-x-auto px-1">
         {competitions.map(c => (
           <button key={c.code} type="button" onClick={() => setCode(c.code)} aria-pressed={c.code === code}
                   className={`shrink-0 rounded-full border px-3 py-1 text-xs ${c.code === code ? "border-violet-400 bg-violet-500/15 text-slate-100" : "border-surface-border text-slate-400 hover:text-slate-200"}`}>
@@ -47,11 +48,11 @@ export default function CompetitionsBoard() {
       {error && <EmptyNote>No se pudo cargar la competición.</EmptyNote>}
       {!data && !error && <div className="h-64 animate-pulse rounded-lg bg-surface-alt/40" aria-label="Cargando" />}
       {data && (
-        <div className="grid gap-3 lg:grid-cols-[1.4fr_1fr]">
+        <div className="competition-panels grid gap-3 lg:grid-cols-[1.4fr_1fr]">
           <Panel title="Clasificación" hint={data.standings[0] ? `Archivada el ${when.format(new Date(data.standings[0].as_of))}` : undefined}>
             {data.standings.length ? (
               <div className="overflow-x-auto">
-                <table className="w-full whitespace-nowrap text-sm">
+                <ResponsiveTable className="w-full whitespace-nowrap text-sm">
                   <thead className="text-xs text-slate-400"><tr>
                     {["#", "Equipo", "PJ", "G", "E", "P", "GF", "GC", "DG", "Pts"].map(h => <th key={h} scope="col" className={`px-1.5 py-1 ${h === "Equipo" ? "text-left" : "text-right"}`}>{h}</th>)}
                   </tr></thead>
@@ -67,7 +68,7 @@ export default function CompetitionsBoard() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </ResponsiveTable>
               </div>
             ) : <EmptyNote>Sin clasificación archivada para esta competición.</EmptyNote>}
           </Panel>
@@ -76,7 +77,7 @@ export default function CompetitionsBoard() {
             <Panel title="Últimos resultados"><Fixtures rows={data.recent} result /></Panel>
             <Panel title="Cobertura estadística" hint={current ? `Temporada ${current.season}: ${current.corners}/${current.finished} con córners, ${current.shots}/${current.finished} con tiros, ${current.shots_on_target}/${current.finished} con tiros a puerta.` : undefined}>
               <div className="max-h-56 overflow-auto">
-                <table className="w-full text-xs">
+                <ResponsiveTable className="w-full text-xs">
                   <thead className="text-slate-400"><tr>{["Temporada", "Jugados", "Córners", "Tiros", "A puerta", "Descanso"].map(h =>
                     <th key={h} scope="col" className={`px-1.5 py-1 ${h === "Temporada" ? "text-left" : "text-right"}`}>{h}</th>)}</tr></thead>
                   <tbody>
@@ -88,7 +89,7 @@ export default function CompetitionsBoard() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </ResponsiveTable>
               </div>
             </Panel>
           </div>

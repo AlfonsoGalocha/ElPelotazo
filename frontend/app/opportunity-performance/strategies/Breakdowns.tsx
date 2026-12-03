@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import type {ShadowEconomics} from "@/lib/api";
 import {MARKET_DISPLAY_NAMES} from "@/types";
@@ -35,7 +36,7 @@ export function Comparison({report, search}: {report: Dashboard; search: Search}
       <h2 className="font-semibold">Resultados a cuota ejecutable</h2>
       <p className="my-2 text-sm text-slate-400">Consulta el número de selecciones liquidadas junto al ROI y al acierto.</p>
       <div className="overflow-x-auto">
-        <table className="w-full whitespace-nowrap text-left text-sm">
+        <ResponsiveTable mode="matrix" className="w-full whitespace-nowrap text-left text-sm">
           <thead><tr>{([["strategy", "Estrategia"], ...columns] as const).map(([key, title]) =>
             <th key={key} scope="col" className="px-3 py-2" aria-sort={search.compare_sort === key ?
               direction === "asc" ? "ascending" : "descending" : undefined}>
@@ -50,19 +51,19 @@ export function Comparison({report, search}: {report: Dashboard; search: Search}
                 href={url({...search, tab: "results", focus: key, history_page: undefined})}>{labels[key]}</Link></td>
               {columns.map(([metric]) => <td key={metric} className={metric === "roi" ? tone(row.roi) : ""}>{value(row, metric)}</td>)}
             </tr>)}</tbody>
-        </table>
+        </ResponsiveTable>
       </div>
     </section>
     <ComparisonCharts strategies={report.strategies}/>
     <section className={panel + " overflow-x-auto"}>
       <h2 className="font-semibold">Calidad probabilística en mercados comunes</h2>
       <p className="my-2 text-sm text-slate-400">Observaciones compartidas por las estrategias, con independencia del rango de cuota.</p>
-      <table className="w-full whitespace-nowrap text-left text-sm">
+      <ResponsiveTable mode="matrix" className="w-full whitespace-nowrap text-left text-sm">
         <thead><tr>{["Estrategia", "Observaciones", "Brier", "Log Loss"].map(title => <th key={title} scope="col" className="p-2">{title}</th>)}</tr></thead>
         <tbody className="divide-y divide-surface-border">{entries.map(([key, row]) =>
           <tr key={key} className="[&>td]:p-2"><td>{labels[key]}</td><td>{row.common_quality.n}</td>
             <td>{number(row.common_quality.brier)}</td><td>{number(row.common_quality.log_loss)}</td></tr>)}</tbody>
-      </table>
+      </ResponsiveTable>
     </section>
   </div>;
 }
@@ -82,7 +83,7 @@ export function MarketBreakdown({stats, names, search}: {
     <section key={section.title} className={panel}>
       <h2 className="font-semibold">{section.title}</h2>
       {Object.keys(section.rows).length ? <div className="mt-2 overflow-x-auto">
-        <table className="w-full whitespace-nowrap text-left text-sm">
+        <ResponsiveTable mode="matrix" className="w-full whitespace-nowrap text-left text-sm">
           <thead><tr>{[section.label, "Selecciones", "Liquidadas", "Aciertos", "Fallos", "Acierto", "Cuota media", "Prob. media", "EV medio", "Neto", "ROI"]
             .map(title => <th key={title} scope="col" className="p-2">{title}</th>)}</tr></thead>
           <tbody className="divide-y divide-surface-border">{Object.entries(section.rows).sort(([, a], [, b]) => b.selections - a.selections).map(([key, row]) =>
@@ -92,7 +93,7 @@ export function MarketBreakdown({stats, names, search}: {
               <td>{number(row.mean_odds)}</td><td>{rate(row.mean_probability)}</td><td>{rate(row.mean_ev)}</td>
               <td>{money(row.settled ? row.profit_cents : null)}</td><td className={tone(row.roi)}>{rate(row.roi)}</td>
             </tr>)}</tbody>
-        </table>
+        </ResponsiveTable>
       </div> : <p className="mt-2 text-sm text-slate-400">No hay selecciones para estos filtros.</p>}
     </section>)}</div>;
 }

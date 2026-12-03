@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { useEffect, useState } from "react";
 import { getRoundAccuracy, type RoundAccuracy } from "@/lib/api";
 
@@ -124,7 +125,7 @@ export default function RoundAccuracyPanel({ filters = false }: { filters?: bool
             </dl>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full whitespace-nowrap text-left text-sm">
+            <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
               <thead className="text-slate-400">
                 <tr>{["Liga", "Jornada", "Acierto", "Aciertos", "Fallos", "Pendientes", "Sin selección apta", ...(awaitingSettlement ? ["Sin liquidar"] : []), ...(cancelled ? ["Anulados"] : []), "Neto a 10 €"].map(label =>
                   <th key={label} scope="col" className="px-2 py-2">{label}</th>
@@ -140,7 +141,7 @@ export default function RoundAccuracyPanel({ filters = false }: { filters?: bool
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResponsiveTable>
           </div>
         </>
       )}

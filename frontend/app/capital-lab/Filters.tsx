@@ -1,5 +1,7 @@
 "use client";
 
+import MobileFilters from "@/components/MobileFilters";
+
 import {useState, useTransition} from "react";
 import {useRouter} from "next/navigation";
 import Link from "next/link";
@@ -48,7 +50,7 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
   const available = competitions.filter(c => inCompetitionScope(c, scope));
   const options = (values: Record<string, string>) =>
     Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
-  return <form action={route} className="flex flex-col gap-3 rounded-xl border border-surface-border bg-card p-4"
+  return <MobileFilters><form action={route} className="flex flex-col gap-3 rounded-xl border border-surface-border bg-card p-4"
     aria-label="Filtros del Laboratorio de Capital" onSubmit={event => {
       event.preventDefault();
       const query = new URLSearchParams();
@@ -158,5 +160,5 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
       <label>Hasta <input type="date" name="date_to" defaultValue={filters.date_to}
         className="ml-1 min-h-8 rounded-md border border-surface-border bg-surface-raised px-2"/></label>
     </div>}
-  </form>;
+  </form></MobileFilters>;
 }

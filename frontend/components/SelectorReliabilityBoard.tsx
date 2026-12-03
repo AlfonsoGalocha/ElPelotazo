@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { useEffect, useState } from "react";
 import { getSelectorDecisionsReport } from "@/lib/api";
 import type { SelectorLearningBucket, SelectorLearningReport } from "@/types";
@@ -30,7 +31,7 @@ function BucketTable({ title, buckets, keyLabel }: { title: string; buckets: Sel
     <div>
       <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">{title}</h3>
       <div className="overflow-hidden rounded-xl border border-surface-border bg-card">
-        <table className="w-full text-sm">
+        <ResponsiveTable className="w-full text-sm">
           <thead className="bg-surface-alt/60 text-left text-[11px] uppercase text-slate-500">
             <tr>
               <th className="px-3 py-2">{keyLabel}</th>
@@ -49,7 +50,7 @@ function BucketTable({ title, buckets, keyLabel }: { title: string; buckets: Sel
               </tr>
             ))}
           </tbody>
-        </table>
+        </ResponsiveTable>
       </div>
     </div>
   );

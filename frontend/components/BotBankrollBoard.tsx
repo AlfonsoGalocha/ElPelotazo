@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { Fragment, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -39,7 +40,7 @@ function PerformanceRow({ name, perf }: { name: string; perf: BotPerformance }) 
 function PerformanceTable({ rows }: { rows: [string, BotPerformance][] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm">
+      <ResponsiveTable className="w-full text-sm">
         <thead className="text-slate-400"><tr>
           <th scope="col" className="px-2 py-1.5 text-left">Grupo</th>
           <th scope="col" className="px-2 py-1.5 text-right">Apuestas</th>
@@ -50,7 +51,7 @@ function PerformanceTable({ rows }: { rows: [string, BotPerformance][] }) {
           <th scope="col" className="px-2 py-1.5 text-right">ROI</th>
         </tr></thead>
         <tbody>{rows.map(([name, perf]) => <PerformanceRow key={name} name={name} perf={perf} />)}</tbody>
-      </table>
+      </ResponsiveTable>
     </div>
   );
 }
@@ -153,7 +154,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
         <h2 className="mb-2 font-semibold">Historial de apuestas</h2>
         {!tickets.length ? <p className="text-sm text-slate-400">Todavía no hay apuestas registradas.</p> : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <ResponsiveTable className="w-full text-left text-sm">
               <thead className="text-slate-400"><tr>
                 <th scope="col" className="px-2 py-2">Partido</th>
                 <th scope="col" className="px-2 py-2">Tipo y cuota</th>
@@ -220,7 +221,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
                   );
                 })}
               </tbody>
-            </table>
+            </ResponsiveTable>
           </div>
         )}
       </div>
@@ -241,7 +242,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
               <p className="mt-2 text-sm text-slate-300">{capital.reason}</p>
               {capital.multiplier < 1 && <p className="text-xs text-amber-400">Drawdown activo: fracción de Kelly multiplicada por {capital.multiplier.toFixed(2)}.</p>}
               <div className="mt-2 overflow-x-auto">
-                <table className="w-full text-xs">
+                <ResponsiveTable className="w-full text-xs">
                   <thead className="text-slate-400"><tr>
                     <th scope="col" className="px-2 py-1 text-left">Alternativa</th>
                     <th scope="col" className="px-2 py-1 text-right">Stakes</th>
@@ -264,7 +265,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </ResponsiveTable>
               </div>
               {capital.accepted_doubles.length > 0 && (
                 <p className="mt-2 text-xs text-slate-400">Combinadas candidatas: {capital.accepted_doubles.map(d =>
@@ -295,7 +296,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
           {report.risk.note && ` Aviso: ${label(report.risk.note)}.`}
         </p>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs">
+          <ResponsiveTable className="w-full text-xs">
             <thead className="text-slate-400"><tr>
               <th scope="col" className="px-2 py-1 text-left">Perfil</th>
               <th scope="col" className="px-2 py-1 text-right">Fracción Kelly</th>
@@ -318,7 +319,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResponsiveTable>
         </div>
         {simulations && (
           <details className="mt-2">
@@ -327,7 +328,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
             {Object.entries(simulations.worlds).map(([world, rows]) => (
               <div key={world} className="mt-2 overflow-x-auto">
                 <p className="text-xs font-semibold text-slate-300">Escenario: {label(world)}</p>
-                <table className="w-full text-xs">
+                <ResponsiveTable className="w-full text-xs">
                   <thead className="text-slate-400"><tr>
                     <th scope="col" className="px-2 py-1 text-left">Perfil</th>
                     <th scope="col" className="px-2 py-1 text-right">Banca mediana</th>
@@ -352,7 +353,7 @@ export default function BotBankrollBoard({ report, simulations }: { report: BotB
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </ResponsiveTable>
               </div>
             ))}
           </details>

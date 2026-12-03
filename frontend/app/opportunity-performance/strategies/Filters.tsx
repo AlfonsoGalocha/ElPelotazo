@@ -1,5 +1,7 @@
 "use client";
 
+import MobileFilters from "@/components/MobileFilters";
+
 import {useState} from "react";
 import Link from "next/link";
 import {CalendarRange, ChartNoAxesColumn, Filter, Globe2, Layers, RotateCcw, Target, Trophy} from "lucide-react";
@@ -25,7 +27,7 @@ export default function Filters({filters, competitions, strategies, band, bands}
   const [competition, setCompetition] = useState(filters.competition ?? "");
   const available = competitions.filter(c => inCompetitionScope(c, scope));
   const options = (values: Record<string, string>) => Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
-  return <form action={route} className={filters.tab === "ranking" ? "lab-filters lab-ranking-filters" : "lab-filters"} aria-label="Filtros del Laboratorio">
+  return <MobileFilters><form action={route} className={filters.tab === "ranking" ? "lab-filters lab-ranking-filters" : "lab-filters"} aria-label="Filtros del Laboratorio">
     {filters.tab && <input type="hidden" name="tab" value={filters.tab}/>}
     {filters.focus && <input type="hidden" name="focus" value={filters.focus}/>}
     {filters.cohort && <input type="hidden" name="cohort" value={filters.cohort}/>}
@@ -61,5 +63,5 @@ export default function Filters({filters, competitions, strategies, band, bands}
       <label className="lab-extra">Desde<input type="date" name="date_from" defaultValue={filters.date_from}/></label>
       <label className="lab-extra">Hasta<input type="date" name="date_to" defaultValue={filters.date_to}/></label>
     </div>}
-  </form>;
+  </form></MobileFilters>;
 }

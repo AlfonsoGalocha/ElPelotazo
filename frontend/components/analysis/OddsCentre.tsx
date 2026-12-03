@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { Fragment, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useCachedData } from "@/lib/clientCache";
@@ -73,7 +74,7 @@ export default function OddsCentre({ matchId }: { matchId: number }) {
       {[...groups.entries()].map(([family, rows]) => (
         <Panel key={family} title={family}>
           <div className="overflow-x-auto">
-            <table className="w-full whitespace-nowrap text-sm">
+            <ResponsiveTable className="w-full whitespace-nowrap text-sm">
               <thead className="text-xs text-slate-400"><tr>
                 <th scope="col" className="px-2 py-1.5 text-left">Selección</th>
                 <th scope="col" className="px-2 py-1.5 text-right" title="Mediana de las casas con precio actual">Consenso</th>
@@ -105,7 +106,7 @@ export default function OddsCentre({ matchId }: { matchId: number }) {
                       {open === key && (
                         <tr><td colSpan={8} className="px-2 pb-3">
                           <div className="grid gap-3 lg:grid-cols-2">
-                            <table className="w-full text-xs">
+                            <ResponsiveTable className="w-full text-xs">
                               <thead className="text-slate-500"><tr>
                                 <th scope="col" className="py-1 text-left">Casa</th><th scope="col" className="py-1 text-right">Cuota</th>
                                 <th scope="col" className="py-1 text-right" title="Última actualización real del precio según el proveedor">Origen</th>
@@ -120,7 +121,7 @@ export default function OddsCentre({ matchId }: { matchId: number }) {
                                   <td className={`py-1 text-right ${FRESHNESS[b.freshness] ?? ""}`}>{started ? "histórica" : b.freshness.replace("_", " ")}</td>
                                 </tr>
                               ))}</tbody>
-                            </table>
+                            </ResponsiveTable>
                             <History row={row} />
                           </div>
                         </td></tr>
@@ -129,7 +130,7 @@ export default function OddsCentre({ matchId }: { matchId: number }) {
                   );
                 })}
               </tbody>
-            </table>
+            </ResponsiveTable>
           </div>
         </Panel>
       ))}

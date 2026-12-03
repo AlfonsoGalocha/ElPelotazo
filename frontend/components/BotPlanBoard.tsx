@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { getBotPlan, type BotPlan, type BotPlanStep, type BotTicket } from "@/lib/api";
 import { useCachedData } from "@/lib/clientCache";
@@ -62,7 +63,7 @@ function StepDetails({ step }: { step: BotPlanStep }) {
       </ul>
       {step.alternatives.length > 1 && (
         <div className="mt-2 overflow-x-auto">
-          <table className="w-full">
+          <ResponsiveTable className="w-full">
             <thead><tr>
               <th scope="col" className="px-2 py-1 text-left">Alternativa</th>
               <th scope="col" className="px-2 py-1 text-right">Stakes</th>
@@ -81,7 +82,7 @@ function StepDetails({ step }: { step: BotPlanStep }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResponsiveTable>
         </div>
       )}
     </details>

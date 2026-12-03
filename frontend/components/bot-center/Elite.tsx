@@ -1,3 +1,4 @@
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {botUrl} from "../../app/bot-center/dashboard";
 import {
@@ -22,7 +23,7 @@ export default function Elite({page}: {page: SupervisorPage | null}) {
       Todavía ningún bot alcanza evidencia suficiente para élite/candidato a élite -- es esperable con poca
       liquidación acumulada; el Supervisor nunca adelanta esa conclusión sin la muestra que exige.
     </section> : <section className={panel + " overflow-x-auto"}>
-      <table className="w-full min-w-[860px] text-sm">
+      <ResponsiveTable mode="cards" primary="0,3,4,6" className="w-full min-w-[860px] text-sm">
         <thead className="text-left text-xs uppercase text-slate-400">
           <tr>
             <th className="pb-2 pr-3">Bot</th><th className="pb-2 pr-3">Estrategia · banda</th>
@@ -31,7 +32,7 @@ export default function Elite({page}: {page: SupervisorPage | null}) {
             <th className="pb-2 pr-3">ROI</th><th className="pb-2">Drawdown</th>
           </tr>
         </thead>
-        <tbody>{page.rows.map(row => <tr key={row.bot_id} className="border-t border-surface-border/60">
+        <tbody>{page.rows.map(row => <ResponsiveRow key={row.bot_id} className="border-t border-surface-border/60">
           <td className="py-2 pr-3"><Link className="text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link></td>
           <td className="py-2 pr-3">{STRATEGY_LABELS[row.strategy] ?? row.strategy} · {BAND_LABELS[row.band] ?? row.band}</td>
           <td className="py-2 pr-3">{METHOD_LABELS[row.capital_method] ?? row.capital_method}</td>
@@ -42,8 +43,8 @@ export default function Elite({page}: {page: SupervisorPage | null}) {
           <td className="py-2 pr-3">{row.z_out_of_sample == null ? "—" : row.z_out_of_sample.toFixed(2)}</td>
           <td className="py-2 pr-3">{rate(row.roi)}</td>
           <td className="py-2">{row.max_drawdown_cents == null ? "—" : money(row.max_drawdown_cents)}</td>
-        </tr>)}</tbody>
-      </table>
+        </ResponsiveRow>)}</tbody>
+      </ResponsiveTable>
       <p className="mt-3 text-xs text-slate-500">
         <Link className="hover:text-accent" href={url("supervisor")}>Ver todos los estados en el Supervisor →</Link>
       </p>

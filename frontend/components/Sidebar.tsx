@@ -1,21 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   CalendarDays,
   History,
   Bot,
-  BarChart3,
   Settings,
   Menu,
   X,
   Circle,
   LineChart,
   ChevronDown,
-  Star,
   Compass,
   Trophy,
   Users,
@@ -25,7 +23,6 @@ import {
   PiggyBank,
   Cpu,
 } from "lucide-react";
-import { pingHealth } from "@/lib/api";
 import SearchBar from "@/components/SearchBar";
 
 type NavItem = { href: string; label: string; icon: typeof LayoutDashboard; related: string[]; exact?: boolean };
@@ -65,29 +62,7 @@ function isActive(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-// Pedido real del usuario: "indicador de estado de conexion y ultima
-// actualizacion" -- un ping real a /health (nunca un estado fijo "online"
-// decorativo), re-comprobado cada 30s. Nunca se inventa una hora de
-// "ultima actualizacion": el backend no expone ese dato todavia, asi que
-// solo se muestra cuando SI hay conexion real, sin fecha/hora adjunta.
-function ConnectionStatus() {
-  const [online, setOnline] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    function check() {
-      pingHealth().then((ok) => {
-        if (!cancelled) setOnline(ok);
-      });
-    }
-    check();
-    const interval = setInterval(check, 30_000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, []);
-
+function ConnectionStatus({online}: {online: boolean | null}) {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-surface-border bg-surface-alt/60 px-3 py-2.5 text-xs">
       <Circle
@@ -107,7 +82,7 @@ function ConnectionStatus() {
   );
 }
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarContent({ online, onNavigate }: { online: boolean | null; onNavigate?: () => void }) {
   const pathname = usePathname();
 
   function navLink(item: NavItem) {
@@ -166,65 +141,120 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
 
       <div className="mt-auto">
-        <ConnectionStatus />
+        <ConnectionStatus online={online} />
       </div>
     </div>
   );
 }
 
-export default function Sidebar() {
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const pathname = usePathname();
+const MOBILE_ITEMS = [
+  {...NAV_GROUPS[0].items[0], label: "Hoy"},
+  {...NAV_GROUPS[1].items[0], label: "Estrategias"},
+  {...NAV_GROUPS[1].items[1], label: "Capital Lab"},
+  {...NAV_GROUPS[1].items[2], label: "Bots"},
+];
 
-  // Cierra el drawer movil automaticamente al navegar (cambio de ruta).
+export default function Sidebar() {
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const pathname = usePathname();
+  const router = useRouter();
+  const previous = useRef<boolean | null>(null);
+  const close = () => drawer.current?.close();
+
+  useEffect(() => { drawer.current?.close(); }, [pathname]);
+
   useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname]);
+    let active = true;
+    let pending: AbortController | undefined;
+    function report(connected: boolean) {
+      if (!active) return;
+      if (previous.current === false && connected) router.refresh();
+      previous.current = connected;
+      setOnline(connected);
+    }
+    function check() {
+      if (!navigator.onLine) { pending?.abort(); report(false); return; }
+      if (pending) return;
+      const controller = new AbortController();
+      pending = controller;
+      fetch("/api/connection", {cache: "no-store", signal: controller.signal, redirect: "error"})
+        .then(async response => report(response.ok && (await response.json()).connected === true))
+        .catch(() => { if (!controller.signal.aborted) report(false); })
+        .finally(() => { pending = undefined; });
+    }
+    check();
+    const interval = window.setInterval(() => { if (!document.hidden) check(); }, 30_000);
+    window.addEventListener("online", check);
+    window.addEventListener("offline", check);
+    document.addEventListener("visibilitychange", check);
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => { if (desktop.matches) drawer.current?.close(); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => {
+      active = false;
+      pending?.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("online", check);
+      window.removeEventListener("offline", check);
+      document.removeEventListener("visibilitychange", check);
+      desktop.removeEventListener("change", closeOnDesktop);
+    };
+  }, [router]);
+
+  function open() {
+    if (!drawer.current?.open) {
+      drawer.current?.showModal();
+      setMobileOpen(true);
+    }
+  }
 
   return (
     <>
-      {/* Barra superior SOLO en movil/tablet: logo + boton de menu. En
-          escritorio la sidebar ya esta siempre visible, esta barra no
-          existe (ver "hidden lg:hidden" implicito por tamaño). */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-surface-border bg-surface/95 px-4 py-3 backdrop-blur lg:hidden">
-        <Link href="/" className="flex items-center gap-2 text-sm font-bold text-slate-100">
+      <header className="mobile-header">
+        <Link href="/" prefetch={false} className="flex items-center gap-2 text-sm font-bold text-slate-100">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent">
-            <LineChart className="h-4 w-4" />
+            <LineChart className="h-4 w-4" aria-hidden/>
           </span>
-          FOOTBALL EDGE DETECTOR
+          ElPelotazo
         </Link>
-        <button
-          onClick={() => setMobileOpen(true)}
-          aria-label="Abrir menú"
-          className="rounded-lg border border-surface-border p-2 text-slate-300 hover:bg-surface-alt/60"
-        >
-          <Menu className="h-5 w-5" />
+        <button type="button" onClick={open} aria-label="Abrir menú" aria-controls="mobile-menu" aria-expanded={mobileOpen}>
+          <Menu className="h-5 w-5" aria-hidden/>
         </button>
       </header>
 
-      {/* Sidebar fija de escritorio. */}
       <aside className="hidden w-64 shrink-0 border-r border-surface-border bg-surface-raised lg:fixed lg:inset-y-0 lg:left-0 lg:block">
-        <SidebarContent />
+        <SidebarContent online={online} />
       </aside>
 
-      {/* Drawer movil: overlay + panel deslizante, solo si esta abierto. */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-72 border-r border-surface-border bg-surface-raised shadow-2xl">
-            <div className="flex justify-end px-3 pt-3">
-              <button
-                onClick={() => setMobileOpen(false)}
-                aria-label="Cerrar menú"
-                className="rounded-lg p-2 text-slate-400 hover:bg-surface-alt/60"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <SidebarContent onNavigate={() => setMobileOpen(false)} />
-          </aside>
-        </div>
-      )}
+      {online === false && <p className="connection-warning" role="status">
+        Sin conexión con ElPelotazo. Los datos visibles pueden estar desactualizados.
+      </p>}
+
+      <dialog ref={drawer} id="mobile-menu" className="mobile-drawer" aria-label="Menú de ElPelotazo"
+        onClose={() => setMobileOpen(false)} onClick={event => { if (event.target === event.currentTarget) close(); }}>
+        {mobileOpen && <div className="mobile-drawer-panel">
+          <div className="flex justify-end px-3 pt-2">
+            <button type="button" onClick={close} aria-label="Cerrar menú"><X className="h-5 w-5" aria-hidden/></button>
+          </div>
+          <SidebarContent online={online} onNavigate={close}/>
+        </div>}
+      </dialog>
+
+      <nav className="mobile-navigation" aria-label="Navegación móvil">
+        {MOBILE_ITEMS.map(({href, label, icon: Icon, related}) => (
+          <Link key={href} href={href} prefetch={false}
+            aria-current={[href, ...related].some(path => isActive(pathname, path)) ? "page" : undefined}>
+            <Icon aria-hidden/><span>{label}</span>
+          </Link>
+        ))}
+        <button type="button" onClick={open} aria-controls="mobile-menu" aria-expanded={mobileOpen} className={
+          MOBILE_ITEMS.some(item => [item.href, ...item.related].some(path => isActive(pathname, path))) ? "" : "active"
+        }>
+          <Menu aria-hidden/><span>Más</span>
+        </button>
+      </nav>
     </>
   );
 }

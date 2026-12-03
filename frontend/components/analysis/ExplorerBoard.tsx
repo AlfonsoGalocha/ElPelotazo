@@ -1,5 +1,7 @@
 "use client";
 
+import MobileFilters from "@/components/MobileFilters";
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import TeamLogo from "@/components/TeamLogo";
@@ -51,7 +53,7 @@ export default function ExplorerBoard() {
 
   return (
     <div className="space-y-3">
-      <section className="space-y-2 rounded-xl border border-surface-border bg-card p-3">
+      <MobileFilters><section className="space-y-2 rounded-xl border border-surface-border bg-card p-3">
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label="Métrica" value={metric} onChange={e => setMetric(e.target.value)}
                   className="rounded border border-surface-border bg-surface-raised px-2 py-1.5 text-sm">
@@ -103,7 +105,7 @@ export default function ExplorerBoard() {
                    className="w-14 rounded border border-surface-border bg-surface-raised px-2 py-1 text-sm text-slate-100" />
           </label>
         </div>
-      </section>
+      </section></MobileFilters>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className={`rounded px-2 py-0.5 font-semibold ${predictive ? "bg-violet-500/15 text-violet-300" : "bg-sky-500/15 text-sky-300"}`}>
@@ -121,7 +123,7 @@ export default function ExplorerBoard() {
       {data && !data.rows.length && <EmptyNote>Ningún partido cumple los filtros (prueba a bajar la muestra mínima o ampliar fechas).</EmptyNote>}
       {data && data.rows.length > 0 && (
         <div className="overflow-x-auto rounded-xl border border-surface-border bg-card">
-          <table className="w-full text-sm">
+          <ResponsiveTable className="w-full text-sm">
             <thead className="text-xs text-slate-400"><tr>
               <th scope="col" className="px-3 py-2 text-left">Partido</th>
               <th scope="col" className="px-3 py-2 text-right">
@@ -129,7 +131,7 @@ export default function ExplorerBoard() {
                   {metric === "line" ? `Más de ${lineLabel(line)}` : data.label} {order === "desc" ? "↓" : "↑"}
                 </button>
               </th>
-              {!predictive && <th scope="col" className="hidden px-3 py-2 text-right sm:table-cell">Local · Visitante</th>}
+              {!predictive && <th scope="col" className="px-3 py-2 text-right">Local · Visitante</th>}
               <th scope="col" className="px-3 py-2 text-right" title="Partidos con dato en cada muestra / solicitados">Muestra</th>
             </tr></thead>
             <tbody>
@@ -147,7 +149,7 @@ export default function ExplorerBoard() {
                   </td>
                   <td className={`px-3 py-2 text-right font-semibold tabular-nums ${predictive ? "text-violet-300" : "text-slate-100"}`}>{show(row.value)}</td>
                   {!predictive && (
-                    <td className="hidden px-3 py-2 text-right text-xs tabular-nums text-slate-400 sm:table-cell">
+                    <td className="px-3 py-2 text-right text-xs tabular-nums text-slate-400">
                       {show(row.home_value)} · {show(row.away_value)}
                       {row.counts && <span className="block">{row.counts.home}/{row.sample.home} · {row.counts.away}/{row.sample.away}</span>}
                     </td>
@@ -158,7 +160,7 @@ export default function ExplorerBoard() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResponsiveTable>
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getPredictionDetail, getSelectorDecisionsForMatch } from "@/lib/api";
@@ -124,7 +125,7 @@ export default async function SignalDetailPage({ params }: { params: { id: strin
             Cuotas por casa de apuestas
           </h2>
           <div className="overflow-hidden rounded-lg border border-surface-border">
-            <table className="w-full text-sm">
+            <ResponsiveTable className="w-full text-sm">
               <thead className="bg-surface-raised text-left text-[11px] uppercase text-slate-500">
                 <tr>
                   <th className="px-3 py-2">Casa</th>
@@ -157,7 +158,7 @@ export default async function SignalDetailPage({ params }: { params: { id: strin
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ResponsiveTable>
           </div>
           <p className="mt-2 text-xs text-slate-500">
             {signal.bookmaker_odds_from_archive

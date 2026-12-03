@@ -1,3 +1,5 @@
+import MobileFilters from "@/components/MobileFilters";
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import TeamLogo from "@/components/TeamLogo";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -19,7 +21,7 @@ export default function History({page, search}: {page: HistoryPage; search: Sear
       </div>
       <a className={input + " inline-flex items-center"} href={`${route}/export?${params(search)}`}>Descargar CSV</a>
     </div>
-    <form action={route} className="mb-3 flex flex-wrap items-end gap-2">
+    <MobileFilters label="Filtros del historial"><form action={route} className="mb-3 flex flex-wrap items-end gap-2">
       {[...params(base)].map(([key, value]) => <input key={key} type="hidden" name={key} value={value}/>)}
       <label className="min-w-44 flex-1 text-xs text-slate-400">Equipo o partido
         <input type="search" name="history_search" defaultValue={history_search} maxLength={120} placeholder="Buscar equipo…" className={`mt-1 block w-full ${input}`}/>
@@ -46,18 +48,18 @@ export default function History({page, search}: {page: HistoryPage; search: Sear
         </select>
       </label>
       <button className={input + " border-accent/60 bg-accent/15"}>Aplicar al historial</button>
-    </form>
+    </form></MobileFilters>
     {search.history_market && <p className="mb-3 text-sm text-slate-300">
       {MARKET_DISPLAY_NAMES[search.history_market] ?? search.history_market} · <Link className="text-accent" href={url({...search, history_market: undefined, history_page: undefined})}>Quitar mercado del historial</Link>
     </p>}
     {page.rows.length ? <div className="max-h-[min(530px,65dvh)] overflow-auto rounded-lg border border-surface-border" tabIndex={0} role="region" aria-label="Tabla de selecciones con desplazamiento">
-      <table className="w-full min-w-[1050px] text-left text-xs">
+      <ResponsiveTable mode="cards" primary="0,1,3,5" className="w-full min-w-[1050px] text-left text-xs">
         <thead className="sticky top-0 z-10 bg-surface-raised text-xs text-slate-300">
           <tr>{columns.map(label => <th key={label} scope="col" className="whitespace-nowrap px-2 py-3">{label}</th>)}</tr>
         </thead>
         <tbody className="divide-y divide-surface-border">{page.rows.map(row => {
           const outcome = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
-          return <tr key={row.match_id} className="hover:bg-surface-raised/60 [&>td]:px-2 [&>td]:py-2.5">
+          return <ResponsiveRow key={row.match_id} className="hover:bg-surface-raised/60 [&>td]:px-2 [&>td]:py-2.5">
             <td className="min-w-[155px]"><Link className="flex items-center gap-1 font-medium hover:text-accent" href={`/matches/${row.match_id}`}>
               {row.teams.filter(team => team.logo_url).map((team, index) => <TeamLogo key={index} name={team.name} logoUrl={team.logo_url} size="sm" className="!h-4 !w-4 shrink-0"/>)}
               {row.match}
@@ -66,9 +68,9 @@ export default function History({page, search}: {page: HistoryPage; search: Sear
             <td>{MARKET_DISPLAY_NAMES[row.market] ?? row.market}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
             <td>{row.bookmaker}</td><td>{rate(row.ev)}</td><td className={outcome[1]}>{outcome[0]}</td>
             <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
-          </tr>;
+          </ResponsiveRow>;
         })}</tbody>
-      </table>
+      </ResponsiveTable>
     </div> : <p className="rounded-lg border border-dashed border-surface-border p-6 text-sm text-slate-400">No hay selecciones para estos filtros del historial.</p>}
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-300">
       <p>Mostrando {page.total ? (page.page - 1) * page.page_size + 1 : 0}–{Math.min(page.page * page.page_size, page.total)} de {page.total} selecciones.</p>

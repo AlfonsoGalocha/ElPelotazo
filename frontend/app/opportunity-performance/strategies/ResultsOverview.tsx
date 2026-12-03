@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Coins, Flag, Flame, FlaskConical, Layers3, Target, TrendingUp} from "lucide-react";
 import CompetitionBadge from "@/components/CompetitionBadge";
@@ -106,7 +107,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
           </span>}
         </h2>
         {history.length ? <div className="lab-history-preview lab-history-scroll" tabIndex={0} role="region" aria-label="Desplazar historial de selecciones">
-          <table><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
+          <ResponsiveTable mode="matrix"><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
           <tbody>{history.map(row => {
             const result = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
             const match = matches.get(row.match_id);
@@ -120,7 +121,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
               <td>{market(row.market)}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
               <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
             </tr>;
-          })}</tbody></table>
+          })}</tbody></ResponsiveTable>
         </div> : <div className="lab-empty"><Flag aria-hidden/><p>Sin selecciones en este periodo</p><span>Prueba otro periodo, mercado o rango de cuota.</span></div>}
         <footer>{historyPage && <PanelPages page={historyPage.page} size={historyPage.page_size} total={historyTotal} search={search} parameter="history_page"/>}
           <Link href={historyUrl} prefetch={false}>Ver historial completo <ArrowRight aria-hidden/></Link></footer>

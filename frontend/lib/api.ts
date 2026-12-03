@@ -1,3 +1,4 @@
+import {canProxyRead} from "./browser-read";
 import type {
   BestOfDay,
   Competition,
@@ -39,7 +40,9 @@ function resolveApiUrl(): string {
 }
 
 export async function apiFetch<T>(path: string): Promise<T> {
-  const res = await fetch(`${resolveApiUrl()}${path}`, { cache: "no-store" });
+  const endpoint = typeof window !== "undefined" && canProxyRead(path.split("?")[0])
+    ? `/api/read${path}` : `${resolveApiUrl()}${path}`;
+  const res = await fetch(endpoint, {cache: "no-store"});
   if (!res.ok) {
     throw new Error(`API ${path} respondio ${res.status}`);
   }

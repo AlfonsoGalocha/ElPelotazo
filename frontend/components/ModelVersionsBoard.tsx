@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { useEffect, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { getModelPerformance, getModels } from "@/lib/api";
@@ -86,7 +87,7 @@ export default function ModelVersionsBoard() {
           <div key={code}>
             <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">{code}</h2>
             <div className="overflow-hidden rounded-xl border border-surface-border bg-card">
-              <table className="w-full text-sm">
+              <ResponsiveTable className="w-full text-sm">
                 <thead className="bg-surface-alt/60 text-left text-[11px] uppercase text-slate-500">
                   <tr>
                     <th className="px-3 py-2">Entrenada</th>
@@ -125,7 +126,7 @@ export default function ModelVersionsBoard() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </ResponsiveTable>
             </div>
           </div>
         );

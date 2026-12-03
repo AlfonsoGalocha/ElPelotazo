@@ -1,5 +1,7 @@
 "use client";
 
+import MobileFilters from "@/components/MobileFilters";
+
 import Link from "next/link";
 import {useState, type ReactNode} from "react";
 import {METHOD_LABELS as CONFIG_LABELS} from "../../app/capital-lab/dashboard";
@@ -37,14 +39,14 @@ export function CapitalFields({catalog, filters}:{catalog:Catalog; filters:Query
 export function Filters({path="/bot-center", tab, query, children, placeholder="Nombre o ID"}:{
   path?:string; tab:string; query:Query; children?:ReactNode; placeholder?:string;
 }) {
-  return <form key={JSON.stringify(query)} action={path} method="get" className="bot-filter">
+  return <MobileFilters><form key={JSON.stringify(query)} action={path} method="get" className="bot-filter">
     <input type="hidden" name="tab" value={tab}/>
     <input type="hidden" name="page_size" value={query.page_size ?? "25"}/>
     {query.ids && <input type="hidden" name="ids" value={query.ids}/>}
     <label>Buscar<input className={field} name="q" placeholder={placeholder} defaultValue={query.q} maxLength={120}/></label>
     {children}
     <button className={action} type="submit">Filtrar</button>
-  </form>;
+  </form></MobileFilters>;
 }
 
 export function Pager({data, query, path="/bot-center", label="resultados", pageKey="page", sizeKey="page_size"}:{

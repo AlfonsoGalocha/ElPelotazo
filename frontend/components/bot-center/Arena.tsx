@@ -1,8 +1,9 @@
 "use client";
 
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {useEffect,useState} from "react";
-import {Area, CartesianGrid, ComposedChart, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis} from "recharts";
+import Series from "./LazyCapitalSeries";
 import {
   ARENA_SORT_LABELS, BAND_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, PERIOD_LABELS, STRATEGY_LABELS,
   SUPERVISOR_STATE_LABELS, botUrl, capitalLabel, money, options, rate, tone, type ArenaPage, type ArenaRow, type Catalog, type Query,
@@ -10,35 +11,13 @@ import {
 import {action, CapitalFields, Filters, Pager, SelectField} from "./ListControls";
 
 const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4";
-const colors = ["#c084fc","#34d399","#60a5fa","#fb923c"];
 type Details = {curve:{at:string; equity:number; reliability:number|null}[]; volume:number; abstentions:number;
   peak_exposure:number; drawdown_pct:number|null; wins:number; losses:number; pending:number; max_stake:number; rank:number|null};
 export type Comparison = {rows:(ArenaRow & {details:Details; quality?:{lower:number; upper:number; coverage:number}})[];
   limitations:string[]; matched:boolean};
 
-export function Series({sets}: {sets:{name:string; points:Details["curve"]}[]}) {
-  const ticks = new Map<string, Record<string,number|string>>();
-  sets.forEach((s,i)=>s.points.forEach(point=>{
-    const row=ticks.get(point.at) ?? {at:point.at};
-    row["series"+i]=point.equity;
-    ticks.set(point.at,row);
-  }));
-  if (!ticks.size) return <p className="text-sm text-slate-400">Aún no hay liquidaciones para dibujar la evolución.</p>;
-  const points=[...ticks.values()].sort((a,b)=>String(a.at).localeCompare(String(b.at)));
-  return <div className="h-64 min-w-0">
-    <ResponsiveContainer width="100%" height="100%"><ComposedChart data={points}>
-      <CartesianGrid stroke="#403554" strokeDasharray="3 5"/>
-      <XAxis dataKey="at" tick={{fill:"#94a3b8",fontSize:11}} tickFormatter={value=>String(value).slice(0,10)}/>
-      <YAxis tick={{fill:"#94a3b8",fontSize:11}} tickFormatter={money} domain={["auto","auto"]}/>
-      <Tooltip contentStyle={{background:"#1e1830",borderColor:"#5b497d"}} formatter={(value:number)=>money(value)}/>
-      <Legend/>
-      {sets.map((s,i)=><Area key={s.name} type="stepAfter" connectNulls dataKey={"series"+i}
-        name={s.name} stroke={colors[i]} fill={colors[i]} fillOpacity={.10} dot={false} isAnimationActive={false}/>)}
-    </ComposedChart></ResponsiveContainer>
-  </div>;
-}
-
 function ComparisonPanel({result}:{result:Comparison}) {
+  const [selectedMetric, setSelectedMetric] = useState("ROI");
   const metrics:[string,(r:Comparison["rows"][number])=>string][]=[
     ["Capital final",r=>money(r.final_capital_cents)],["Beneficio",r=>money(r.net_profit_cents)],["ROI",r=>rate(r.roi)],
     ["Aciertos / fallos",r=>r.wins+" / "+r.losses],["Acierto",r=>rate(r.hit_rate)],
@@ -49,7 +28,8 @@ function ComparisonPanel({result}:{result:Comparison}) {
     ["Evidencia",r=>r.evidence_state ? SUPERVISOR_STATE_LABELS[r.evidence_state] : "Insuficiente"],
     ["Puntuación del Supervisor",r=>r.supervisor_score?.toFixed(2) ?? "—"],
   ];
-  return <section className={panel} aria-label="Comparador de bots">
+  const metric = metrics.find(([label]) => label === selectedMetric) ?? metrics[0];
+  return <section className={panel+" bot-comparison"} aria-label="Comparador de bots">
     <h2 className="mb-2 font-semibold">Comparación de bots</h2>
     <Series sets={result.rows.map(r=>({name:r.name,points:r.details.curve}))}/>
     <p className="my-2 text-sm text-slate-300">{result.matched
@@ -57,11 +37,23 @@ function ComparisonPanel({result}:{result:Comparison}) {
       : "Control a igualdad de exposición no evaluable para esta selección."}</p>
     {!!result.limitations.length && <ul className="list-inside list-disc text-sm text-amber-300">
       {result.limitations.map(x=><li key={x}>{x}</li>)}</ul>}
-    <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>
+    <div className="mobile-only bot-comparison-picker">
+      <label>Métrica
+        <select className="rounded border border-surface-border bg-surface-raised px-2" value={selectedMetric}
+          onChange={event => setSelectedMetric(event.target.value)} aria-label="Métrica del comparador">
+          {metrics.map(([label]) => <option key={label}>{label}</option>)}
+        </select>
+      </label>
+      <dl aria-live="polite">
+        {result.rows.map(row => <div key={row.bot_id}><dt><Link href={botUrl(row.bot_id)} prefetch={false}>
+          #{row.bot_id} · {row.name}</Link></dt><dd>{metric[1](row)}</dd></div>)}
+      </dl>
+    </div>
+    <div className="bot-comparison-desktop overflow-x-auto"><ResponsiveTable mode="matrix" className="w-full text-sm"><thead><tr>
       <th className="text-left">Métrica</th>{result.rows.map(r=><th key={r.bot_id}><Link href={botUrl(r.bot_id)}>#{r.bot_id}</Link></th>)}
     </tr></thead><tbody>{metrics.map(([label,read])=><tr key={label} className="border-t border-surface-border">
       <th scope="row" className="py-2 text-left font-normal">{label}</th>
-      {result.rows.map(r=><td className="px-2 text-center" key={r.bot_id}>{read(r)}</td>)}</tr>)}</tbody></table></div>
+      {result.rows.map(r=><td className="px-2 text-center" key={r.bot_id}>{read(r)}</td>)}</tr>)}</tbody></ResponsiveTable></div>
   </section>;
 }
 
@@ -114,10 +106,10 @@ export default function Arena({page, query, catalog}: {page:ArenaPage|null; quer
       {status && <p role="status" className="mt-2 text-sm text-slate-300">{status}</p>}
     </div>
       <div className="overflow-x-auto">
-        <table className="bot-arena-table text-left">
+        <ResponsiveTable mode="cards" primary="0,3,4,5,6,9" className="bot-arena-table text-left">
           <thead className="text-xs text-slate-400"><tr>{["Bot","Estrategia y rango","Método","A/F","Acierto","Beneficio","ROI","Drawdown","Puntuación","Evidencia"]
             .map(label=><th scope="col" key={label}>{label}</th>)}</tr></thead>
-          <tbody>{page?.rows.map(row=><tr key={row.bot_id} className="border-t border-surface-border/60">
+          <tbody>{page?.rows.map(row=><ResponsiveRow key={row.bot_id} className="border-t border-surface-border/60">
             <td><label className="mr-2 inline-flex items-center gap-1">
               <input aria-label={"Comparar "+row.name} type="checkbox" checked={picked.some(p=>p.id===row.bot_id)}
                 disabled={picked.length>=4 && !picked.some(p=>p.id===row.bot_id)} onChange={()=>toggle(row)}/>
@@ -132,8 +124,8 @@ export default function Arena({page, query, catalog}: {page:ArenaPage|null; quer
             <td data-label="Puntuación" title={row.quality ? `Cobertura ${row.quality.coverage} %; escala 0–100` : "Componentes no evaluables"}>
               {row.quality ? row.quality.lower.toFixed(1)+"–"+row.quality.upper.toFixed(1) : "—"}</td>
             <td data-label="Evidencia">{row.evidence_state ? SUPERVISOR_STATE_LABELS[row.evidence_state] : "Insuficiente"}</td>
-          </tr>)}</tbody>
-        </table>
+          </ResponsiveRow>)}</tbody>
+        </ResponsiveTable>
       </div>
       {page && <Pager data={page} query={{...query,tab:"arena"}} label="bots"/>}
     </section>

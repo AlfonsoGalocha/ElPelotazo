@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { Bot, Trophy, CircleDot, Flag, ChevronDown } from "lucide-react";
@@ -26,7 +27,7 @@ const SECTIONS: { label: string; icon: typeof Trophy; markets: string[] }[] = [
 function PredictionTable({ predictions }: { predictions: Prediction[] }) {
   return (
     <div className="overflow-hidden rounded-lg border border-surface-border">
-      <table className="w-full text-sm">
+      <ResponsiveTable className="w-full text-sm">
         <thead className="bg-surface-raised text-left text-[11px] uppercase text-slate-500">
           <tr>
             <th className="px-3 py-2">Mercado</th>
@@ -70,7 +71,7 @@ function PredictionTable({ predictions }: { predictions: Prediction[] }) {
             </tr>;
           })}
         </tbody>
-      </table>
+      </ResponsiveTable>
     </div>
   );
 }
@@ -133,7 +134,7 @@ function PreMatchSection({ forecast }: { forecast: PreMatchForecast }) {
         <details>
           <summary className="cursor-pointer text-sm text-slate-400">Todos los mercados ({forecast.markets.length})</summary>
           <div className="mt-2 overflow-x-auto">
-            <table className="w-full whitespace-nowrap text-left text-sm">
+            <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
               <thead><tr>{["Mercado", "Probabilidad", "Cuota", "Resultado"].map(label =>
                 <th scope="col" key={label} className="p-2 text-slate-400">{label}</th>)}</tr></thead>
               <tbody>{forecast.markets.map(row => (
@@ -144,7 +145,7 @@ function PreMatchSection({ forecast }: { forecast: PreMatchForecast }) {
                   <td className="p-2"><Outcome value={row.is_correct} /></td>
                 </tr>
               ))}</tbody>
-            </table>
+            </ResponsiveTable>
           </div>
         </details>
       )}
@@ -193,7 +194,7 @@ export default async function MatchDetailPage({ params }: { params: { id: string
             Es un modelo candidato: queda fuera del ranking principal y aparece aparte en «Mejores predicciones». El bot sí la evalúa.
           </p>
           <div className="overflow-x-auto">
-            <table className="w-full whitespace-nowrap text-left text-sm">
+            <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
               <thead><tr>{["Mercado", "Modelo", "Prob. de mercado", "Cuota guardada", "Origen de cuotas"].map(label =>
                 <th scope="col" key={label} className="p-2 text-slate-400">{label}</th>)}</tr></thead>
               <tbody>{preview.markets.map(row => (
@@ -207,7 +208,7 @@ export default async function MatchDetailPage({ params }: { params: { id: string
                   <td className="p-2">{row.odds_origin_at && row.odds !== null ? formatMatchDateTime(row.odds_origin_at) : "—"}</td>
                 </tr>
               ))}</tbody>
-            </table>
+            </ResponsiveTable>
           </div>
         </section>
       )}

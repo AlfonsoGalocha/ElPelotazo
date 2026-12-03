@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import TeamLogo from "@/components/TeamLogo";
 import { apiFetch } from "@/lib/api";
@@ -34,7 +35,7 @@ export default function CandidateOpportunities({ days = 3 }: { days?: number }) 
       {data && !data.length && <p className="p-4 text-sm text-slate-400">Ninguna oportunidad verificada en los próximos {days} días.</p>}
       {data && data.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full whitespace-nowrap text-sm">
+          <ResponsiveTable className="w-full whitespace-nowrap text-sm">
             <thead className="text-left text-xs text-slate-400"><tr>
               <th className="px-3 py-2">Partido</th><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Mercado</th>
               <th className="px-3 py-2">Prob. modelo</th><th className="px-3 py-2">Cuota</th><th className="px-3 py-2">EV estimado</th>
@@ -61,7 +62,7 @@ export default function CandidateOpportunities({ days = 3 }: { days?: number }) 
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ResponsiveTable>
         </div>
       )}
     </section>

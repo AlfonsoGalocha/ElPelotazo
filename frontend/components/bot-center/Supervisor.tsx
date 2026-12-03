@@ -1,3 +1,4 @@
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {
   BAND_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, STRATEGY_LABELS, SUPERVISOR_STATES, SUPERVISOR_STATE_LABELS,
@@ -15,7 +16,7 @@ export default function Supervisor({page}: {page: SupervisorPage|null}) {
       muestra: &ldquo;experimental&rdquo; es el punto de partida honesto.
     </section> : <section className={panel + " overflow-x-auto"}>
       <h2 className="mb-3 text-base font-semibold">Clasificación del Supervisor</h2>
-      <table className="w-full min-w-[980px] text-sm">
+      <ResponsiveTable mode="cards" primary="0,3,4,7" className="w-full min-w-[980px] text-sm">
         <thead className="text-left text-xs uppercase text-slate-400">
           <tr>
             <th className="pb-2 pr-3">Bot</th><th className="pb-2 pr-3">Estrategia · banda</th>
@@ -26,7 +27,7 @@ export default function Supervisor({page}: {page: SupervisorPage|null}) {
             <th className="pb-2">Señales</th>
           </tr>
         </thead>
-        <tbody>{page.rows.map(row => <tr key={row.bot_id} className="border-t border-surface-border/60">
+        <tbody>{page.rows.map(row => <ResponsiveRow key={row.bot_id} className="border-t border-surface-border/60">
           <td className="py-2 pr-3"><Link className="text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link></td>
           <td className="py-2 pr-3">{STRATEGY_LABELS[row.strategy] ?? row.strategy} · {BAND_LABELS[row.band] ?? row.band}</td>
           <td className="py-2 pr-3">{METHOD_LABELS[row.capital_method] ?? row.capital_method}</td>
@@ -47,8 +48,8 @@ export default function Supervisor({page}: {page: SupervisorPage|null}) {
             {row.brier != null && row.brier_baseline != null && row.brier > row.brier_baseline
               && <span className="text-amber-300">Mal calibrado</span>}
           </td>
-        </tr>)}</tbody>
-      </table>
+        </ResponsiveRow>)}</tbody>
+      </ResponsiveTable>
 
     </section>}
   </div>;

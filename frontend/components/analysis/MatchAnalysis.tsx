@@ -44,7 +44,7 @@ function Filters({ value, onChange, competition }: { value: AnalysisFilters; onC
 function Coverage({ data }: { data: Analysis }) {
   const items = [["goals", "Goles"], ["corners", "Córners"], ["shots", "Tiros"], ["shots_on_target", "A puerta"], ["possession", "Posesión"]] as const;
   return (
-    <p className="text-xs text-slate-400">
+    <p className="match-sample-coverage text-xs text-slate-400">
       Cobertura de la muestra · {items.map(([key, name]) => (
         <span key={key} className="mr-2 whitespace-nowrap">{name} {data.home.coverage[key]?.n ?? 0}/{data.home.coverage[key]?.of ?? 0} · {data.away.coverage[key]?.n ?? 0}/{data.away.coverage[key]?.of ?? 0}</span>
       ))}

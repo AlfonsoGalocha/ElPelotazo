@@ -1,3 +1,5 @@
+import MobileFilters from "@/components/MobileFilters";
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import TeamLogo from "@/components/TeamLogo";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -23,7 +25,7 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
     </div>
     <details className="capital-history-filter" open={Boolean(history_search || history_status || history_sort || history_direction || history_size)}>
     <summary className="cursor-pointer text-sm text-violet-200">Buscar, filtrar u ordenar historial completo</summary>
-    <form action={route} className="mt-2 flex flex-wrap items-end gap-2">
+    <MobileFilters label="Filtros del historial"><form action={route} className="mt-2 flex flex-wrap items-end gap-2">
       {[...params(base)].map(([key, value]) => <input key={key} type="hidden" name={key} value={value}/>)}
       <label className="min-w-44 flex-1 text-xs text-slate-400">Equipo o partido
         <input type="search" name="history_search" defaultValue={history_search} maxLength={120} placeholder="Buscar equipo…"
@@ -52,15 +54,15 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
         </select>
       </label>
       <button className={input + " border-accent/60 bg-accent/15"}>Aplicar al historial</button>
-    </form>
+    </form></MobileFilters>
     </details>
     {page.rows.length ? <div className="lab-history-preview"
       tabIndex={0} role="region" aria-label="Tabla de operaciones con desplazamiento">
-      <table className="min-w-[420px]">
+      <ResponsiveTable mode="cards" primary="0,1,4,5" className="min-w-[420px]">
         <thead><tr>{columns.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{page.rows.map((row,index)=>{
           const outcome=outcomes[row.status]??[row.status,"text-slate-400"];
-          return <tr key={`${row.match_id}-${row.market}-${index}`}>
+          return <ResponsiveRow key={`${row.match_id}-${row.market}-${index}`}>
             <td><Link className="lab-match font-medium hover:text-accent" href={`/matches/${row.match_id}`}>
               {!!row.teams?.length && <span className="lab-crests">{row.teams.filter(t=>t.logo_url).map((t,i)=><TeamLogo key={i} name={t.name} logoUrl={t.logo_url} size="sm"/>)}</span>}
               {row.match}</Link>
@@ -82,9 +84,9 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
               </details></td>
             <td>{money(row.stake_cents)}</td><td className={outcome[1]}>{outcome[0]}</td>
             <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td><td>{money(row.capital_after_cents)}</td>
-          </tr>;
+          </ResponsiveRow>;
         })}</tbody>
-      </table>
+      </ResponsiveTable>
     </div> : <p className="p-5 text-sm text-slate-400">No hay operaciones para estos filtros del historial.</p>}
     <div className="mt-auto flex flex-wrap items-center justify-between gap-2 px-3 py-3 text-xs text-slate-300">
       <p>Mostrando {page.total ? (page.page - 1) * page.page_size + 1 : 0}–{Math.min(page.page * page.page_size, page.total)} de {page.total} operaciones.</p>

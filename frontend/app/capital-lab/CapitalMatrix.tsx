@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {useEffect, useRef, useState} from "react";
 import {ArrowUpRight, Grid3X3} from "lucide-react";
@@ -129,7 +130,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
         scenario:cell.scenario,summary:getSummary(cell),loading:results[cell.query]===undefined,
       }))}/> : <>
       <div className="capital-table-scroll" tabIndex={0} role="region" aria-label="Matriz de rendimiento">
-        <table className="capital-data-table capital-heatmap"><thead><tr>
+        <ResponsiveTable mode="matrix" className="capital-data-table capital-heatmap"><thead><tr>
           <th scope="col">{perspective==="method_band" ? "Método" : "Estrategia"}</th>
           {colKeys.map(key=><th key={key} scope="col">{perspective==="strategy_method" ? methodLabel(key) : bandLabel(key)}</th>)}
         </tr></thead><tbody>
@@ -151,7 +152,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
                 onFocus={()=>setTooltip(scenario)} onClick={()=>onSelect(scenario)}>{label}</button></td>;
             })}
           </tr>)}
-        </tbody></table>
+        </tbody></ResponsiveTable>
       </div>
       <div className="capital-cell-inspection" aria-live="polite">
         {tooltip ? <><strong>{STRATEGY_LABELS[tooltip.strategy]} · {methodLabel(tooltip.method)} · {bandLabel(tooltip.band)}</strong>

@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import type { ShadowReport } from "@/lib/api";
 import { formatMatchDateTime } from "@/lib/dates";
@@ -16,7 +17,7 @@ export default function UpcomingStrategyPicks({ upcoming, names }: {
 
   const strategies = Object.entries(names);
   return <div className="overflow-x-auto">
-    <table className="w-full whitespace-nowrap text-left text-sm">
+    <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
       <thead><tr><th className="pr-3">Partido y corte</th>{strategies.map(([key, name]) =>
         <th className="pr-3" key={key}>{name}</th>)}</tr></thead>
       <tbody>{upcoming.map(row => <tr key={row.match_id} className="border-t border-surface-border">
@@ -34,6 +35,6 @@ export default function UpcomingStrategyPicks({ upcoming, names }: {
           </> : reasons[reason] ?? "Sin selección"}</td>;
         })}
       </tr>)}</tbody>
-    </table>
+    </ResponsiveTable>
   </div>;
 }

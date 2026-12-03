@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import type {ShadowEconomics} from "@/lib/api";
 import {
@@ -59,7 +60,7 @@ export function ComparisonTable({comparison, labelFor}: {
   return <section className={panel + " overflow-x-auto"}>
     <h2 className="font-semibold">Comparativa {comparison.compare_by === "strategy" ? "entre estrategias" : "entre métodos de capital"}</h2>
     <p className="my-2 text-xs text-amber-300">{comparison.note}</p>
-    <table className="w-full min-w-[820px] whitespace-nowrap text-left text-sm">
+    <ResponsiveTable mode="matrix" className="w-full min-w-[820px] whitespace-nowrap text-left text-sm">
       <thead><tr>{["Escenario", "Capital inicial", "Capital final", "Beneficio neto", "Crecimiento", "ROI", "Volumen liquidado", "Comprometido",
         "Operaciones", "Abstenciones", "Muestra", "Caída máxima"].map(label =>
         <th key={label} scope="col" className="px-2 py-2 text-xs text-slate-400">{label}</th>)}</tr></thead>
@@ -72,7 +73,7 @@ export function ComparisonTable({comparison, labelFor}: {
         <td>{money(row.volume_cents)}</td><td>{money(row.committed_cents)}</td><td>{row.operations}</td><td>{row.abstained}</td><td>{row.sample_size}</td>
         <td>{money(row.max_drawdown_cents)}</td>
       </tr>)}</tbody>
-    </table>
+    </ResponsiveTable>
   </section>;
 }
 
@@ -98,18 +99,18 @@ export function RiskPanel({risk}: {risk: RiskResult}) {
       </div>)}
     </div>
     {risk.stress && <div className="capital-table-scroll">
-      <table className="capital-data-table">
+      <ResponsiveTable mode="matrix" className="capital-data-table">
         <thead><tr><th>Acierto hipotético</th><th>Capital mediano</th><th>Probabilidad de pérdida</th><th>CVaR final</th></tr></thead>
         <tbody>{Object.entries(risk.stress).map(([level, row]) => <tr key={level}>
           <td>{level} %</td><td>{money(row.median_final_cents)}</td><td>{rate(row.probability_of_loss)}</td>
           <td>{money(row.cvar_5pct_cents)}</td>
         </tr>)}</tbody>
-      </table>
+      </ResponsiveTable>
     </div>}
     {risk.evidence_by_sample_size && Object.keys(risk.evidence_by_sample_size).length > 0 && <div>
       <h3 className="mb-1 font-medium">Evolución de la evidencia por tamaño de muestra</h3>
       <p className="mb-2 text-xs text-slate-400">Un tamaño mayor no es una garantía automática de significación estadística.</p>
-      <table className="w-full max-w-md whitespace-nowrap text-left text-sm">
+      <ResponsiveTable mode="matrix" className="w-full max-w-md whitespace-nowrap text-left text-sm">
         <thead><tr>{["n", "Acierto", "Beneficio", "ROI"].map(label => <th key={label} className="px-2 py-1 text-xs text-slate-400">{label}</th>)}</tr></thead>
         <tbody className="divide-y divide-surface-border">
           {Object.values(risk.evidence_by_sample_size).map(row => <tr key={row.n} className="[&>td]:px-2 [&>td]:py-1">
@@ -117,7 +118,7 @@ export function RiskPanel({risk}: {risk: RiskResult}) {
             <td className={tone(row.roi)}>{rate(row.roi)}</td>
           </tr>)}
         </tbody>
-      </table>
+      </ResponsiveTable>
     </div>}
   </section>;
 }
@@ -141,7 +142,7 @@ export function LiveTracking({report}: {report: CapitalReport}) {
       <div className="rounded-lg border border-surface-border p-3"><dt className="text-xs text-slate-400">Pendientes</dt>
         <dd className="mt-1 text-lg font-semibold">{report.summary.pending}</dd></div>
     </div>
-    {!!live?.scenarios?.length && <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left text-xs">
+    {!!live?.scenarios?.length && <div className="overflow-auto"><ResponsiveTable mode="matrix" className="w-full whitespace-nowrap text-left text-xs">
       <thead><tr>{["Escenario","Inicio","Última actualización","Inicial","Actual","Disponible","Comprometido","Neto","Pendientes","Liquidadas","Estado"].map(c=><th className="p-2" key={c}>{c}</th>)}</tr></thead>
       <tbody>{live.scenarios.map(row=><tr key={row.id} className="border-t border-surface-border">
         {[row.scope||"Acumulado",new Date(row.created_at).toLocaleString("es-ES",{timeZone:"Europe/Madrid"}),
@@ -149,7 +150,7 @@ export function LiveTracking({report}: {report: CapitalReport}) {
           money(row.equity_cents),money(row.available_cents),money(row.committed_cents),money(row.equity_cents-row.initial_capital_cents),
           row.selected-row.settled,row.settled,row.selected?"Con operaciones":"En espera"].map((item,i)=><td key={i} className="p-2">{item}</td>)}
       </tr>)}</tbody>
-    </table></div>}
+    </ResponsiveTable></div>}
     <div>
       <h3 className="mb-1 font-medium">Decisiones recientes</h3>
       {live?.recent_tickets.length ? <ul className="space-y-1 text-sm">

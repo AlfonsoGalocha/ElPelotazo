@@ -1,4 +1,5 @@
 "use client";
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useMemo, useState} from "react";
 import {CartesianGrid, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis} from "recharts";
 import {HYPOTHETICAL_ACCURACY_RATES, money, rate, tone, type OptimalCapitalizationAnalysis} from "./dashboard";
@@ -107,7 +108,7 @@ export default function OptimalCapitalization({data}: {data?: OptimalCapitalizat
         acierto hipotéticos distintos del histórico ({rate(data.p_hat)}). Nunca una medición -- siempre una pregunta
         del tipo &ldquo;qué pasaría si&rdquo;.
       </p>
-      <table className="w-full min-w-[760px] whitespace-nowrap text-left text-sm">
+      <ResponsiveTable className="w-full min-w-[760px] whitespace-nowrap text-left text-sm">
         <thead><tr>{["Acierto hipotético", "Capital final (mediana)", "Beneficio", "Crecimiento", "Caída máxima",
           "Capital mínimo", "Racha máx. de fallos", "Volumen"].map(label =>
           <th key={label} className="px-2 py-2 text-xs text-slate-400">{label}</th>)}</tr></thead>
@@ -127,7 +128,7 @@ export default function OptimalCapitalization({data}: {data?: OptimalCapitalizat
             </tr>;
           })}
         </tbody>
-      </table>
+      </ResponsiveTable>
     </section>
   </div>;
 }

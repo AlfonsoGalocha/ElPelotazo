@@ -1,3 +1,4 @@
+import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {BotSelection} from "./Favorites";
 import BotActions from "./BotActions";
@@ -16,7 +17,7 @@ export default function ActiveBots({bots,catalog}: {bots: Bot[]; catalog:Catalog
     Todavía no hay ningún bot creado. Empieza por la pestaña &ldquo;Constructor&rdquo;.
   </section>;
   return <section className={panel + " overflow-x-auto"}>
-    <table className="w-full min-w-[840px] text-sm">
+    <ResponsiveTable mode="cards" primary="0,2,3,4,7" className="w-full min-w-[840px] text-sm">
       <thead className="text-left text-xs uppercase text-slate-400">
         <tr>
           <th className="pb-2 pr-3">Bot</th><th className="pb-2 pr-3">Familia</th><th className="pb-2 pr-3">Estrategia</th>
@@ -25,7 +26,7 @@ export default function ActiveBots({bots,catalog}: {bots: Bot[]; catalog:Catalog
         </tr>
       </thead>
       <tbody>
-        {bots.map(bot => <tr key={bot.id} className="border-t border-surface-border/60">
+        {bots.map(bot => <ResponsiveRow key={bot.id} className="border-t border-surface-border/60">
           <td className="py-2 pr-3">
             <BotSelection id={bot.id}/><Link className="font-medium text-purple-200 hover:underline" href={botUrl(bot.id)}>{bot.config.name}</Link>
             <div className="text-xs text-slate-400">v{bot.config.version}{bot.config.experimental_group ? ` · ${bot.config.experimental_group}` : ""}</div>
@@ -41,8 +42,8 @@ export default function ActiveBots({bots,catalog}: {bots: Bot[]; catalog:Catalog
           <td className={`py-2 pr-3 ${bot.ledger ? tone(roi(bot.ledger)) : ""}`}>{bot.ledger ? rate(roi(bot.ledger)) : "—"}</td>
           <td className={`py-2 pr-3 ${bot.ledger ? tone(growth(bot.ledger)) : ""}`}>{bot.ledger ? rate(growth(bot.ledger)) : "—"}</td>
           <td className="py-2"><BotActions botId={bot.id} status={bot.status}/></td>
-        </tr>)}
+        </ResponsiveRow>)}
       </tbody>
-    </table>
+    </ResponsiveTable>
   </section>;
 }

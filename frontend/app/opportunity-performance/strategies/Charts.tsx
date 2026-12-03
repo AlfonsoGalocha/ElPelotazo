@@ -1,5 +1,6 @@
 "use client";
 
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useState} from "react";
 import {Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis} from "recharts";
 import CalibrationChart from "@/components/CalibrationChart";
@@ -72,7 +73,7 @@ export function Equity({strategies, selected, rounds}: {
         <h2 className="font-semibold">Rendimiento por jornada</h2>
         <p className="my-2 text-xs text-slate-400">La jornada corresponde a la competición y temporada del partido. Solo se incluyen selecciones con jornada o fase registrada.</p>
         <div className="max-h-[460px] overflow-auto">
-          <table className="w-full whitespace-nowrap text-left text-sm">
+          <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
             <thead className="sticky top-0 bg-surface-raised"><tr>
               {["Estrategia", "Competición", "Temporada", "Jornada o fase", "Selecciones", "Liquidadas", "Acierto", "ROI", "Neto", "Caída máx."].map(label =>
                 <th scope="col" key={label} className="px-3 py-2">{label}</th>)}
@@ -83,7 +84,7 @@ export function Equity({strategies, selected, rounds}: {
                 <td>{row.selections}</td><td>{row.settled}</td><td>{rate(row.accuracy)}</td><td className={tone(row.roi)}>{rate(row.roi)}</td>
                 <td>{money(row.settled ? row.profit_cents : null)}</td><td>{money(row.settled ? row.drawdown_cents : null)}</td>
               </tr>))}</tbody>
-          </table>
+          </ResponsiveTable>
           {!keys.some(key => rounds[key]?.length) && <p className="py-4 text-sm text-slate-400">No hay jornadas registradas para estas selecciones.</p>}
         </div>
       </section>
@@ -168,7 +169,7 @@ export function Reliability({calibration, stats}: {calibration: Calibration; sta
       <h3 className="mb-1 font-semibold">Bandas de probabilidad</h3>
       <p className="mb-2 text-xs text-slate-400">Cada banda incluye su límite inferior. El 100 % pertenece a la última banda.
         {" "}Una banda extrema (≥90 %) con menos de {MIN_SAMPLE_FOR_RELIABLE_EXTREME_BAND} liquidadas se marca: su acierto observado puede ser pura casualidad de muestra chica, no calibración real.</p>
-      <table className="w-full whitespace-nowrap text-left text-sm">
+      <ResponsiveTable className="w-full whitespace-nowrap text-left text-sm">
         <thead><tr>{["Banda", "Liquidadas", "Aciertos", "Prob. estimada", "Acierto observado"].map(label =>
           <th scope="col" key={label} className="p-2">{label}</th>)}</tr></thead>
         <tbody className="divide-y divide-surface-border">{bins.map(row => <tr key={row.low}
@@ -179,7 +180,7 @@ export function Reliability({calibration, stats}: {calibration: Calibration; sta
               muestra insuficiente
             </span>}</td>
         </tr>)}</tbody>
-      </table>
+      </ResponsiveTable>
     </section>
   </div>;
 }
