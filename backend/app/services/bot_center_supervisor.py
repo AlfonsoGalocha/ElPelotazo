@@ -35,7 +35,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from backend.app.db.models.bot_center import (
     Bot, BotArenaSnapshot, BotConfig, BotLedger, BotMilestoneReport, SupervisorReport,
 )
-from backend.app.services import adaptive_capital as cai
+from backend.app.services import adaptive_capital as cai, capital_quality
 from backend.app.services.bot_center_arena import settled_observations_for_bot
 
 STATES = (
@@ -53,7 +53,6 @@ Z_PROMISING = 1.0       # debilmente sugestivo, nunca "significativo".
 Z_CANDIDATE = 1.645     # ~95% a una cola.
 Z_ELITE = 2.33          # ~99% a una cola, EXIGIDO tambien fuera de muestra.
 MAX_ELITE_DRAWDOWN_RATIO = 0.5
-ISOLATED_DEPENDENCY_FRACTION = 0.5  # una sola liquidacion no puede explicar >50% del beneficio neto.
 DETERIORATION_Z = 1.645
 SIMULATION_PATHS = 2000
 SIMULATION_SEED = 20261204
@@ -89,25 +88,12 @@ def edge_z_score(observations):
 def calibration(observations):
     """Brier score del bot vs. un baseline ingenuo (su propio acierto medio
     constante) -- nunca evaluar solo por ROI/accuracy (regla de la skill)."""
-    if not observations:
-        return None, None
-    outcomes = [1.0 if row.won else 0.0 for row in observations]
-    probabilities = [row.opportunity.probability for row in observations]
-    brier = statistics.fmean((p - o) ** 2 for p, o in zip(probabilities, outcomes))
-    hit_rate = statistics.fmean(outcomes)
-    brier_baseline = statistics.fmean((hit_rate - o) ** 2 for o in outcomes)
-    return brier, brier_baseline
+    quality = capital_quality.observation_quality(observations)
+    return quality["brier"], quality["brier_baseline"]
 
 
 def isolated_dependency(observations):
-    """Spec 5 "dependencia de resultados aislados": una sola liquidacion
-    nunca puede sostener, ella sola, mas de la mitad del beneficio neto."""
-    if not observations:
-        return False
-    net_profit = sum(row.profit for row in observations)
-    if net_profit <= 0:
-        return False
-    return max(row.profit for row in observations) > ISOLATED_DEPENDENCY_FRACTION * net_profit
+    return capital_quality.observation_quality(observations)["isolated_dependency"]
 
 
 def recent_deterioration(observations):
@@ -205,8 +191,9 @@ def evaluate_bot(db, bot, config, ledger, *, now=None):
     n = len(observations)
     curve = cai.performance_curve(observations)
     z_full = edge_z_score(observations)
-    brier, brier_baseline = calibration(observations)
-    isolated = isolated_dependency(observations)
+    quality = capital_quality.observation_quality(observations)
+    brier, brier_baseline = quality["brier"], quality["brier_baseline"]
+    isolated = quality["isolated_dependency"]
     deteriorating, deterioration_z = recent_deterioration(observations)
     loss_probability = _simulate_loss_probability(observations, ledger.initial_capital_cents)
 

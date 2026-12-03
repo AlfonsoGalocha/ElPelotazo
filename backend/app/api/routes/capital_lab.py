@@ -23,6 +23,37 @@ def custom_methods(db: Session = Depends(get_db)):
     return capital_custom_methods(db)
 
 
+@router.get("/ranking")
+def rank_combinations(
+    period: Literal["all", "date", "weekend", "latest_round", "round", "last_7_days", "last_30_days", "season", "custom"] = "weekend",
+    date_from: date | None = None,
+    round_number: int | None = Query(None, ge=1, le=150),
+    date_to: date | None = None,
+    scope: Literal["primary", "experimental", "all"] = "all",
+    competition: str | None = Query(None, max_length=64),
+    market_scope: str = Query("all", max_length=64),
+    mode: Literal["independent", "accumulated"] = "independent",
+    initial_capital_cents: int = Query(30_000, ge=100, le=100_000_000),
+    weights: str | None = Query(None, max_length=40),
+    category: Literal["general", "growth", "protection", "efficiency", "consistency", "robustness", "pareto"] = "general",
+    family: str | None = Query(None, max_length=32),
+    grouped: bool = True,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=50),
+    detail: str | None = Query(None, max_length=140),
+    db: Session = Depends(get_db),
+):
+    from backend.app.services.capital_ranking import ranking, weights_from_query
+
+    try:
+        return ranking(db, period=period, lower=date_from, upper=date_to, scope=scope, competition=competition,
+                       market_scope=market_scope, accumulated=mode == "accumulated", capital=initial_capital_cents,
+                       weights=weights_from_query(weights), category=category, family=family, grouped=grouped,
+                       page=page, size=size, detail=detail, round_number=round_number)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/report")
 def report(
     strategy: str = Query("original", pattern="^(" + "|".join(WEIGHTS) + ")$"),

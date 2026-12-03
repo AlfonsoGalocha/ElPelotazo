@@ -325,13 +325,16 @@ def _adaptive_prediction(row, decision, predictions):
                                            "uncertainty_high": prediction.uncertainty_high}}
 
 
-def _observed_history_times(db, selected):
+def _observed_history_times(db, selected, *, evidence=None):
+    if evidence is None:
+        evidence = _settlement_evidence(db, {row["match_id"] for row, _ in selected})
+    return {row["match_id"]: cai.historical_end(dt.datetime.fromisoformat(row["kickoff"].rstrip("Z")),
+                evidence.get((row["match_id"], decision["market"], decision["outcome"] == "won"))) for row, decision in selected}
+
+
+def _settlement_evidence(db, ids):
     from backend.app.db.models.modeling import PredictionResult
 
-    def evidence_key(row, decision):
-        return row["match_id"], decision["market"], decision["outcome"] == "won"
-
-    ids = {row["match_id"] for row, _ in selected}
     evidence = {}
     if ids:
         from sqlalchemy import func
@@ -345,11 +348,10 @@ def _observed_history_times(db, selected):
             PredictionResult.settled_at > Match.kickoff_utc, PredictionResult.settlement_status.is_distinct_from("void"),
         ).group_by(Prediction.match_id, Prediction.market, PredictionResult.outcome):
             evidence[match_id, market, won] = recorded
-    return {row["match_id"]: cai.historical_end(dt.datetime.fromisoformat(row["kickoff"].rstrip("Z")),
-                evidence.get(evidence_key(row, decision))) for row, decision in selected}
+    return evidence
 
 
-def _replay(inputs, selected, fixture_count, method, params, initial_capital_cents, bankroll_mode, timing=None):
+def _replay(inputs, selected, fixture_count, method, params, initial_capital_cents, bankroll_mode, timing=None, *, cutoff=None):
     if method == "cai" and bankroll_mode != "cumulative":
         bankroll_mode = "cumulative"
     round_keys = {row["match_id"]: row["capital_round_key"] for row, _ in selected} if bankroll_mode == "per_round" else {}
@@ -395,6 +397,8 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
     settled_count = 0
     last_round_key = None
     for event in events:
+        if cutoff is not None and event["at"] >= cutoff:
+            break
         if event["kind"] == "commit":
             decision = event["decision"]
             if bankroll_mode == "per_round":

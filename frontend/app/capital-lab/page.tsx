@@ -5,6 +5,7 @@ import {apiFetch, getCompetitions} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
 import Filters from "./Filters";
 import History from "./History";
+import Ranking from "./Ranking";
 import AdaptiveCapital from "./AdaptiveCapital";
 import CapitalCurve from "./CapitalCurve";
 import CapitalWorkbench from "./CapitalWorkbench";
@@ -121,7 +122,8 @@ async function DeferredReport({query, search, view}: {query:string; search:Searc
 
 export default async function CapitalLabPage({searchParams}: {searchParams: Search}) {
   const legacyView = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab : undefined;
-  const overview = !searchParams.tab;
+  const rankingOnly = (searchParams.tab as string | undefined) === "ranking";
+  const overview = !searchParams.tab || rankingOnly;
   const view = legacyView ?? "simulator";
   const search: Search = {...searchParams, tab:view, mode: searchParams.mode ?? (view==="live" ? "prospective" : undefined)};
   const query = reportQuery(search, view).toString();
@@ -139,15 +141,17 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
       <div className="lab-heading"><span className="lab-flask"><PiggyBank aria-hidden/></span><div>
         <h1>Laboratorio de capital</h1><p>Simulación y evolución del capital virtual.</p></div></div></header>
     <nav className="capital-main-nav" aria-label="Vistas de Capital">
-      <Link href={url({...search,tab:undefined})} prefetch={false} aria-current={overview ? "page" : undefined}><BarChart3 size={17} aria-hidden/> Comparativa</Link>
+      <Link href={url({...search,tab:undefined})} prefetch={false} aria-current={overview && !rankingOnly ? "page" : undefined}><BarChart3 size={17} aria-hidden/> Comparativa</Link>
+      <Link href={url({...search,tab:undefined})+"&tab=ranking"} prefetch={false} aria-current={rankingOnly ? "page" : undefined}>Clasificación</Link>
       <Link href={url({...search,tab:"simulator"})} prefetch={false} aria-current={!overview ? "page" : undefined}><Activity size={17} aria-hidden/> Análisis detallado</Link>
     </nav>
     {!overview && <nav aria-label="Estrategias de Capital" className="lab-strategy-selector">
       {Object.keys(STRATEGY_LABELS).map((key,i)=><Link key={key} href={url({...search,strategy:key,history_page:undefined})}
         aria-current={key===strategy?"page":undefined} prefetch={false} scroll={false}>{STRATEGY_SHORT[i]}</Link>)}
     </nav>}
-    <Filters key={url(filters)} filters={filters} competitions={competitions} tab={overview ? "" : view} customMethods={customMethods ?? report?.custom_methods ?? []}/>
-    {overview ? <CapitalWorkbench search={filters} customMethods={customMethods ?? []}/> : <>
+    <Filters key={url(filters)} filters={filters} competitions={competitions} tab={rankingOnly ? "ranking" : overview ? "" : view} customMethods={customMethods ?? report?.custom_methods ?? []}/>
+    {overview ? <><Ranking search={filters}/>
+      {!rankingOnly && <CapitalWorkbench search={filters} customMethods={customMethods ?? []}/>}</> : <>
     <nav aria-label="Pestañas del Laboratorio de Capital" className="lab-secondary-nav">
       {(Object.entries(tabs) as [View,string][]).map(([key,title])=>{
         const Icon=icons[key];

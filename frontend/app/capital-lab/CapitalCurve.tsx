@@ -4,7 +4,7 @@ import {CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tool
 import {formatMatchDateTime} from "@/lib/dates";
 import {money, type CapitalReport} from "./dashboard";
 
-export default function CapitalCurve({report}:{report:CapitalReport}) {
+export default function CapitalCurve({report}:{report:Pick<CapitalReport,"summary"|"chart_curve"|"chart_clock">}) {
   const full=(report.chart_curve ?? []);
   const rounds=Array.from(new Set(full.flatMap(point=>point.round?[point.round]:[])));
   const [round,setRound]=useState("");

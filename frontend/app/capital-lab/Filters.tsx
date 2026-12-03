@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import {inCompetitionScope, type CompetitionScope} from "@/components/CompetitionScope";
 import {MARKET_DISPLAY_NAMES, type Competition} from "@/types";
-import {bandLabel, CAPITAL_BANDS, METHOD_FAMILY, METHOD_LABELS, route} from "./dashboard";
+import {bandLabel, CAPITAL_BANDS, METHOD_FAMILY, METHOD_LABELS, route, input} from "./dashboard";
 
 export type CapitalFilters = {
   strategy?: string; method?: string; band?: string; market_scope?: string; bankroll_mode?: string; mode?: string;
@@ -17,7 +17,7 @@ export type CapitalFilters = {
 };
 
 const periodOptions = {
-  season: "Toda la temporada", round: "Jornada por número", weekend: "Último fin de semana",
+  season: "Toda la temporada", all: "Todo el histórico", date: "Fecha concreta", latest_round: "Última jornada", round: "Jornada por número", weekend: "Último fin de semana",
   last_7_days: "Últimos 7 días", last_30_days: "Últimos 30 días", custom: "Fechas personalizadas",
 };
 const scopes = {primary: "Principales", experimental: "Experimentales", all: "Todas las ligas"};
@@ -150,6 +150,8 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
       <input type="number" name="round_number" min={1} max={150} step={1} required defaultValue={filters.round_number}
         className="ml-2 min-h-8 rounded-md border border-surface-border bg-surface-raised px-2"/>
     </label>}
+    {period === "date" && <label className="text-sm">Fecha <input type="date" name="date_from"
+      required defaultValue={filters.date_from} className={input}/></label>}
     {period === "custom" && <div className="flex flex-wrap gap-3 text-sm text-slate-300">
       <label>Desde <input type="date" name="date_from" defaultValue={filters.date_from}
         className="ml-1 min-h-8 rounded-md border border-surface-border bg-surface-raised px-2"/></label>
