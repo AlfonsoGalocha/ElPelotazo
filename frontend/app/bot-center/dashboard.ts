@@ -4,9 +4,10 @@ export const tabs = {
   supervisor: "Supervisor", evolution: "Evolución", history: "Histórico",
 } as const;
 export type View = keyof typeof tabs;
-// Fases 3-5 todavia no estan implementadas -- nunca se inventan datos para
-// rellenarlas, se muestra un estado vacio honesto (ver page.tsx).
-export const PENDING_VIEWS: View[] = ["arena", "supervisor", "evolution"];
+// Fases 4-5 todavia no estan implementadas -- nunca se inventan datos para
+// rellenarlas, se muestra un estado vacio honesto (ver page.tsx). La Arena
+// (Fase 3) ya tiene datos reales.
+export const PENDING_VIEWS: View[] = ["supervisor", "evolution"];
 
 export const STRATEGY_LABELS: Record<string, string> = {
   original: "Modelo original", corregida: "Calibración corregida", mixta_80_20: "Mezcla 80/20",
@@ -68,6 +69,27 @@ export type DecisionRow = {
   status: "won" | "lost" | "void" | "pending" | null; profit_cents: number | null;
 };
 export type DecisionPage = {total: number; page: number; page_size: number; rows: DecisionRow[]};
+
+export const PERIOD_LABELS: Record<string, string> = {
+  daily: "Diario", weekly: "Semanal", monthly: "Mensual", cumulative: "Acumulado",
+};
+export const ARENA_SORT_LABELS: Record<string, string> = {
+  net_profit_cents: "Beneficio neto", final_capital_cents: "Capital final", roi: "ROI",
+  hit_rate: "% de acierto", settled_count: "Resultados liquidados", max_drawdown_cents: "Drawdown",
+  stability: "Estabilidad", risk_adjusted_return: "Rentabilidad ajustada al riesgo",
+  simulated_loss_probability: "Probabilidad simulada de pérdida", consistency: "Consistencia entre jornadas",
+};
+export type ArenaRow = {
+  bot_id: number; name: string; strategy: string; band: string; capital_method: string; market_scope: string;
+  competition_scope: string; experimental_group: string | null; status: string; period: string;
+  period_start: string; settled_count: number; net_profit_cents: number; final_capital_cents: number;
+  roi: number | null; hit_rate: number | null; max_drawdown_cents: number | null; stability: number | null;
+  risk_adjusted_return: number | null; simulated_loss_probability: number | null; consistency: number | null;
+  selection_fingerprint: string | null; computed_at: string;
+  same_prediction_bot_ids?: number[]; shares_selection_fingerprint_with?: number[];
+};
+export type ArenaPage = {total: number; page: number; page_size: number; period: string; rows: ArenaRow[]};
+export type CatalogStatus = {catalog_size: number; bots_generated: number; active: number; draft: number; fully_generated: boolean};
 
 const eur = new Intl.NumberFormat("es-ES", {style: "currency", currency: "EUR"});
 const pct = new Intl.NumberFormat("es-ES", {style: "percent", maximumFractionDigits: 1});

@@ -247,6 +247,54 @@ class BotMilestoneReport(Base):
     report: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
+PERIODS = ("daily", "weekly", "monthly", "cumulative")
+
+
+class BotArenaSnapshot(Base):
+    """Fila materializada por bot+periodo para la Arena (Fase 3).
+
+    Nunca se calcula en la peticion HTTP (seccion 9: "no recalcular todo el
+    historico ante cada visita") -- un job periodico
+    (`bot_center_arena.refresh_arena_snapshots`) la recalcula solo sobre
+    decisiones YA LIQUIDADAS (nunca lee partidos futuros) y hace UPSERT
+    aqui. PK compuesta porque es una vista recalculable, no un historico
+    append-only como `BotSettlement`.
+
+    Las metricas de riesgo de toda la trayectoria (drawdown, estabilidad,
+    rentabilidad ajustada al riesgo, probabilidad simulada de perdidas) solo
+    tienen sentido sobre el historico completo -- se guardan unicamente en
+    la fila `period="cumulative"`; en `daily`/`weekly`/`monthly` quedan
+    `NULL` a proposito (nunca un numero inventado para rellenar la celda).
+    `settled_count` siempre esta presente en toda fila (spec 3: "mostrar
+    siempre el tamano de muestra").
+    """
+
+    __tablename__ = "bot_arena_snapshots"
+    __table_args__ = (
+        UniqueConstraint("bot_id", "period", "period_start", name="uq_bot_arena_snapshot_identity"),
+        Index("ix_bot_arena_snapshot_period", "period", "period_start"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id"), nullable=False)
+    period: Mapped[str] = mapped_column(String(16), nullable=False)
+    period_start: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
+    settled_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    net_profit_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    final_capital_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    roi: Mapped[float | None] = mapped_column(Float, nullable=True)
+    hit_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_drawdown_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    risk_adjusted_return: Mapped[float | None] = mapped_column(Float, nullable=True)
+    simulated_loss_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    consistency: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Huella determinista del conjunto (match_id, market) seleccionado --
+    # identifica bots con selecciones practicamente identicas (spec 4).
+    selection_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    computed_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False)
+
+
 class SupervisorReport(Base):
     """Serie temporal append-only de analisis estadistico clasico (sin LLM).
 

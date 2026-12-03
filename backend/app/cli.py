@@ -742,13 +742,20 @@ def capture_bot_center() -> None:
     """Centro de Bots: congela decisiones de los bots activos sobre las
     selecciones ya archivadas por `capture-strategies` -- nunca genera
     selecciones nuevas, solo evalua la configuracion de cada bot y aplica
-    su propia regla de capital compartida."""
+    su propia regla de capital compartida. Tambien sincroniza el catalogo
+    automatico (Fase 3): idempotente y barato tras la primera vez, nunca
+    activa un bot nuevo por si solo (ver `activate-bot-catalog`)."""
+    from backend.app.services.bot_center_constructor import ensure_catalog_bots
     from backend.app.services.bot_center_engine import capture_bot_center_due, ensure_control_bots
 
+    started = time.monotonic()
     with session_scope() as db:
         ensure_control_bots(db)
+        new_catalog_bots = len(ensure_catalog_bots(db))
         count = capture_bot_center_due(db)
-    typer.echo(f"[capture-bot-center] {count} decisiones nuevas registradas")
+    elapsed = time.monotonic() - started
+    typer.echo(f"[capture-bot-center] {count} decisiones nuevas registradas, "
+               f"{new_catalog_bots} bots de catalogo nuevos, {elapsed:.2f}s")
 
 
 @app.command("settle-bot-center")
@@ -758,9 +765,45 @@ def settle_bot_center() -> None:
     sistema (`publication_service.selection_outcome`)."""
     from backend.app.services.bot_center_engine import settle_bot_center_due
 
+    started = time.monotonic()
     with session_scope() as db:
         count = settle_bot_center_due(db)
-    typer.echo(f"[settle-bot-center] {count} decisiones liquidadas")
+    elapsed = time.monotonic() - started
+    typer.echo(f"[settle-bot-center] {count} decisiones liquidadas, {elapsed:.2f}s")
+
+
+@app.command("refresh-bot-arena")
+def refresh_bot_arena() -> None:
+    """Centro de Bots: recalcula los snapshots materializados de la Arena
+    (Fase 3) -- nunca se recalculan en la peticion HTTP, solo aqui, solo
+    sobre decisiones ya liquidadas."""
+    from backend.app.services.bot_center_arena import refresh_arena_snapshots
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = refresh_arena_snapshots(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[refresh-bot-arena] {count} filas recalculadas, {elapsed:.2f}s")
+
+
+@app.command("activate-bot-catalog")
+def activate_bot_catalog(
+    strategy: str = typer.Option(None, help="Filtra por estrategia (p.ej. 'original')."),
+    band: str = typer.Option(None, help="Filtra por banda (p.ej. '1.35-1.50')."),
+    capital_method: str = typer.Option(None, help="Filtra por metodo de capital (p.ej. 'cai')."),
+    market_scope: str = typer.Option(None, help="Filtra por cohorte ('all'/'no_corners'/'corners_only')."),
+) -> None:
+    """Centro de Bots: arranca (activa) un subconjunto del catalogo
+    automatico -- accion explicita y reversible, nunca disparada sola por el
+    scheduler (ver docstring de `bot_center_constructor.activate_catalog_bots`).
+    Sin filtros, activa TODO el catalogo restante en `draft`."""
+    from backend.app.services.bot_center_constructor import activate_catalog_bots
+
+    with session_scope() as db:
+        activated = activate_catalog_bots(
+            db, strategy=strategy, band=band, capital_method=capital_method, market_scope=market_scope,
+        )
+    typer.echo(f"[activate-bot-catalog] {len(activated)} bots activados")
 
 
 @app.command("refresh-lab-odds")

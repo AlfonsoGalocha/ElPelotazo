@@ -1,8 +1,8 @@
-import {money, rate, tone, roi, growth, STATUS_LABELS, type Bot} from "../../app/bot-center/dashboard";
+import {money, rate, tone, roi, growth, STATUS_LABELS, type Bot, type CatalogStatus} from "../../app/bot-center/dashboard";
 
 const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4 sm:p-5";
 
-export default function Summary({bots}: {bots: Bot[]}) {
+export default function Summary({bots, catalogStatus}: {bots: Bot[]; catalogStatus: CatalogStatus | null}) {
   const active = bots.filter(b => b.status === "active");
   const paused = bots.filter(b => b.status === "paused");
   const withLedger = bots.filter(b => b.ledger);
@@ -27,6 +27,24 @@ export default function Summary({bots}: {bots: Bot[]}) {
         </div>)}
       </dl>
     </section>
+    {catalogStatus && <section className={panel}>
+      <h2 className="mb-3 text-base font-semibold">Catálogo automático (Fase 3)</h2>
+      <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {([
+          ["Combinaciones del catálogo", String(catalogStatus.catalog_size)],
+          ["Generados", `${catalogStatus.bots_generated} / ${catalogStatus.catalog_size}`],
+          ["Activos", String(catalogStatus.active)],
+          ["En borrador (candidatos a activar)", String(catalogStatus.draft)],
+        ] as [string, string][]).map(([label, value]) => <div key={label}>
+          <dt className="text-xs uppercase text-slate-400">{label}</dt>
+          <dd className="mt-1 text-xl font-semibold">{value}</dd>
+        </div>)}
+      </dl>
+      <p className="mt-2 text-xs text-slate-500">
+        &ldquo;Élite&rdquo; y el estado del Supervisor llegan en la Fase 4 -- de momento no hay clasificación por
+        evidencia estadística, solo el recuento de bots generados/activos de arriba.
+      </p>
+    </section>}
     {!bots.length ? <section className={panel} role="status">
       Todavía no hay evidencia que mostrar -- crea tu primer bot desde la pestaña &ldquo;Constructor&rdquo;.
     </section> : <section className={panel + " overflow-x-auto"}>

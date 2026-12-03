@@ -10,16 +10,25 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.db.database import get_db
-from backend.app.db.models.bot_center import Bot, BotCenterDecision, BotConfig, BotLedger, BotMilestoneReport
+from backend.app.db.models.bot_center import (
+    Bot, BotArenaSnapshot, BotCenterDecision, BotConfig, BotLedger, BotMilestoneReport,
+)
 from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
+from backend.app.services.bot_center_constructor import activate_catalog_bots, catalog_size, ensure_catalog_bots
 from backend.app.services.bot_center_engine import BotCenterError
 from backend.app.services.capital_methods import METHOD_SIZERS
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
 
 router = APIRouter(prefix="/bot-center", tags=["bot-center"])
+
+ARENA_SORT_FIELDS = (
+    "net_profit_cents", "final_capital_cents", "roi", "hit_rate", "settled_count", "max_drawdown_cents",
+    "stability", "risk_adjusted_return", "simulated_loss_probability", "consistency",
+)
 
 
 @router.get("/catalog")
@@ -295,3 +304,161 @@ def bot_milestones(bot_id: int, db: Session = Depends(get_db)):
         .order_by(BotMilestoneReport.milestone).all()
     return [{"milestone": r.milestone, "reached_at": r.reached_at.isoformat() + "Z", "report": r.report}
            for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Constructor automatico (Fase 3): sincronizar/activar el catalogo. Solo
+# invoca `bot_center_constructor.py` -- nunca reimplementa la generacion ni
+# la activacion aqui.
+# ---------------------------------------------------------------------------
+
+@router.get("/catalog/status")
+def catalog_status(db: Session = Depends(get_db)):
+    total_catalog = db.query(BotConfig).filter(BotConfig.experimental_group == "catalog").count()
+    active_catalog = (
+        db.query(Bot).join(BotConfig, BotConfig.id == Bot.current_config_id)
+        .filter(BotConfig.experimental_group == "catalog", Bot.status == "active").count()
+    )
+    draft_catalog = (
+        db.query(Bot).join(BotConfig, BotConfig.id == Bot.current_config_id)
+        .filter(BotConfig.experimental_group == "catalog", Bot.status == "draft").count()
+    )
+    return {
+        "catalog_size": catalog_size(), "bots_generated": total_catalog, "active": active_catalog,
+        "draft": draft_catalog, "fully_generated": total_catalog >= catalog_size(),
+    }
+
+
+@router.post("/catalog/sync")
+def catalog_sync(db: Session = Depends(get_db)):
+    """Genera los bots del catalogo que falten -- idempotente, nunca
+    duplica ni reinicia uno ya existente (ver `ensure_catalog_bots`)."""
+    created = ensure_catalog_bots(db)
+    db.commit()
+    return {"created": len(created)}
+
+
+class CatalogActivateRequest(BaseModel):
+    bot_ids: list[int] | None = None
+    strategy: str | None = None
+    band: str | None = None
+    capital_method: str | None = None
+    market_scope: str | None = None
+
+
+@router.post("/catalog/activate")
+def catalog_activate(request: CatalogActivateRequest, db: Session = Depends(get_db)):
+    """Arranca un subconjunto del catalogo (por id o por filtro) -- accion
+    explicita y reversible, nunca automatica (ver docstring de
+    `activate_catalog_bots`)."""
+    activated = activate_catalog_bots(
+        db, bot_ids=request.bot_ids, strategy=request.strategy, band=request.band,
+        capital_method=request.capital_method, market_scope=request.market_scope,
+    )
+    db.commit()
+    return {"activated": len(activated), "bot_ids": [bot.id for bot in activated]}
+
+
+# ---------------------------------------------------------------------------
+# Arena (Fase 3): solo LEE `BotArenaSnapshot`, nunca recalcula en caliente
+# (seccion 9) -- el recalculo vive en `bot_center_arena.refresh_arena_snapshots`,
+# invocado por el job `refresh-bot-arena`.
+# ---------------------------------------------------------------------------
+
+def _arena_row(snapshot: BotArenaSnapshot, bot: Bot, config: BotConfig):
+    return {
+        "bot_id": bot.id, "name": config.name, "strategy": config.strategy, "band": config.band,
+        "capital_method": config.capital_method, "market_scope": config.market_scope,
+        "competition_scope": config.competition_scope, "experimental_group": config.experimental_group,
+        "status": bot.status, "period": snapshot.period,
+        "period_start": snapshot.period_start.isoformat() + "Z", "settled_count": snapshot.settled_count,
+        "net_profit_cents": snapshot.net_profit_cents, "final_capital_cents": snapshot.final_capital_cents,
+        "roi": snapshot.roi, "hit_rate": snapshot.hit_rate, "max_drawdown_cents": snapshot.max_drawdown_cents,
+        "stability": snapshot.stability, "risk_adjusted_return": snapshot.risk_adjusted_return,
+        "simulated_loss_probability": snapshot.simulated_loss_probability, "consistency": snapshot.consistency,
+        "selection_fingerprint": snapshot.selection_fingerprint,
+        "computed_at": snapshot.computed_at.isoformat() + "Z",
+    }
+
+
+@router.get("/arena")
+def arena(
+    period: Literal["daily", "weekly", "monthly", "cumulative"] = "cumulative",
+    strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
+    market_scope: str | None = None, competition_scope: str | None = None,
+    experimental_group: str | None = None, status: Literal["draft", "active", "paused", "archived"] | None = None,
+    min_settled: int = Query(0, ge=0), sort_by: str = "net_profit_cents",
+    order: Literal["asc", "desc"] = "desc", page: int = Query(1, ge=1), page_size: int = Query(25, le=200),
+    db: Session = Depends(get_db),
+):
+    """Nunca inventa un orden sin tamano de muestra: `settled_count` siempre
+    viaja en cada fila (spec 3). `sort_by` solo acepta columnas de metrica
+    reales, nunca una expresion SQL arbitraria del cliente."""
+    if sort_by not in ARENA_SORT_FIELDS:
+        raise HTTPException(status_code=422, detail=f"sort_by invalido: {sort_by}")
+    # Por bot, la fila mas reciente de ese periodo -- nunca mezcla semanas/
+    # meses distintos del mismo bot en el mismo ranking.
+    latest = (
+        db.query(BotArenaSnapshot.bot_id, func.max(BotArenaSnapshot.period_start).label("period_start"))
+        .filter(BotArenaSnapshot.period == period).group_by(BotArenaSnapshot.bot_id).subquery()
+    )
+    query = (
+        db.query(BotArenaSnapshot, Bot, BotConfig)
+        .join(latest, (latest.c.bot_id == BotArenaSnapshot.bot_id)
+             & (latest.c.period_start == BotArenaSnapshot.period_start))
+        .filter(BotArenaSnapshot.period == period)
+        .join(Bot, Bot.id == BotArenaSnapshot.bot_id).join(BotConfig, BotConfig.id == Bot.current_config_id)
+    )
+    if strategy:
+        query = query.filter(BotConfig.strategy == strategy)
+    if band:
+        query = query.filter(BotConfig.band == band)
+    if capital_method:
+        query = query.filter(BotConfig.capital_method == capital_method)
+    if market_scope:
+        query = query.filter(BotConfig.market_scope == market_scope)
+    if competition_scope:
+        query = query.filter(BotConfig.competition_scope == competition_scope)
+    if experimental_group:
+        query = query.filter(BotConfig.experimental_group == experimental_group)
+    if status:
+        query = query.filter(Bot.status == status)
+    if min_settled:
+        query = query.filter(BotArenaSnapshot.settled_count >= min_settled)
+    total = query.count()
+    sort_column = getattr(BotArenaSnapshot, sort_by)
+    query = query.order_by(sort_column.desc() if order == "desc" else sort_column.asc(), Bot.id)
+    rows = query.offset((page - 1) * page_size).limit(page_size).all()
+    return {
+        "total": total, "page": page, "page_size": page_size, "period": period,
+        "rows": [_arena_row(snapshot, bot, config) for snapshot, bot, config in rows],
+    }
+
+
+@router.get("/arena/compare")
+def arena_compare(bot_ids: str = Query(..., description="IDs separados por coma"), db: Session = Depends(get_db)):
+    """Comparacion directa (spec 3) -- marca cuando dos bots comparten
+    estrategia+banda (misma prediccion, distinta gestion de capital) en vez
+    de tratarlos como experimentos no relacionados (spec 4)."""
+    try:
+        ids = [int(part) for part in bot_ids.split(",") if part.strip()]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="bot_ids debe ser una lista de enteros separados por coma") from exc
+    rows = (
+        db.query(BotArenaSnapshot, Bot, BotConfig)
+        .join(Bot, Bot.id == BotArenaSnapshot.bot_id).join(BotConfig, BotConfig.id == Bot.current_config_id)
+        .filter(BotArenaSnapshot.bot_id.in_(ids), BotArenaSnapshot.period == "cumulative").all()
+    )
+    payload = [_arena_row(snapshot, bot, config) for snapshot, bot, config in rows]
+    by_key: dict[str, list[int]] = {}
+    for row in payload:
+        by_key.setdefault(f"{row['strategy']}:{row['band']}", []).append(row["bot_id"])
+    for row in payload:
+        siblings = by_key[f"{row['strategy']}:{row['band']}"]
+        row["same_prediction_bot_ids"] = [bid for bid in siblings if bid != row["bot_id"]]
+        row["shares_selection_fingerprint_with"] = [
+            other["bot_id"] for other in payload
+            if other["bot_id"] != row["bot_id"] and other["selection_fingerprint"] == row["selection_fingerprint"]
+            and row["selection_fingerprint"] is not None
+        ]
+    return {"rows": payload}

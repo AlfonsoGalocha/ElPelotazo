@@ -3,8 +3,9 @@ import {useState} from "react";
 import {useRouter} from "next/navigation";
 import {
   BAND_LABELS, COMPETITION_SCOPE_LABELS, FAMILY_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, STRATEGY_LABELS,
-  type Catalog,
+  type Catalog, type CatalogStatus,
 } from "../../app/bot-center/dashboard";
+import CatalogPanel from "./CatalogPanel";
 
 const field = "min-h-9 w-full rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm text-slate-100 focus-visible:outline focus-visible:outline-accent";
 const label = "flex flex-col gap-1 text-sm text-slate-300";
@@ -36,7 +37,7 @@ function parseParamValue(kind: ParamField["kind"], raw: string): number {
   return n;
 }
 
-export default function Builder({catalog}: {catalog: Catalog}) {
+export default function Builder({catalog, catalogStatus}: {catalog: Catalog; catalogStatus: CatalogStatus | null}) {
   const router = useRouter();
   const [family, setFamily] = useState<string>("static");
   const [strategy, setStrategy] = useState<string>(catalog.strategies[0] ?? "original");
@@ -87,12 +88,15 @@ export default function Builder({catalog}: {catalog: Catalog}) {
     }
   }
 
-  return <form action={submit} className="lab-panel space-y-4 p-4 sm:p-5">
-    <h2 className="text-lg font-semibold">Constructor de bots</h2>
+  return <div className="space-y-4">
+  <CatalogPanel status={catalogStatus} catalog={catalog}/>
+  <form action={submit} className="lab-panel space-y-4 p-4 sm:p-5">
+    <h2 className="text-lg font-semibold">Constructor manual (vía secundaria)</h2>
     <p className="text-sm text-slate-400">
       Cada bot combina una de las 8 estrategias del Laboratorio de Estrategias con uno de los métodos de capital del
       Laboratorio de Capital, y tiene su propia banca virtual independiente. Una vez activado, los cambios
-      sustanciales crean una nueva versión o un bot nuevo -- nunca se reinterpreta lo ya decidido.
+      sustanciales crean una nueva versión o un bot nuevo -- nunca se reinterpreta lo ya decidido. La vía principal
+      para poblar el Centro de Bots es el catálogo automático de arriba; este formulario es para bots a medida.
     </p>
     <div className="grid gap-3 sm:grid-cols-2">
       <label className={label}>Nombre<input className={field} name="name" required minLength={3} maxLength={120}/></label>
@@ -171,5 +175,6 @@ export default function Builder({catalog}: {catalog: Catalog}) {
       </span>}
       {error && <span className="text-sm text-red-400">{error}</span>}
     </div>
-  </form>;
+  </form>
+  </div>;
 }

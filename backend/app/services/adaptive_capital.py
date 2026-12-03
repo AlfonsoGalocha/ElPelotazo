@@ -64,6 +64,28 @@ def _performance(rows):
             "roi": sum(r.profit for r in rows) / volume if volume else None}
 
 
+def performance_curve(observations):
+    """General chronological performance curve over settled observations
+    (already sorted by `.at`) -- independent of CAI, used by the Arena
+    (Fase 3) for ANY bot, not only `cai` ones. Generalizes the trace/peak
+    walk already inline in `allocate()`'s `historical_drawdown` and the
+    aggregate counts in `_performance`, instead of a second implementation."""
+    performance = _performance(observations)
+    trace = peak = 0
+    drawdown_cents = 0
+    matchday_profit: dict = {}
+    for row in observations:
+        trace += row.profit
+        peak = max(peak, trace)
+        drawdown_cents = max(drawdown_cents, peak - trace)
+        day = row.at.date()
+        matchday_profit[day] = matchday_profit.get(day, 0) + row.profit
+    profitable_days = sum(1 for profit in matchday_profit.values() if profit > 0)
+    consistency = profitable_days / len(matchday_profit) if matchday_profit else None
+    return {**performance, "max_drawdown_cents": drawdown_cents, "matchdays": len(matchday_profit),
+            "consistency": consistency}
+
+
 def _posterior(candidate, history, at):
     # Prior centered on this individual prediction. Learn residual calibration
     # rather than replacing every probability with the cohort hit rate.

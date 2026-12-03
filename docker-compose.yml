@@ -205,6 +205,12 @@ services:
           timeout 300 football-edge settle-bot-center || echo "[scheduler] fallo liquidacion Centro de Bots";
           sleep 300;
         done) &
+        # Fase 3 -- Arena: recalculo materializado, cadencia mas espaciada
+        # a proposito (nunca en la peticion HTTP, ver bot_center_arena.py).
+        (sleep 120; while true; do
+          timeout 600 football-edge refresh-bot-arena || echo "[scheduler] fallo recalculo Arena Centro de Bots";
+          sleep 1200;
+        done) &
         if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
           (sleep 90; while true; do
             exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
