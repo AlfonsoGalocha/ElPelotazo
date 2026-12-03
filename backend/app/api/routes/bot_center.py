@@ -227,6 +227,21 @@ def archive_bot_route(bot_id: int, db: Session = Depends(get_db)):
     return _apply_transition(db, bot_id, archive_bot)
 
 
+def _decision_row(d, settlement, *, with_bot_id=False):
+    row = {
+        "id": d.id, "strategy": d.strategy, "band": d.band,
+        "decision_at": d.decision_at.isoformat() + "Z", "kickoff_utc": d.kickoff_utc.isoformat() + "Z",
+        "match_id": d.match_id, "market": d.market, "probability": d.probability, "odds_price": d.odds_price,
+        "odds_age_minutes": d.odds_age_minutes, "stake_cents": d.stake_cents, "decision": d.decision,
+        "reason": d.reason, "alternatives_discarded": d.alternatives_discarded,
+        "status": settlement.status if settlement else ("pending" if d.decision == "selected" else None),
+        "profit_cents": settlement.profit_cents if settlement else None,
+    }
+    if with_bot_id:
+        row["bot_id"] = d.bot_id
+    return row
+
+
 @router.get("/bots/{bot_id}/decisions")
 def bot_decisions(
     bot_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, le=200),
@@ -241,17 +256,32 @@ def bot_decisions(
         query = query.filter(BotCenterDecision.decision == decision)
     total = query.count()
     rows = query.order_by(BotCenterDecision.kickoff_utc.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    return {"total": total, "page": page, "page_size": page_size, "rows": [_decision_row(d, s) for d, s in rows]}
+
+
+@router.get("/decisions")
+def all_decisions(
+    page: int = Query(1, ge=1), page_size: int = Query(25, le=200),
+    decision: Literal["selected", "abstained"] | None = None, bot_id: int | None = None,
+    db: Session = Depends(get_db),
+):
+    """Historico global del Centro de Bots (spec 10, pestaña Histórico):
+    todas las decisiones de todos los bots, con trazabilidad completa --
+    nunca filas inventadas, solo lo ya persistido por el motor."""
+    from backend.app.db.models.bot_center import BotSettlement
+
+    query = db.query(BotCenterDecision, BotSettlement).outerjoin(
+        BotSettlement, BotSettlement.decision_id == BotCenterDecision.id,
+    )
+    if decision:
+        query = query.filter(BotCenterDecision.decision == decision)
+    if bot_id:
+        query = query.filter(BotCenterDecision.bot_id == bot_id)
+    total = query.count()
+    rows = query.order_by(BotCenterDecision.kickoff_utc.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {
         "total": total, "page": page, "page_size": page_size,
-        "rows": [{
-            "id": d.id, "match_id": d.match_id, "strategy": d.strategy, "band": d.band,
-            "decision_at": d.decision_at.isoformat() + "Z", "kickoff_utc": d.kickoff_utc.isoformat() + "Z",
-            "market": d.market, "probability": d.probability, "odds_price": d.odds_price,
-            "odds_age_minutes": d.odds_age_minutes, "stake_cents": d.stake_cents, "decision": d.decision,
-            "reason": d.reason, "alternatives_discarded": d.alternatives_discarded,
-            "status": settlement.status if settlement else ("pending" if d.decision == "selected" else None),
-            "profit_cents": settlement.profit_cents if settlement else None,
-        } for d, settlement in rows],
+        "rows": [_decision_row(d, s, with_bot_id=True) for d, s in rows],
     }
 
 

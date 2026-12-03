@@ -44,6 +44,11 @@ export default async function BotBankrollPage() {
   const report = await getFixedStrategyBots().catch(() => null);
   return <main className="space-y-5">
     <h1 className="text-2xl font-bold">Banca del bot</h1>
+    <p className="rounded-md border border-surface-border bg-surface-raised px-3 py-2 text-sm text-slate-300">
+      Este sistema queda como histórico. Las nuevas configuraciones, la banca virtual independiente por bot y la
+      comparación competitiva viven ahora en el{" "}
+      <Link className="text-accent hover:underline" href="/bot-center">Centro de Bots</Link>.
+    </p>
     <BotTabs />
     <p className="text-sm text-slate-400">Ligas principales y experimentales · Captura entre 5 horas y 15 minutos antes del inicio · Cuota 1,35–1,50 · 100 € ficticios por selección. Cada estrategia lleva su propio saldo de resultados desde 0 €.</p>
     {report ? <>
