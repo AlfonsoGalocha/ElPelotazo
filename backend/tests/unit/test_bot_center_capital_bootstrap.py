@@ -1,11 +1,14 @@
 import datetime as dt
 from itertools import product
 
+from backend.app.db.models.bot_center import SupervisorReport
 from backend.app.services import adaptive_capital as cai
 from backend.app.services.bot_center_capital_bootstrap import (
     REPLAYABLE_METHODS, bootstrap_bot, bootstrap_group, category_seed, comparison_sentence, inconclusive,
-    is_bootstrap_applicable, pairwise_probability, replay_path, resample_paths,
+    is_bootstrap_applicable, pairwise_probability, replay_path, resample_paths, run_capital_bootstrap,
 )
+from backend.app.services.bot_center_engine import capture_bot_center_due, create_bot, settle_bot_center_due, start_bot
+from backend.tests.unit.test_bot_center import NOW, capture_for, decision, make_league, make_match
 
 
 def _obs(match_id, day, won, stake, profit, *, probability=.65, price=1.8):
@@ -104,3 +107,44 @@ def test_inconclusive_threshold():
 def test_comparison_sentence_matches_the_template():
     sentence = comparison_sentence("Bot A", "Bot B", 1200, 0.58)
     assert sentence == "Bot A vs Bot B: +12.00€ reales. En combinaciones de jornadas reales, Bot A supera a Bot B el 58% de las veces. Diferencia no concluyente."
+
+
+def test_run_capital_bootstrap_persists_a_report_per_bot_and_per_group(db_session):
+    """Integracion real (motor real, BD real): dos bots 'fixed' con la
+    misma categoria/tramo deben acabar con un SupervisorReport
+    `capital_bootstrap` propio cada uno y una fila
+    `capital_bootstrap_pairwise` compartida para el grupo."""
+    db = db_session
+    league, season = make_league(db)
+    bots = []
+    for name, stake in (("Fijo A", 1000), ("Fijo B", 1000)):
+        bot, _, _ = create_bot(db, name=name, family="static", strategy="original", band="1.35-1.50",
+                               capital_method="fixed", capital_method_params={"stake_cents": stake},
+                               initial_capital_cents=100_000, now=NOW)
+        start_bot(db, bot.id, now=NOW)
+        bots.append(bot)
+
+    kickoff = NOW + dt.timedelta(hours=2)
+    match = make_match(db, league, season, kickoff=kickoff)
+    cut = NOW + dt.timedelta(minutes=5)
+    db.add(capture_for(match, captured_at=cut, decisions={
+        "original:1.35-1.50": decision(probability=.7, price=1.5)}))
+    db.flush()
+    capture_bot_center_due(db, now=cut)
+    match.status, match.home_goals, match.away_goals = "finished", 2, 0
+    db.flush()
+    settle_bot_center_due(db, now=kickoff + dt.timedelta(hours=3))
+
+    written = run_capital_bootstrap(db, now=NOW, n_paths=50)
+    assert written == 2
+    bot_reports = db.query(SupervisorReport).filter(
+        SupervisorReport.report_type == "capital_bootstrap",
+        SupervisorReport.scope.in_([f"bot:{bot.id}" for bot in bots]),
+    ).all()
+    assert len(bot_reports) == 2
+    assert all(report.payload["applicable"] for report in bot_reports)
+    assert all(report.payload["n_jornadas_reales"] == 1 for report in bot_reports)
+    pairwise_reports = db.query(SupervisorReport).filter(
+        SupervisorReport.report_type == "capital_bootstrap_pairwise").all()
+    assert len(pairwise_reports) == 1
+    assert pairwise_reports[0].payload["n_bots"] == 2

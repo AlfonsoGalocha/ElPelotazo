@@ -230,6 +230,14 @@ services:
           timeout 600 football-edge propose-bot-evolution || echo "[scheduler] fallo propuestas de Evolucion";
           sleep 86400;
         done) &
+        # Fase 6 -- Supervisor, evaluacion de metodos de capital: bootstrap
+        # por jornadas reales, igual de infrecuente a proposito (pesado,
+        # 5.000 caminos por bot/categoria -- nunca en la peticion HTTP, ver
+        # bot_center_capital_bootstrap.py).
+        (sleep 420; while true; do
+          timeout 600 football-edge compute-bot-capital-bootstrap || echo "[scheduler] fallo bootstrap de capital";
+          sleep 86400;
+        done) &
         if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
           (sleep 90; while true; do
             exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
