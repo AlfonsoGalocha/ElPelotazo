@@ -76,7 +76,11 @@ export default async function ResultsOverview({report, stats, focus, search, com
   const matches = new Map(await Promise.all([...new Set([...picks, ...history].map(row => row.match_id))].map(async id =>
     [id, await getMatch(id).catch(() => undefined)] as const)));
   const historyUrl = url({...search, tab: "history", history_page: undefined});
-  const upcomingUrl = url({...search, tab: "upcoming", upcoming_page: undefined});
+  // Boton del box de esta estrategia: pide real del usuario que lleve SOLO
+  // a los proximos partidos de esta estrategia, nunca a la tabla general
+  // comparativa de las 8 (esa sigue accesible sin filtrar desde la
+  // pestaña superior "Proximos partidos" y los accesos rapidos de abajo).
+  const upcomingUrl = url({...search, tab: "upcoming", upcoming_page: undefined, strategy_only: "1"});
   const historyTotal = report.selection_history?.total ?? stats.selections;
   const winStreak = report.selection_history?.win_streak ?? 0;
   const streakLabel = `${winStreak} aciertos seguidos por fecha de partido`;
@@ -101,7 +105,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
           <span>Por ahora, esta estrategia no tiene selecciones capturadas para los filtros activos.</span></div>}
         <footer>{!upcoming.length && <span>Pendiente de evaluación prepartido</span>}
           <PanelPages page={upcomingPage} size={upcomingSize} total={upcoming.length} search={search} parameter="upcoming_page"/>
-          <Link href={upcomingUrl} prefetch={false}>Ver próximos partidos <ArrowRight aria-hidden/></Link></footer>
+          <Link href={upcomingUrl} prefetch={false}>Ver próximos partidos de esta estrategia <ArrowRight aria-hidden/></Link></footer>
       </section>
       <section className="lab-panel">
         <h2><Flag aria-hidden/>Historial de selecciones ({historyTotal})

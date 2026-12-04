@@ -14,7 +14,7 @@ export type View = keyof typeof tabs;
 export type Search = StrategyFilters & {
   tab?: View; focus?: string; upcoming_page?: string; history_search?: string; history_market?: string; history_outcome?: string;
   history_sort?: string; history_direction?: string; history_page?: string; history_size?: string;
-  compare_sort?: string; compare_direction?: string;
+  compare_sort?: string; compare_direction?: string; strategy_only?: string;
 };
 export type Ticket = {
   match_id: number; match: string; league: string; competition: string; kickoff: string; capture: string;

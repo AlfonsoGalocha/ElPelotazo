@@ -39,19 +39,29 @@ export default function NextMatches({operations, captured, names, search, recent
       opens: rows.get(row.match_id)?.opens, cut: row});
   }
   const matches = [...rows.values()].sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff) || a.id - b.id);
+  // Boton "Ver proximos partidos de esta estrategia" (box de una
+  // estrategia en Resultados): pide real del usuario que esa vista salga
+  // filtrada a UNA sola estrategia, no a la comparativa de las 8 -- esa
+  // comparativa sigue intacta cuando se llega aqui por la pestaña
+  // superior "Proximos partidos" o los accesos rapidos, que nunca mandan
+  // `strategy_only`.
+  const single = search.strategy_only === "1" && !!search.focus && Object.hasOwn(labels, search.focus);
+  const columns = single ? [search.focus!] : Object.keys(labels);
   const size = 10;
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(pages, Math.max(1, Number.parseInt(search.upcoming_page ?? "1", 10) || 1));
   return <section className={panel} aria-labelledby="next-lab-matches">
     {matches.some(row => !row.cut || row.cut.provisional) && <PrematchRefresh/>}
-    <h3 id="next-lab-matches" className="font-semibold">Decisiones prepartido por estrategia</h3>
+    <h3 id="next-lab-matches" className="font-semibold">
+      {single ? `Próximos partidos · ${labels[columns[0]]}` : "Decisiones prepartido por estrategia"}
+    </h3>
     <p className="my-2 text-sm text-slate-400">Las selecciones provisionales se actualizan hasta su confirmación. Horas de Madrid.</p>
     {matches.length ? <>
       <div className="max-h-[520px] overflow-auto rounded-lg border border-surface-border" tabIndex={0} role="region" aria-label="Calendario de decisiones">
-        <ResponsiveTable className="w-full min-w-[1100px] text-left text-xs">
+        <ResponsiveTable className={`w-full text-left text-xs ${single ? "min-w-[520px]" : "min-w-[1100px]"}`}>
           <thead className="sticky top-0 z-10 bg-surface-raised"><tr>
             <th scope="col" className="min-w-[220px] px-3 py-2">Partido y ventana</th>
-            {Object.keys(labels).map((key, index) => <th scope="col" key={key} title={labels[key]} className="min-w-24 px-2 py-2">{short[index]}</th>)}
+            {columns.map(key => <th scope="col" key={key} title={labels[key]} className="min-w-24 px-2 py-2">{single ? labels[key] : short[Object.keys(labels).indexOf(key)]}</th>)}
           </tr></thead>
           <tbody className="divide-y divide-surface-border">{matches.slice((page - 1) * size, page * size).map(row => <tr key={row.id} className="align-top">
             <th scope="row" className="px-3 py-2 font-normal">
@@ -60,7 +70,7 @@ export default function NextMatches({operations, captured, names, search, recent
               <div>Inicio {formatMatchDateTime(row.kickoff)}</div>{row.opens && <div>Abre {formatMatchDateTime(row.opens)}</div>}
               {row.cut && <div className="text-slate-400">{row.cut.provisional ? "Evaluación" : "Corte"} {formatMatchDateTime(row.cut.capture)}</div>}
             </th>
-            {row.cut ? Object.keys(labels).map(key => {
+            {row.cut ? columns.map(key => {
               const pick = row.cut?.decisions[key];
               if (!pick) return <td key={key} className="px-2 py-2 text-slate-400">{reasons[row.cut?.decision_reasons[key] ?? ""] ?? "Sin selección"}</td>;
               const mix = key.split("_").slice(1);
@@ -77,7 +87,7 @@ export default function NextMatches({operations, captured, names, search, recent
                   </div>
                 </details>
               </td>;
-            }) : <td colSpan={8} className="px-2 py-2 text-amber-300">{row.opens && Date.parse(row.opens) <= now ? "Ventana abierta · en evaluación" : "Ventana por abrir"}</td>}
+            }) : <td colSpan={columns.length} className="px-2 py-2 text-amber-300">{row.opens && Date.parse(row.opens) <= now ? "Ventana abierta · en evaluación" : "Ventana por abrir"}</td>}
           </tr>)}</tbody>
         </ResponsiveTable>
       </div>

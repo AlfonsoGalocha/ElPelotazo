@@ -41,19 +41,25 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
       band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1})}/>
     {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
       {Object.keys(labels).map((key, index) => <Link key={key} href={url({...search, focus: key,
-        strategy: search.strategy ? key : undefined, history_page: undefined, upcoming_page: undefined})} prefetch={false} scroll={false}
+        strategy: search.strategy ? key : undefined, history_page: undefined, upcoming_page: undefined,
+        strategy_only: undefined})} prefetch={false} scroll={false}
         aria-current={focus === key ? "page" : undefined} title={labels[key]}>{short[index]}</Link>)}
     </nav>}
+    {/* La pestaña "Proximos partidos" de aqui SIEMPRE lleva a la
+        comparativa de las 8 estrategias (nunca filtrada) -- solo el boton
+        propio del box de una estrategia en Resultados manda
+        `strategy_only`, ver ResultsOverview.tsx. */}
     <nav aria-label="Vistas del Laboratorio" className={`lab-secondary-nav ${view === "results" ? "lab-secondary-footer" : ""}`}>
       {(Object.entries(tabs) as [View, string][]).map(([key, title]) => {
         const Icon = icons[key];
-        return <Link key={key} href={url({...search, tab: key})} prefetch={false} scroll={false}
+        return <Link key={key} href={url({...search, tab: key, strategy_only: undefined})} prefetch={false} scroll={false}
           aria-current={view === key ? "page" : undefined}><Icon aria-hidden/>{title}</Link>;
       })}
     </nav>
     {view === "ranking" ? <StrategyRanking report={ranking} search={search}/> : !report || !stats ? <section role="status" className={panel}>No se pudo consultar el Laboratorio. Revisa la conexión o vuelve a aplicar los filtros.</section> : <>
       {view !== "results" && <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-semibold">{tabs[view]} {view !== "upcoming" && <span className="text-sm font-normal text-slate-400">· {labels[focus]}</span>}</h2>
+        <h2 className="text-lg font-semibold">{tabs[view]} {(view !== "upcoming" || search.strategy_only === "1") &&
+          <span className="text-sm font-normal text-slate-400">· {labels[focus]}</span>}</h2>
         <span className="text-sm text-slate-400">{report.period_summary ?
           `${report.period_summary.captured} de ${report.period_summary.scheduled} partidos del calendario con corte` :
           `${report.fixtures} partidos con corte prepartido`}</span>
@@ -70,9 +76,9 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
       {view === "upcoming" && <div className="space-y-3">
         <nav className="flex flex-wrap gap-2" aria-label="Accesos rápidos al calendario">
           <Link className={`${chip} ${idle}`} href={url({...search, scope: "all", competition: undefined,
-            period: "season", cohort: undefined, upcoming_page: undefined})}>Todos los próximos</Link>
+            period: "season", cohort: undefined, upcoming_page: undefined, strategy_only: undefined})}>Todos los próximos</Link>
           <Link className={`${chip} ${idle}`} href={url({...search, scope: "experimental", competition: "copa_del_rey",
-            period: "season", cohort: undefined, upcoming_page: undefined})}>Copa del Rey</Link>
+            period: "season", cohort: undefined, upcoming_page: undefined, strategy_only: undefined})}>Copa del Rey</Link>
         </nav>
         <NextMatches
         operations={search.cohort === "baseline" || period === "round" || period === "weekend" ? [] : [operations, experimentalOperations]}
