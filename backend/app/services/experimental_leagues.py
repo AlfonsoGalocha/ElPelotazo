@@ -57,21 +57,42 @@ def import_league(db, code, *, batches=25, historical=True, provider=None):
     return {"competition": code, "status": "imported", "fixtures_refreshed": counts, "statistics_updated": count}
 
 
-def refresh_live_odds(db, code, *, limit=12):
-    """Refresh upcoming fixtures only, using the established quote parser and archive."""
+def refresh_live_odds(db, code, *, limit=24):
+    """Refresh upcoming fixtures only, using the established quote parser and archive.
+
+    Bug real reportado por el usuario (2026-12-04): en las ligas
+    experimentales la confirmacion prepartido llegaba al corte con
+    "Cuotas no disponibles en el corte" (`no_valid_quotes`). Esta funcion
+    usaba una ventana fija de 6 horas antes del kickoff, pensada para un
+    corte a 3h30 (`prematch_close_minutes` antiguo = 210 min, margen real
+    2.5h con reintentos horarios de sobra). Al mover el corte unico a 5h
+    (`2c86c55`, `prematch_close_minutes` = 300 min), ese margen se quedo
+    en solo 1h (6h -> 5h antes del kickoff): con el scheduler pasando una
+    vez por hora, bastaba un reinicio del contenedor, un chequeo de
+    presupuesto fallido ese ciclo o que el proveedor aun no publicase la
+    cuota en ese instante exacto para que no quedase tiempo de reintentar
+    antes del corte, y la captura quedaba fijada para siempre sin cuota.
+    Las ligas primarias nunca tuvieron este problema porque `update-odds`
+    busca cuotas de CUALQUIER partido futuro programado, sin limite de
+    horas -- aqui se alinea la ventana con la misma politica real
+    (`prematch.policy()["open_minutes"]`, 12h) en vez de un numero fijo
+    desacoplado del corte, para que vuelva a haber varios ciclos horarios
+    de margen antes de la confirmacion."""
     from backend.app.ingestion.api_football.odds_provider import ApiFootballOddsProvider
     from backend.app.ingestion.base import FixtureOddsSnapshot
     from backend.app.services.data_service import _archive_if_api_football, _attach_odds_snapshots
     from backend.app.services.odds_diagnostics_service import record_ingestion_run
+    from backend.app.services.prematch import policy as prematch_policy
 
     provider = ApiFootballOddsProvider()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     competition = db.query(Competition).filter_by(code=code).one_or_none()
     if competition is None:
         return 0
+    window = timedelta(minutes=prematch_policy()["open_minutes"])
     fixtures = db.query(Match).filter(
         Match.competition_id == competition.id, Match.provider == "api_football", Match.status == "scheduled",
-        Match.kickoff_utc > now, Match.kickoff_utc <= now + timedelta(hours=6),
+        Match.kickoff_utc > now, Match.kickoff_utc <= now + window,
     ).order_by(Match.kickoff_utc).limit(limit).all()
     if not fixtures or not provider_budget(provider, len(fixtures) * 2):
         return 0
