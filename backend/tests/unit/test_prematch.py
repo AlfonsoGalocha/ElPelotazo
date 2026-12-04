@@ -208,3 +208,26 @@ def test_rescheduled_window_starts_clean_and_old_epoch_is_retained(db_session, m
     assert [event.kind for event in events] == ["evaluation", "cancelled", "evaluation"]
     assert events[0].payload["states"][KEY]["best"]["price"] == 1.45
     assert events[2].payload["states"][KEY]["initial"]["price"] == 1.40
+
+
+def test_today_comparison_uses_all_eight_dynamic_picks(db_session, monkeypatch, config):
+    from backend.app.api.routes.prematch import summary
+    from backend.app.db.models.publication import PrematchEvent
+    from backend.tests.unit.test_bot_center import make_league, make_match
+
+    db = db_session
+    league, season = make_league(db)
+    fixture = make_match(db, league, season, kickoff=NOW + timedelta(hours=8))
+    quote = candidate(1, 1.45, .70)
+    quote["probabilities"]["mercado"] = .50
+    states = prematch.evaluate([quote], {}, NOW, config)
+    db.add(PrematchEvent(match_id=fixture.id, scheduled_kickoff=fixture.kickoff_utc,
+                         version=config["version"], observed_at=NOW, kind="evaluation",
+                         payload={"states": states}))
+    db.flush()
+    monkeypatch.setattr(prematch, "utcnow", lambda: NOW + timedelta(minutes=5))
+    response = summary(str(fixture.id), band="1.20-1.90", compare=True, db=db)[fixture.id]
+    assert response["open"] == (fixture.kickoff_utc - timedelta(hours=12)).isoformat() + "Z"
+    assert set(response["strategies"]) == set(prematch.WEIGHTS)
+    assert response["strategies"]["original"]["preferred"]["price"] == 1.45
+    assert response["strategies"]["mercado"]["state"] == "no_selection"

@@ -24,9 +24,28 @@ def stamp(value):
     return value.isoformat() + "Z"
 
 
+def _selection_summary(match, event, state_key, now, opening, closing, config):
+    state = event.payload["states"].get(state_key, {}) if event else {}
+    status = ("unavailable" if match.status in ("postponed", "cancelled") else
+              state.get("state") if event and event.kind == "close" else
+              "pending_open" if now < opening else
+              "no_selection" if now > closing + timedelta(minutes=config["freshness_minutes"]) else
+              "awaiting_close" if now >= closing else state.get("state", "evaluating"))
+    preferred = state.get("preferred") if now < closing or event and event.kind == "close" else None
+    if status == "unavailable" or status == "no_selection":
+        preferred = None
+    elif preferred and now < closing and (
+        now - datetime.fromisoformat(preferred["origin_at"]) > timedelta(minutes=config["origin_minutes"])
+        or now - datetime.fromisoformat(preferred["fetched_at"]) > timedelta(minutes=config["confirmation_minutes"])
+    ):
+        status, preferred = "deteriorated", None
+    return {"state": status, "preferred": preferred, "best": state.get("best"),
+            "execution": state.get("execution"), "changes": state.get("changes", 0)}
+
+
 @router.get("/summary")
 def summary(match_ids: str = Query(max_length=1800), strategy: str = "mixta_80_20",
-            band: str = "principal", cohort: str = "all", db: Session = Depends(get_db)):
+            band: str = "principal", cohort: str = "all", compare: bool = False, db: Session = Depends(get_db)):
     key = combination(strategy, band, cohort)
     try:
         ids = {int(value) for value in match_ids.split(",")}
@@ -42,25 +61,14 @@ def summary(match_ids: str = Query(max_length=1800), strategy: str = "mixta_80_2
     for match in matches:
         opening, closing = prematch.bounds(match.kickoff_utc, config)
         event = latest.get((match.id, match.kickoff_utc))
-        state = event.payload["states"].get(key, {}) if event else {}
-        status = ("unavailable" if match.status in ("postponed", "cancelled") else
-                  state.get("state") if event and event.kind == "close" else
-                  "pending_open" if now < opening else
-                  "no_selection" if now > closing + timedelta(minutes=config["freshness_minutes"]) else
-                  "awaiting_close" if now >= closing else state.get("state", "evaluating"))
-        preferred = state.get("preferred") if now < closing or event and event.kind == "close" else None
-        if status == "unavailable" or status == "no_selection":
-            preferred = None
-        elif preferred and now < closing and (
-            now - datetime.fromisoformat(preferred["origin_at"]) > timedelta(minutes=config["origin_minutes"])
-            or now - datetime.fromisoformat(preferred["fetched_at"]) > timedelta(minutes=config["confirmation_minutes"])
-        ):
-            status, preferred = "deteriorated", None
-        result[match.id] = {"state": status, "open": stamp(opening), "close": stamp(closing),
-                            "updated": stamp(event.observed_at) if event else None,
-                            "preferred": preferred,
-                            "best": state.get("best"), "execution": state.get("execution"),
-                            "changes": state.get("changes", 0), "has_history": event is not None}
+        item = _selection_summary(match, event, key, now, opening, closing, config)
+        item.update(open=stamp(opening), close=stamp(closing), updated=stamp(event.observed_at) if event else None,
+                    has_history=event is not None)
+        if compare:
+            item["strategies"] = {name: _selection_summary(
+                match, event, f"{name}:{band}:{cohort}", now, opening, closing, config)
+                for name in prematch.WEIGHTS}
+        result[match.id] = item
     return result
 
 
