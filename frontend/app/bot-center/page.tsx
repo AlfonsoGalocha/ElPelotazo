@@ -1,5 +1,5 @@
 import Link from "next/link";
-import {Activity, Bot as BotIcon, Gauge, GitBranch, ListChecks, ScrollText, Swords, Trophy, Wrench} from "lucide-react";
+import {Activity, Bot as BotIcon, Calculator, Gauge, GitBranch, ListChecks, ScrollText, Swords, Trophy, Wrench} from "lucide-react";
 import {apiFetch} from "@/lib/api";
 import Summary from "../../components/bot-center/Summary";
 import ActiveBots from "../../components/bot-center/ActiveBots";
@@ -9,12 +9,14 @@ import Arena from "../../components/bot-center/Arena";
 import SupervisorView from "../../components/bot-center/Supervisor";
 import Elite from "../../components/bot-center/Elite";
 import Evolution from "../../components/bot-center/Evolution";
+import CapitalMethods from "../../components/bot-center/CapitalMethods";
 import {CapitalFields, Filters, Pager, SelectField} from "../../components/bot-center/ListControls";
 import Favorites from "../../components/bot-center/Favorites";
 import {
-  tabs, url, type ArenaPage, type Bot, type Catalog, type CatalogStatus, type ChampionRow, type DecisionPage,
+  tabs, url, type ArenaPage, type Bot, type Catalog, type CatalogStatus, type CapitalComparePayload,
+  type CapitalEvaluationPage, type CapitalMethodGroup, type ChampionRow, type DecisionPage,
   type EvolutionProposalRow, type SupervisorPage, type View, type BotTotals, type Paged, type Query,
-  options, BAND_LABELS, MARKET_SCOPE_LABELS, STRATEGY_LABELS, STATUS_LABELS, SUPERVISOR_STATE_LABELS,
+  options, BAND_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, STRATEGY_LABELS, STATUS_LABELS, SUPERVISOR_STATE_LABELS,
 } from "./dashboard";
 import "../opportunity-performance/strategies/lab.css";
 import "../capital-lab/capital.css";
@@ -22,7 +24,7 @@ import "./bot-center.css";
 
 const icons: Record<View, typeof Gauge> = {
   summary: Gauge, bots: ListChecks, builder: Wrench, arena: Swords, supervisor: Activity, elite: Trophy,
-  evolution: GitBranch, history: ScrollText,
+  evolution: GitBranch, capital: Calculator, history: ScrollText,
 };
 
 const botSort = {id:"Identificador", name:"Nombre", capital:"Capital", profit:"Beneficio", status:"Estado"};
@@ -50,9 +52,18 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
     page: searchParams.champion_page ?? "1", page_size: searchParams.champion_size ?? "25",
     q: searchParams.category ?? "", order: searchParams.category_order ?? "asc",
   });
+  const capitalCategoriesQuery = request(query, ["strategy", "band", "capital_method"]);
+  const insideCapitalGroup = view === "capital" && !!query.cm_category;
+  // `exposure_tier` se omite del todo cuando no hay tramo (categoria "cai"/
+  // "kelly", que no tienen tramo de exposicion) -- mandar "" obligaria al
+  // backend a comparar contra el string vacio en vez de contra `None`.
+  const capitalEvaluationQuery = request(
+    {category: query.cm_category, capital_method: query.cm_method, exposure_tier: query.cm_tier},
+    ["category", "capital_method", "exposure_tier"],
+  );
 
-  const [catalog, bots, historyData, arenaData, catalogStatus, supervisorData, eliteData, championsData, proposalsData, totals] =
-    await Promise.all([
+  const [catalog, bots, historyData, arenaData, catalogStatus, supervisorData, eliteData, championsData, proposalsData, totals,
+    capitalGroups, capitalEvaluation, capitalCompare] = await Promise.all([
       apiFetch<Catalog>("/bot-center/catalog").catch(() => null),
       isList ? apiFetch<Paged<Bot>>(`/bot-center/bots?${botQuery}`).catch(() => null) : null,
       view === "history" ? apiFetch<DecisionPage>(`/bot-center/decisions?${historyQuery}`).catch(() => null) : null,
@@ -64,6 +75,13 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
       view === "evolution" ? apiFetch<Paged<ChampionRow>>(`/bot-center/champions?${championQuery}`).catch(() => null) : null,
       view === "evolution" ? apiFetch<Paged<EvolutionProposalRow>>(`/bot-center/evolution/proposals?${evolutionQuery}`).catch(() => null) : null,
       view === "summary" ? apiFetch<BotTotals>("/bot-center/summary").catch(() => null) : null,
+      view === "capital" && !insideCapitalGroup ?
+        apiFetch<{rows: CapitalMethodGroup[]}>(`/bot-center/capital-methods/categories?${capitalCategoriesQuery}`).catch(() => null) : null,
+      insideCapitalGroup ?
+        apiFetch<CapitalEvaluationPage>(`/bot-center/capital-methods/evaluation?${capitalEvaluationQuery}`).catch(() => null) : null,
+      insideCapitalGroup && query.cm_bot_a && query.cm_bot_b ?
+        apiFetch<CapitalComparePayload>(`/bot-center/capital-methods/compare?bot_a=${query.cm_bot_a}&bot_b=${query.cm_bot_b}`)
+          .catch(() => null) : null,
     ]);
   const strategyFields = catalog && <>
     <SelectField name="strategy" title="Estrategia" options={options(catalog.strategies,STRATEGY_LABELS)} value={query.strategy}/>
@@ -122,6 +140,14 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
             <SelectField name="order" title="Orden" options={orderLabels} value={query.order}/>
           </Filters>
           <Evolution champions={championsData} proposals={proposalsData} query={query}/>
+        </>}
+        {view==="capital" && <>
+          {!insideCapitalGroup && <Filters query={query} tab={view}>
+            <SelectField name="strategy" title="Estrategia" options={options(catalog.strategies,STRATEGY_LABELS)} value={query.strategy}/>
+            <SelectField name="band" title="Rango" options={options(catalog.bands,BAND_LABELS)} value={query.band}/>
+            <SelectField name="capital_method" title="Método de capital" options={options(catalog.capital_methods,METHOD_LABELS)} value={query.capital_method}/>
+          </Filters>}
+          <CapitalMethods groups={capitalGroups?.rows ?? null} evaluation={capitalEvaluation} compare={capitalCompare} query={query}/>
         </>}
         {view==="history" && <>
           <Filters query={query} tab={view} placeholder="ID del partido o mercado">

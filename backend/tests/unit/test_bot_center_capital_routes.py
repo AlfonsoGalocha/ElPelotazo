@@ -40,6 +40,13 @@ def test_categories_groups_and_flags_multiple_comparison(db_session):
     kelly_group = next(r for r in rows if r["capital_method"] == "kelly")
     assert fixed_group["n_bots"] == 2
     assert fixed_group["multiple_comparison_warning"] is True
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        filtered = TestClient(app).get("/bot-center/capital-methods/categories",
+                                       params={"capital_method": "kelly"}).json()["rows"]
+    finally:
+        app.dependency_overrides.pop(get_db)
+    assert [r["capital_method"] for r in filtered] == ["kelly"]
     assert fixed_group["bootstrap_applicable"] is True
     assert kelly_group["n_bots"] == 1
     assert kelly_group["multiple_comparison_warning"] is False

@@ -777,11 +777,16 @@ def _latest_capital_query(db, report_type):
 
 
 @router.get("/capital-methods/categories")
-def capital_method_categories(db: Session = Depends(get_db)):
+def capital_method_categories(
+    strategy: str | None = None, band: str | None = None, capital_method: str | None = None,
+    db: Session = Depends(get_db),
+):
     """Grupos categoria x metodo x tramo de exposicion (Parte 2) con su
     aviso de comparacion multiple (Parte 4) -- agregado en Python sobre el
     ULTIMO `capital_ranking` materializado de cada bot, nunca recalculado
-    aqui."""
+    aqui. Filtros opcionales solo para no abrumar la lista (930 grupos
+    reales hoy, solo crecera) -- nunca cambian el calculo, mismos nombres
+    que el resto de filtros de `/bot-center`."""
     from backend.app.services.bot_center_capital_bootstrap import is_bootstrap_applicable
     from backend.app.services.bot_center_supervisor import correlation_adjustment
 
@@ -789,6 +794,10 @@ def capital_method_categories(db: Session = Depends(get_db)):
     groups: dict = {}
     for report in rows:
         payload = report.payload
+        if ((strategy and not payload["category"].startswith(f"{strategy}:"))
+                or (band and f":{band}:" not in payload["category"])
+                or (capital_method and payload["capital_method"] != capital_method)):
+            continue
         key = (payload["category"], payload["capital_method"], payload["exposure_tier"])
         groups.setdefault(key, {"category": key[0], "capital_method": key[1], "exposure_tier": key[2], "n_bots": 0})
         groups[key]["n_bots"] += 1

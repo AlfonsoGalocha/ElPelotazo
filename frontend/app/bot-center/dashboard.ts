@@ -3,7 +3,8 @@ import {METHOD_LABELS as CONFIG_LABELS} from "../capital-lab/dashboard";
 export const route = "/bot-center";
 export const tabs = {
   summary: "Resumen", bots: "Bots activos", builder: "Constructor", arena: "Arena",
-  supervisor: "Supervisor", elite: "Élite", evolution: "Evolución", history: "Histórico",
+  supervisor: "Supervisor", elite: "Élite", evolution: "Evolución", capital: "Métodos de capital",
+  history: "Histórico",
 } as const;
 export type View = keyof typeof tabs;
 // Las 5 fases del encargo original ya estan implementadas -- ninguna
@@ -142,6 +143,36 @@ export type EvolutionProposalRow = {
   reviewed_by: string | null; review_note: string | null; child_bot_id: number | null;
 };
 export type LineageLink = {bot_id: number; name: string; generation: number; parent_bot_id: number | null};
+
+// Fase 6 -- Supervisor, evaluacion de metodos de capital: solo lee lo que ya
+// escribio el job nocturno `compute-bot-capital-bootstrap` (nunca se
+// recalcula en el navegador).
+export type CapitalMethodGroup = {
+  category: string; capital_method: string; exposure_tier: string | null; n_bots: number;
+  bootstrap_applicable: boolean; correlation_adjustment: number; multiple_comparison_warning: boolean;
+};
+export type CapitalBootstrapSummary = {
+  applicable: boolean; reason?: string; hypothetical?: boolean; n_jornadas_reales?: number; n_paths?: number;
+  median_final_capital_cents?: number | null; p5_final_capital_cents?: number | null;
+  p95_final_capital_cents?: number | null; p_heavy_drawdown?: number | null; p_ruin?: number | null;
+};
+export type CapitalEvaluationRow = {
+  bot_id: number; bot_name: string; category: string; capital_method: string; exposure_tier: string | null;
+  rank: number; n_bots_in_group: number; correlation_adjustment: number;
+  initial_capital_cents: number; current_capital_cents: number; net_profit_cents: number;
+  mean_log_growth_per_bet: number | null; mean_log_growth_per_jornada: number | null;
+  n: number; roi: number | null; max_drawdown_cents: number | null; consistency: number | null;
+  current_drawdown_cents: number | null; bets_since_peak: number | null; jornadas_since_peak: number | null;
+  max_exposure: number | null; avg_exposure: number | null; worst_jornada_exposure: number | null;
+  sample: {settled_selections: number; distinct_matches: number; distinct_jornadas: number};
+  insufficient_sample: boolean;
+  progression_after_loss: {detected: boolean; mean_stake_after_loss_cents?: number; mean_stake_after_win_cents?: number};
+  bootstrap: CapitalBootstrapSummary | null; warnings: string[];
+};
+export type CapitalEvaluationPage = {rows: CapitalEvaluationRow[]; run_at: string | null};
+export type CapitalComparePayload = {
+  bot_a: CapitalEvaluationRow; bot_b: CapitalEvaluationRow; p_a_over_b: number | null; sentence: string;
+};
 
 const eur = new Intl.NumberFormat("es-ES", {style: "currency", currency: "EUR"});
 const pct = new Intl.NumberFormat("es-ES", {style: "percent", maximumFractionDigits: 1});
