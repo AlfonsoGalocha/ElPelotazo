@@ -846,6 +846,24 @@ def propose_bot_evolution() -> None:
     typer.echo(f"[propose-bot-evolution] {len(proposals)} propuestas nuevas, {elapsed:.2f}s")
 
 
+@app.command("compute-bot-capital-bootstrap")
+def compute_bot_capital_bootstrap(
+    n_paths: int = typer.Option(5000, help="Numero de secuencias remuestreadas por bot."),
+) -> None:
+    """Centro de Bots, Supervisor (Fase 6): bootstrap por jornadas reales
+    de los metodos de capital replayables (fija/porcentaje/reinversion/
+    reserva/fraccion optima -- kelly/cai quedan fuera, ver
+    bot_center_capital_bootstrap.py). Pensado para un job NOCTURNO, nunca
+    la peticion HTTP."""
+    from backend.app.services.bot_center_capital_bootstrap import run_capital_bootstrap
+
+    started = time.monotonic()
+    with session_scope() as db:
+        written = run_capital_bootstrap(db, n_paths=n_paths)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[compute-bot-capital-bootstrap] {written} informes de bot escritos, {elapsed:.2f}s")
+
+
 @app.command("activate-bot-catalog")
 def activate_bot_catalog(
     strategy: str = typer.Option(None, help="Filtra por estrategia (p.ej. 'original')."),

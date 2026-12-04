@@ -214,6 +214,61 @@ def bootstrap_group(bots, *, category, method, initial_capitals, exposure_rules_
     return {"category": category, "capital_method": method, "seed": seed, "bots": results, "pairwise": pairwise}
 
 
+CAPITAL_BOOTSTRAP_LOCK_ID = 391780312  # siguiente libre tras 391780300-308/311 ya en uso.
+
+
+def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DEFAULT_SEED):
+    """Job nocturno (Parte 5): bootstrapea TODOS los grupos
+    categoria x metodo x tramo con metodo replayable y persiste el
+    resultado en `SupervisorReport` (reutilizada, nunca una tabla nueva)
+    -- `report_type="capital_bootstrap"` por bot (resumen, nunca los 5.000
+    caminos crudos) y `report_type="capital_bootstrap_pairwise"` por grupo
+    (matriz de comparacion pareada). Nunca se ejecuta en la peticion HTTP
+    -- solo lee liquidaciones reales ya existentes."""
+    import datetime as dt
+
+    from sqlalchemy import text
+
+    from backend.app.db.models.bot_center import Bot, BotConfig, BotLedger, SupervisorReport
+    from backend.app.services.bot_center_arena import settled_observations_for_bots
+    from backend.app.services.bot_center_capital_ranking import rank_capital_methods
+
+    if db.get_bind().dialect.name == "postgresql":
+        if not db.scalar(text(f"SELECT pg_try_advisory_xact_lock({CAPITAL_BOOTSTRAP_LOCK_ID})")):
+            return 0
+    run_at = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    groups = {key: group for key, group in rank_capital_methods(db).items() if key[1] in REPLAYABLE_METHODS}
+    all_bot_ids = {entry["bot_id"] for group in groups.values() for entry in group["bots"]}
+    configs = dict(db.query(Bot.id, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id)
+                   .filter(Bot.id.in_(all_bot_ids))) if all_bot_ids else {}
+    initial_capitals = dict(db.query(BotLedger.bot_id, BotLedger.initial_capital_cents)
+                            .filter(BotLedger.bot_id.in_(all_bot_ids))) if all_bot_ids else {}
+    written = 0
+    for (category, method, tier), group in groups.items():
+        bot_ids = [entry["bot_id"] for entry in group["bots"]]
+        observations = settled_observations_for_bots(db, bot_ids)
+        bootstrapped = bootstrap_group(
+            {bot_id: observations.get(bot_id, []) for bot_id in bot_ids}, category=category, method=method,
+            initial_capitals={bot_id: initial_capitals[bot_id] for bot_id in bot_ids},
+            exposure_rules_by_bot={bot_id: configs[bot_id].exposure_rules for bot_id in bot_ids},
+            params_by_bot={bot_id: configs[bot_id].capital_method_params for bot_id in bot_ids},
+            n_paths=n_paths, global_seed=global_seed,
+        )
+        for bot_id, result in bootstrapped["bots"].items():
+            summary = {key: value for key, value in result.items() if key != "paths"}
+            db.add(SupervisorReport(run_at=run_at, scope=f"bot:{bot_id}", report_type="capital_bootstrap",
+                                    payload={"category": category, "capital_method": method, "exposure_tier": tier,
+                                             **summary}, created_at=run_at))
+            written += 1
+        pairwise_payload = {f"{bot_a}:{bot_b}": value for (bot_a, bot_b), value in bootstrapped["pairwise"].items()}
+        db.add(SupervisorReport(
+            run_at=run_at, scope=f"category:{category}:{method}:{tier}", report_type="capital_bootstrap_pairwise",
+            payload={"n_bots": len(bot_ids), "pairwise": pairwise_payload}, created_at=run_at,
+        ))
+    db.flush()
+    return written
+
+
 def comparison_sentence(bot_a_name, bot_b_name, real_profit_delta_cents, p_a_over_b):
     """Frase-plantilla del encargo (Parte 4): nunca mezcla el resultado
     real (beneficio liquidado) con el bootstrap sin decirlo -- siempre
