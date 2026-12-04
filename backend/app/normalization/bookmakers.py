@@ -47,7 +47,18 @@ KNOWN_ALIASES: dict[str, str] = {
 # mercado ni fuente. Se comprueba sobre la clave normalizada (minusculas,
 # sin acentos/espacios), igual que KNOWN_ALIASES, para que no dependa de
 # que mayusculas/espacios exactos coincidan con los de la fuente.
-EXCLUDED_BOOKMAKERS: frozenset[str] = frozenset({"betano", "marathonbet", "betvictor", "dafabet", "sbo", "sbobet"})
+#
+# Pinnacle anhadida el 2026-12-04: pedido real del usuario tras detectar
+# que seguia en 1.47 para el Galatasaray cuando casi todo el mercado ya
+# estaba en 1.37/1.40 (ver el filtro de consenso en
+# services/strategy_shadow.py::_consensus_filtered, pensado para CUALQUIER
+# casa aislada) -- el usuario senhala que Pinnacle es, en su experiencia,
+# la que mas a menudo da una cuota distinta al resto, asi que se quita del
+# todo en vez de depender solo del filtro de consenso para detectarla caso
+# a caso.
+EXCLUDED_BOOKMAKERS: frozenset[str] = frozenset({
+    "betano", "marathonbet", "betvictor", "dafabet", "sbo", "sbobet", "pinnacle",
+})
 
 
 def is_excluded_bookmaker(raw_name: str) -> bool:

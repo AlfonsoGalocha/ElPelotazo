@@ -111,7 +111,7 @@ def test_hoy_excludes_stale_and_unverified_prices_and_ranks_one_per_match():
 
     def inputs(market, p, price, age, market_p):
         key, line, side = ALL_MARKET_TO_ODDS_LOOKUP[market]
-        fields = dict(match_id=1, market=key, line=line, selection=side, bookmaker="Pinnacle",
+        fields = dict(match_id=1, market=key, line=line, selection=side, bookmaker="Betway",
                       snapshot_type="pre_match", price=price,
                       # `age` = minutes since the price was last downloaded (currency follows confirmation).
                       provider_updated_at=now - timedelta(minutes=age + 5), fetched_at=now - timedelta(minutes=age),

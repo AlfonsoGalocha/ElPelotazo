@@ -46,6 +46,50 @@ FIXED_STAKE_CENTS = 10000
 FIXED_CAPTURE_DEADLINE = dt.timedelta(minutes=15)
 STRATEGY_CAPTURE_LEAD = dt.timedelta(hours=5)
 PROSPECTIVE_CUTOFF = dt.datetime(2026, 11, 29, 23)
+# Pedido real del usuario (2026-12-04, Galatasaray): `choose()` solo mira
+# la puntuacion de cada candidato, que premia la cuota mas alta -- una
+# unica casa con un precio desactualizado/aislado (Pinnacle a 1.47 cuando
+# casi todo el mercado ya estaba en 1.37/1.40) se capturaba igual, sin que
+# nada comprobase si alguna otra casa la respaldaba. Una cuota ahora solo
+# es candidata si al menos otra casa distinta ofrece un precio cercano
+# (`ODDS_CONSENSUS_MIN_HOUSES - 1` casas adicionales dentro de
+# `ODDS_CONSENSUS_MAX_SPREAD`) -- nunca se promedia ni se sustituye el
+# precio de la casa elegida, solo se descartan las aisladas que ninguna
+# otra respalda. 4% separa claramente el caso real (1.47 vs 1.37/1.40,
+# ~5-7%) de un movimiento normal de mercado entre casas serias.
+#
+# El chequeo solo se aplica si la seleccion tiene, en total, al menos
+# `ODDS_CONSENSUS_MIN_HOUSES` casas distintas cotizandola -- confirmado
+# contra datos reales (2026-12-04): `home_team_total_goals`/
+# `away_team_total_goals` SIEMPRE llegan con una unica casa (nunca hay
+# una segunda con la que comparar), asi que exigir consenso ahi no
+# detectaria precios aislados, solo dejaria esos dos mercados sin ninguna
+# selección posible para siempre. Decision explicita del usuario: cuando
+# estructuralmente no hay nada con que comparar, la cuota pasa igual que
+# antes; el filtro es para descartar la aislada DENTRO de un grupo que SI
+# tiene varias casas, no para exigir cobertura que no existe.
+ODDS_CONSENSUS_MIN_HOUSES = 2
+ODDS_CONSENSUS_MAX_SPREAD = .04
+
+
+def _consensus_filtered(quotes):
+    groups = defaultdict(list)
+    for quote in quotes:
+        groups[(quote.market, quote.line, quote.selection)].append(quote)
+    kept = []
+    for group in groups.values():
+        if len({quote.bookmaker for quote in group}) < ODDS_CONSENSUS_MIN_HOUSES:
+            kept.extend(group)
+            continue
+        for quote in group:
+            agreeing = sum(
+                1 for other in group
+                if other is not quote and other.bookmaker != quote.bookmaker
+                and max(quote.price, other.price) / min(quote.price, other.price) - 1 <= ODDS_CONSENSUS_MAX_SPREAD
+            )
+            if agreeing >= ODDS_CONSENSUS_MIN_HOUSES - 1:
+                kept.append(quote)
+    return kept
 
 
 def in_band(price, name):
@@ -232,9 +276,9 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                      p.calibration_source or "original_fallback")
             for market, p in predictions.items()
         } if candidate_only else corrected_forecasts(correction_input, marginals, t))
-        quotes = [q for q in match.odds if q.snapshot_type == "pre_match" and not is_excluded_bookmaker(q.bookmaker)
+        quotes = _consensus_filtered([q for q in match.odds if q.snapshot_type == "pre_match" and not is_excluded_bookmaker(q.bookmaker)
                   and math.isfinite(q.price) and q.price > 1
-                  and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age]
+                  and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age])
         candidates = []
         # Capa de control de calidad (incidencia 2026-12-01, partido 30243):
         # antes de este punto, esta captura NUNCA consultaba `anomaly.py`

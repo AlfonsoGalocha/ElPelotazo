@@ -9,7 +9,7 @@ from backend.app.services.experimental_market_research import freeze_research_ro
 def test_experimental_research_grades_models_and_market_on_identical_eligible_quotes():
     cutoff = dt.datetime(2026, 11, 30, 18)
     forecast = SimpleNamespace(market="home_win", model_probability=.6, calibrated_probability=.55)
-    priced = [SimpleNamespace(id=i, bookmaker="Pinnacle", snapshot_type="pre_match", market="match_result",
+    priced = [SimpleNamespace(id=i, bookmaker="Betway", snapshot_type="pre_match", market="match_result",
                               line=None, selection=side, price=price, provider_updated_at=cutoff,
                               recorded_at=cutoff, fetched_at=cutoff)
               for i, (side, price) in enumerate((("home", 2.), ("draw", 3.), ("away", 4.)))]

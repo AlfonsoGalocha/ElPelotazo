@@ -11,7 +11,7 @@ from backend.app.db.models.publication import StrategyCapture
 from backend.app.models.calibration.coherent import RESULT, corrected_forecasts, fit_temperature
 from backend.app.prediction.opportunities import quote_age
 from backend.app.services.strategy_shadow import (
-    capture_strategy_due, choose, independent_reference, strategy_report,
+    _consensus_filtered, capture_strategy_due, choose, independent_reference, strategy_report,
 )
 
 
@@ -63,6 +63,39 @@ def test_independent_reference_requires_two_complete_contemporaneous_houses():
     assert ref["probability"] == pytest.approx(.5 / (.5 + 1/3 + .25))
     assert independent_reference(rows[:-1], "home_win", lookup, offer) is None
     assert quote_age(SimpleNamespace(bookmaker="", archived_quote=rows[0]), now) is None
+
+
+def _quote(bookmaker, price, *, market="match_result", line=None, selection="home"):
+    return SimpleNamespace(bookmaker=bookmaker, market=market, line=line, selection=selection, price=price)
+
+
+def test_consensus_filtered_drops_an_isolated_outlier_quote():
+    """Pedido real del usuario (Galatasaray, 2026-12-04): Pinnacle seguia
+    en 1.47 cuando casi todo el mercado ya estaba en 1.37/1.40 -- esa
+    cuota aislada ya no debe quedar como candidata aunque tenga el precio
+    mas alto, porque ninguna otra casa la respalda."""
+    quotes = [_quote("Pinnacle", 1.47), _quote("BookB", 1.40), _quote("BookC", 1.37)]
+    kept = {q.bookmaker for q in _consensus_filtered(quotes)}
+    assert kept == {"BookB", "BookC"}
+
+
+def test_consensus_filtered_keeps_normal_market_spread_between_agreeing_houses():
+    quotes = [_quote("Pinnacle", 1.47), _quote("BookB", 1.44)]
+    assert {q.bookmaker for q in _consensus_filtered(quotes)} == {"Pinnacle", "BookB"}
+
+
+def test_consensus_filtered_never_blocks_a_market_with_structurally_a_single_house():
+    """Decision explicita del usuario: `home_team_total_goals` siempre
+    llega con una unica casa en los datos reales -- exigir consenso ahi
+    dejaria ese mercado sin selecciones para siempre, asi que una cuota
+    sin nada con que compararla pasa igual que antes."""
+    quotes = [_quote("William Hill", 1.9, market="home_team_total_goals", line=1.5, selection="over")]
+    assert _consensus_filtered(quotes) == quotes
+
+
+def test_consensus_filtered_drops_all_when_three_houses_disagree_in_pairs():
+    quotes = [_quote("A", 1.30), _quote("B", 1.50), _quote("C", 1.70)]
+    assert _consensus_filtered(quotes) == []
 
 
 def test_chooses_one_with_positive_ev_and_fixed_band():

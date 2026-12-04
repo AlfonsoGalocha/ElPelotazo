@@ -59,7 +59,7 @@ def test_multiple_agreeing_bookmakers_produce_consensus():
     rows = _dual_sided_rows(
         {
             "bet365": (1.80, 2.05),
-            "pinnacle": (1.82, 2.02),
+            "betway": (1.82, 2.02),
             "betfair_exchange": (1.79, 2.06),
             "william_hill": (1.81, 2.03),
         }
@@ -81,7 +81,7 @@ def test_outlier_bookmaker_is_excluded_from_consensus():
     rows = _dual_sided_rows(
         {
             "bet365": (1.80, 2.05),
-            "pinnacle": (1.82, 2.02),
+            "betway": (1.82, 2.02),
             "betfair_exchange": (1.79, 2.06),
             "william_hill": (1.81, 2.03),
             "outlier_book": (4.40, 1.22),
