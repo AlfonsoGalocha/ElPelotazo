@@ -53,7 +53,7 @@ services:
     # que sea) en tu .env -- sin tocar este fichero. docker compose lee
     # ese .env automaticamente para sustituir variables aqui.
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,7 +93,7 @@ services:
     # Mismo mecanismo que el backend: FRONTEND_PORT en tu .env si el 3000
     # tambien estuviera ocupado.
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       - backend
 
