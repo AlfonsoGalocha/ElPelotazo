@@ -136,7 +136,13 @@ def test_run_capital_bootstrap_persists_a_report_per_bot_and_per_group(db_sessio
     settle_bot_center_due(db, now=kickoff + dt.timedelta(hours=3))
 
     written = run_capital_bootstrap(db, now=NOW, n_paths=50)
-    assert written == 2
+    assert written == 2  # 1 fila "capital_ranking" por bot (el resumen del bootstrap no cuenta aparte)
+    ranking_reports = db.query(SupervisorReport).filter(
+        SupervisorReport.report_type == "capital_ranking",
+        SupervisorReport.scope.in_([f"bot:{bot.id}" for bot in bots]),
+    ).all()
+    assert len(ranking_reports) == 2
+    assert all(report.payload["capital_method"] == "fixed" for report in ranking_reports)
     bot_reports = db.query(SupervisorReport).filter(
         SupervisorReport.report_type == "capital_bootstrap",
         SupervisorReport.scope.in_([f"bot:{bot.id}" for bot in bots]),

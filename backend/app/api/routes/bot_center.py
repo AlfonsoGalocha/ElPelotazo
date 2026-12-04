@@ -757,3 +757,107 @@ def bot_lineage_route(bot_id: int, db: Session = Depends(get_db)):
     from backend.app.services.bot_center_evolution import bot_lineage
 
     return {"chain": bot_lineage(db, bot_id)}
+
+
+# ---------------------------------------------------------------------------
+# Supervisor, evaluacion de metodos de capital (Fase 6): solo LEEN lo que ya
+# escribio `bot_center_capital_bootstrap.run_capital_bootstrap` (job
+# nocturno) -- nunca llaman a `rank_capital_methods`/`bootstrap_group` en
+# caliente (~4.3s sobre los ~2.000 bots del catalogo de hoy, solo crecera).
+# ---------------------------------------------------------------------------
+
+def _latest_capital_query(db, report_type):
+    latest = db.query(
+        SupervisorReport.id, func.row_number().over(
+            partition_by=SupervisorReport.scope,
+            order_by=(SupervisorReport.run_at.desc(), SupervisorReport.id.desc()),
+        ).label("position"),
+    ).filter(SupervisorReport.report_type == report_type).subquery()
+    return db.query(SupervisorReport).join(latest, (latest.c.id == SupervisorReport.id) & (latest.c.position == 1))
+
+
+@router.get("/capital-methods/categories")
+def capital_method_categories(db: Session = Depends(get_db)):
+    """Grupos categoria x metodo x tramo de exposicion (Parte 2) con su
+    aviso de comparacion multiple (Parte 4) -- agregado en Python sobre el
+    ULTIMO `capital_ranking` materializado de cada bot, nunca recalculado
+    aqui."""
+    from backend.app.services.bot_center_capital_bootstrap import is_bootstrap_applicable
+    from backend.app.services.bot_center_supervisor import correlation_adjustment
+
+    rows = _latest_capital_query(db, "capital_ranking").filter(SupervisorReport.scope.like("bot:%")).all()
+    groups: dict = {}
+    for report in rows:
+        payload = report.payload
+        key = (payload["category"], payload["capital_method"], payload["exposure_tier"])
+        groups.setdefault(key, {"category": key[0], "capital_method": key[1], "exposure_tier": key[2], "n_bots": 0})
+        groups[key]["n_bots"] += 1
+    result = []
+    for key in sorted(groups, key=lambda k: (k[0], k[1], k[2] or "")):
+        group = groups[key]
+        result.append({**group, "bootstrap_applicable": is_bootstrap_applicable(key[1]),
+                       "correlation_adjustment": correlation_adjustment(group["n_bots"]),
+                       "multiple_comparison_warning": group["n_bots"] > 1})
+    return {"rows": result}
+
+
+@router.get("/capital-methods/evaluation")
+def capital_method_evaluation(
+    category: str = Query(...), capital_method: str = Query(...), exposure_tier: str | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    """Ranking real (Parte 2) + resumen de bootstrap (Parte 3) por bot de
+    un grupo categoria x metodo x tramo, con sus avisos (Parte 4). Nunca
+    bootstrap si el metodo no es replayable (kelly/cai): esos bots
+    aparecen igual, sin la clave `bootstrap`."""
+    from backend.app.services.bot_center_capital_bootstrap import is_bootstrap_applicable
+    from backend.app.services.bot_center_capital_ranking import insufficient_sample_warning, progression_warning
+
+    candidates = _latest_capital_query(db, "capital_ranking").filter(SupervisorReport.scope.like("bot:%")).all()
+    matching = [r for r in candidates if r.payload["category"] == category
+               and r.payload["capital_method"] == capital_method and r.payload["exposure_tier"] == exposure_tier]
+    if not matching:
+        return {"rows": [], "run_at": None}
+    bot_ids = [int(report.scope.removeprefix("bot:")) for report in matching]
+    bootstrap_by_bot = {}
+    if is_bootstrap_applicable(capital_method):
+        bootstrap_rows = _latest_capital_query(db, "capital_bootstrap").filter(
+            SupervisorReport.scope.in_([f"bot:{bot_id}" for bot_id in bot_ids])).all()
+        bootstrap_by_bot = {int(report.scope.removeprefix("bot:")): report.payload for report in bootstrap_rows}
+    rows = []
+    for report in sorted(matching, key=lambda r: r.payload["rank"]):
+        bot_id = int(report.scope.removeprefix("bot:"))
+        warnings = [w for w in (insufficient_sample_warning(report.payload), progression_warning(report.payload)) if w]
+        rows.append({**report.payload, "bootstrap": bootstrap_by_bot.get(bot_id), "warnings": warnings})
+    return {"rows": rows, "run_at": matching[0].run_at.isoformat() + "Z"}
+
+
+@router.get("/capital-methods/compare")
+def capital_method_compare(bot_a: int = Query(...), bot_b: int = Query(...), db: Session = Depends(get_db)):
+    """P(A>B) del bootstrap pareado + frase-resumen (Parte 4). 404 si
+    alguno de los dos aun no tiene evaluacion materializada; 422 si no
+    estan en el mismo grupo (no son comparables, nunca se aproxima)."""
+    from backend.app.services.bot_center_capital_bootstrap import comparison_sentence
+
+    report_a = _latest_capital_query(db, "capital_ranking").filter(SupervisorReport.scope == f"bot:{bot_a}").first()
+    report_b = _latest_capital_query(db, "capital_ranking").filter(SupervisorReport.scope == f"bot:{bot_b}").first()
+    if not report_a or not report_b:
+        raise HTTPException(status_code=404, detail="Alguno de los dos bots no tiene evaluación de capital todavía")
+    group_a = (report_a.payload["category"], report_a.payload["capital_method"], report_a.payload["exposure_tier"])
+    group_b = (report_b.payload["category"], report_b.payload["capital_method"], report_b.payload["exposure_tier"])
+    if group_a != group_b:
+        raise HTTPException(status_code=422, detail="Los dos bots no están en la misma categoría/método/tramo -- no son comparables")
+    pairwise_scope = f"category:{group_a[0]}:{group_a[1]}:{group_a[2]}"
+    pairwise_report = _latest_capital_query(db, "capital_bootstrap_pairwise").filter(
+        SupervisorReport.scope == pairwise_scope).first()
+    p_a_over_b = None
+    if pairwise_report:
+        pairwise = pairwise_report.payload["pairwise"]
+        forward, backward = f"{bot_a}:{bot_b}", f"{bot_b}:{bot_a}"
+        if forward in pairwise:
+            p_a_over_b = pairwise[forward]["p_a_over_b"]
+        elif backward in pairwise and pairwise[backward]["p_a_over_b"] is not None:
+            p_a_over_b = 1 - pairwise[backward]["p_a_over_b"]
+    real_delta_cents = report_a.payload["net_profit_cents"] - report_b.payload["net_profit_cents"]
+    sentence = comparison_sentence(report_a.payload["bot_name"], report_b.payload["bot_name"], real_delta_cents, p_a_over_b)
+    return {"bot_a": report_a.payload, "bot_b": report_b.payload, "p_a_over_b": p_a_over_b, "sentence": sentence}

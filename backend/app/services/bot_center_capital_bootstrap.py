@@ -218,13 +218,20 @@ CAPITAL_BOOTSTRAP_LOCK_ID = 391780312  # siguiente libre tras 391780300-308/311 
 
 
 def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DEFAULT_SEED):
-    """Job nocturno (Parte 5): bootstrapea TODOS los grupos
-    categoria x metodo x tramo con metodo replayable y persiste el
-    resultado en `SupervisorReport` (reutilizada, nunca una tabla nueva)
-    -- `report_type="capital_bootstrap"` por bot (resumen, nunca los 5.000
-    caminos crudos) y `report_type="capital_bootstrap_pairwise"` por grupo
-    (matriz de comparacion pareada). Nunca se ejecuta en la peticion HTTP
-    -- solo lee liquidaciones reales ya existentes."""
+    """Job nocturno (Parte 5): persiste en `SupervisorReport` (reutilizada,
+    nunca una tabla nueva) tanto el ranking real por tramo (Parte 2, TODOS
+    los metodos, para que las rutas nunca tengan que llamar a
+    `rank_capital_methods` en caliente -- ~4.3s sobre los ~2.000 bots del
+    catalogo de hoy, solo crecera) como el bootstrap por jornadas (Parte 3,
+    solo metodos replayables):
+    - `report_type="capital_ranking"`, `scope="bot:<id>"`: metricas reales +
+      puesto en su grupo, para CUALQUIER metodo.
+    - `report_type="capital_bootstrap"`, `scope="bot:<id>"`: resumen del
+      bootstrap (nunca los 5.000 caminos crudos), solo metodos replayables.
+    - `report_type="capital_bootstrap_pairwise"`, `scope="category:..."`:
+      matriz de comparacion pareada del grupo.
+    Nunca se ejecuta en la peticion HTTP -- solo lee liquidaciones reales
+    ya existentes."""
     import datetime as dt
 
     from sqlalchemy import text
@@ -237,7 +244,7 @@ def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DE
         if not db.scalar(text(f"SELECT pg_try_advisory_xact_lock({CAPITAL_BOOTSTRAP_LOCK_ID})")):
             return 0
     run_at = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-    groups = {key: group for key, group in rank_capital_methods(db).items() if key[1] in REPLAYABLE_METHODS}
+    groups = rank_capital_methods(db)
     all_bot_ids = {entry["bot_id"] for group in groups.values() for entry in group["bots"]}
     configs = dict(db.query(Bot.id, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id)
                    .filter(Bot.id.in_(all_bot_ids))) if all_bot_ids else {}
@@ -246,6 +253,15 @@ def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DE
     written = 0
     for (category, method, tier), group in groups.items():
         bot_ids = [entry["bot_id"] for entry in group["bots"]]
+        for entry in group["bots"]:
+            db.add(SupervisorReport(run_at=run_at, scope=f"bot:{entry['bot_id']}", report_type="capital_ranking",
+                                    payload={"category": category, "capital_method": method, "exposure_tier": tier,
+                                             "n_bots_in_group": group["n_bots"],
+                                             "correlation_adjustment": group["correlation_adjustment"], **entry},
+                                    created_at=run_at))
+            written += 1
+        if method not in REPLAYABLE_METHODS:
+            continue
         observations = settled_observations_for_bots(db, bot_ids)
         bootstrapped = bootstrap_group(
             {bot_id: observations.get(bot_id, []) for bot_id in bot_ids}, category=category, method=method,
@@ -259,11 +275,11 @@ def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DE
             db.add(SupervisorReport(run_at=run_at, scope=f"bot:{bot_id}", report_type="capital_bootstrap",
                                     payload={"category": category, "capital_method": method, "exposure_tier": tier,
                                              **summary}, created_at=run_at))
-            written += 1
         pairwise_payload = {f"{bot_a}:{bot_b}": value for (bot_a, bot_b), value in bootstrapped["pairwise"].items()}
         db.add(SupervisorReport(
             run_at=run_at, scope=f"category:{category}:{method}:{tier}", report_type="capital_bootstrap_pairwise",
-            payload={"n_bots": len(bot_ids), "pairwise": pairwise_payload}, created_at=run_at,
+            payload={"category": category, "capital_method": method, "exposure_tier": tier,
+                     "n_bots": len(bot_ids), "bot_ids": bot_ids, "pairwise": pairwise_payload}, created_at=run_at,
         ))
     db.flush()
     return written
