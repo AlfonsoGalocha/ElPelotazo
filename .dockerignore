@@ -31,3 +31,6 @@ frontend/.next
 .env
 .env.*
 !.env.example
+
+# Renderizador independiente y sus artefactos locales.
+video

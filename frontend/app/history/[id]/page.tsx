@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { notFound } from "next/navigation";
 import { getHistoryDetail } from "@/lib/api";
 import { formatMatchDateTime } from "@/lib/dates";
@@ -83,7 +84,7 @@ export default async function HistoryDetailPage({ params }: { params: { id: stri
       </div>
 
       <div className="overflow-hidden rounded-lg border border-surface-border">
-        <table className="w-full text-sm">
+        <ResponsiveTable className="w-full text-sm">
           <thead className="bg-surface-raised text-left text-[11px] uppercase text-slate-500">
             <tr>
               <th className="px-3 py-2">Mercado</th>
@@ -167,7 +168,7 @@ export default async function HistoryDetailPage({ params }: { params: { id: stri
               </tr>
             )}
           </tbody>
-        </table>
+        </ResponsiveTable>
       </div>
     </div>
   );

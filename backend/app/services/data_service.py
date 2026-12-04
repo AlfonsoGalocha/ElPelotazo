@@ -18,7 +18,10 @@ from backend.app.ingestion.base import (
 )
 from backend.app.ingestion.odds.provider import OddsApiProvider
 from backend.app.normalization.bookmakers import canonical_bookmaker, is_excluded_bookmaker
-from backend.app.normalization.competitions import resolve_competition_id, resolve_season_id
+from backend.app.normalization.competitions import (
+    API_CANDIDATE_COMPETITIONS, EXPERIMENTAL_CATALOG, PRIMARY_COMPETITIONS,
+    resolve_competition_id, resolve_season_id,
+)
 from backend.app.normalization.players import resolve_referee_id
 from backend.app.normalization.teams import is_excluded_team, resolve_team_id
 from backend.app.services.provider_response_service import archive_raw_responses
@@ -28,7 +31,7 @@ from backend.app.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
-def _update_team_logo(db: Session, team_id: int, logo_url: str | None) -> None:
+def _update_team_logo(db: Session, team_id: int, logo_url: str | None, *, experimental: bool = False) -> None:
     """Guarda el escudo real de un equipo si la fuente lo trae (ver
     `RawMatchRecord.home_logo_url`/`away_logo_url`, hoy solo API-Football).
 
@@ -41,8 +44,20 @@ def _update_team_logo(db: Session, team_id: int, logo_url: str | None) -> None:
     if not logo_url:
         return
     team = db.get(Team, team_id)
-    if team is not None and team.logo_url != logo_url:
-        team.logo_url = logo_url
+    if team is None or team.logo_url == logo_url:
+        return
+    if experimental:
+        if team.logo_url:
+            return
+        from sqlalchemy import or_
+
+        primary_match = db.query(Match.id).join(Competition).filter(
+            Competition.code.in_(PRIMARY_COMPETITIONS),
+            or_(Match.home_team_id == team_id, Match.away_team_id == team_id),
+        ).first()
+        if primary_match:
+            return
+    team.logo_url = logo_url
 
 
 def _archive_if_api_football(db: Session, provider: object, operation: str, competition_code: str | None) -> None:
@@ -194,8 +209,9 @@ def _find_absorbable_duplicate(
 def _upsert_match(db: Session, record: RawMatchRecord, competition_id: int, season_id: int) -> Match:
     home_team_id = resolve_team_id(db, record.provider, record.home_team_raw)
     away_team_id = resolve_team_id(db, record.provider, record.away_team_raw)
-    _update_team_logo(db, home_team_id, record.home_logo_url)
-    _update_team_logo(db, away_team_id, record.away_logo_url)
+    experimental = record.competition_code in EXPERIMENTAL_CATALOG
+    _update_team_logo(db, home_team_id, record.home_logo_url, experimental=experimental)
+    _update_team_logo(db, away_team_id, record.away_logo_url, experimental=experimental)
     referee_id = resolve_referee_id(db, record.referee_raw)
     # Bug real reportado por el usuario: API-Football da `fixture.date` CON
     # offset (p.ej. "2026-10-05T14:00:00+00:00"), a diferencia de
@@ -214,9 +230,11 @@ def _upsert_match(db: Session, record: RawMatchRecord, competition_id: int, seas
         .filter_by(provider=record.provider, provider_id=record.provider_id)
         .one_or_none()
     )
+    if record.competition_code in EXPERIMENTAL_CATALOG and match is not None and match.competition_id != competition_id:
+        raise ValueError(f"Fixture {record.provider_id} belongs to another competition")
     is_finished = record.home_goals is not None and record.away_goals is not None
 
-    if match is None:
+    if match is None and record.competition_code not in (*API_CANDIDATE_COMPETITIONS, *EXPERIMENTAL_CATALOG):
         match = _find_absorbable_duplicate(
             db, competition_id, season_id, home_team_id, away_team_id, kickoff
         )
@@ -249,13 +267,40 @@ def _upsert_match(db: Session, record: RawMatchRecord, competition_id: int, seas
         )
         db.add(match)
 
-    if record.matchday is not None:
+    if record.round_name is not None:
+        match.round_name = record.round_name
+    if record.provider_status is not None:
+        match.provider_status = record.provider_status
+    if record.matchday is not None or record.round_name is not None:
         match.matchday = record.matchday
+    # Bug real reportado por el usuario (2026-12-03): Alaves-Espanyol
+    # (jornada 15 de La Liga) seguia aparecienda programado para el
+    # domingo segun la BD mientras el calendario real de API-Football ya
+    # lo habia movido al viernes anterior (hueco de television). La Liga
+    # NO esta en `API_CANDIDATE_COMPETITIONS` (eso son las continentales +
+    # Liga F), asi que este `if` nunca refrescaba `kickoff_utc` para
+    # ninguna de las 5 ligas domesticas principales tras la creacion
+    # inicial del partido -- un reajuste de horario posterior (frecuente
+    # en las ligas domesticas por television) se quedaba invisible para
+    # siempre, aunque `update-fixtures` siguiera corriendo cada hora.
+    # La condicion correcta no es "que competicion es" sino "de que fuente
+    # viene este registro": solo API-Football trae fechas en vivo y
+    # fiables para reagendar un partido ya existente -- openfootball/el
+    # dataset historico (`record.provider` distinto) nunca deben disparar
+    # esto, podrian tener fechas menos precisas y pisar una buena.
+    if record.provider == "api_football" and match.kickoff_utc != kickoff:
+        match.kickoff_utc = kickoff
 
     match.home_goals = record.home_goals
     match.away_goals = record.away_goals
     match.home_goals_ht = record.home_goals_ht
     match.away_goals_ht = record.away_goals_ht
+    if record.penalty_home_score is not None:
+        match.penalty_home_score = record.penalty_home_score
+        match.penalty_away_score = record.penalty_away_score
+    if record.extra_time_home_goals is not None:
+        match.extra_time_home_goals = record.extra_time_home_goals
+        match.extra_time_away_goals = record.extra_time_away_goals
     # `record.status` (seccion "Rendimiento del modelo"): solo
     # `api_football/fixtures_provider.py` lo rellena hoy, con el estado
     # real de la API (incluye "postponed"/"cancelled", nunca
@@ -397,6 +442,8 @@ def _attach_odds_snapshots(
             continue
 
         recorded_at = dt.datetime.utcnow()
+        if log_prefix == "experimental_odds" and recorded_at >= match.kickoff_utc:
+            continue
         # Bug real reportado por el usuario: si el mismo (bookmaker, market,
         # line, selection) aparece MAS DE UNA VEZ en `snapshot.odds` (una
         # unica respuesta de la API con una entrada repetida -- real,

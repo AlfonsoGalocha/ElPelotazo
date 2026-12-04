@@ -132,3 +132,47 @@ def odds_diagnostics(db: Session = Depends(get_db)) -> OddsDiagnosticsOut:
         bookmakers_seen=freshness["bookmakers_seen"],
         scheduled_matches_with_odds=freshness["scheduled_matches_with_odds"],
     )
+
+
+@router.get("/technical/status")
+def technical_status(db: Session = Depends(get_db)) -> dict:
+    """Read-only operational timestamps and summarized counters."""
+    import datetime as dt
+
+    from sqlalchemy import func, text
+
+    from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalLabSettlement, CapitalLabTicket
+    from backend.app.db.models.core import ProviderResponse
+    from backend.app.db.models.matches import Match
+    from backend.app.db.models.modeling import ModelVersion, PredictionResult
+    from backend.app.db.models.publication import StrategyCapture, StrategyScan
+
+    db.execute(text("SELECT 1"))
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    def iso(value):
+        return value.isoformat() + "Z" if value else None
+
+    last = db.query(StrategyScan).order_by(StrategyScan.finished_at.desc()).first()
+    errors = db.query(StrategyScan).filter(StrategyScan.ok.is_(False)).order_by(
+        StrategyScan.finished_at.desc()).limit(5).all()
+    processed = db.query(CapitalLabTicket.ledger_id).distinct().subquery()
+    active = db.query(CapitalLabLedger).filter(CapitalLabLedger.mode == "prospective")
+    return {
+        "database": "reachable",
+        "scheduler_last_scan": iso(last.finished_at) if last else None,
+        "scheduler_lab_recent": (now - last.finished_at).total_seconds() <= 1500 if last else None,
+        "scheduler_last_ok": last.ok if last else None,
+        "last_capture": iso(db.query(func.max(StrategyCapture.captured_at)).scalar()),
+        "last_fixture_update": iso(db.query(func.max(ProviderResponse.fetched_at)).filter(
+            ProviderResponse.path == "/fixtures").scalar()),
+        "last_training": iso(db.query(func.max(ModelVersion.created_at)).scalar()),
+        "last_settlement": iso(db.query(func.max(PredictionResult.settled_at)).scalar()),
+        "capital_last_settlement": iso(db.query(func.max(CapitalLabSettlement.settled_at)).scalar()),
+        "pending_lab_fixtures": db.query(Match).filter(Match.status == "scheduled", Match.kickoff_utc > now,
+            Match.kickoff_utc <= now + dt.timedelta(hours=5), ~db.query(StrategyCapture).filter(
+                StrategyCapture.match_id == Match.id).exists()).count(),
+        "recent_errors": [{"at": iso(row.finished_at), "kind": row.error_type, "scope": row.competition_scope} for row in errors],
+        "capital": {"registered": active.count(), "processed": active.filter(
+            CapitalLabLedger.id.in_(db.query(processed.c.ledger_id))).count(),
+            "tickets": db.query(CapitalLabTicket).count(), "settled": db.query(CapitalLabSettlement).count()},
+    }

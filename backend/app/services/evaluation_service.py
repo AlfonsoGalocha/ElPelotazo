@@ -47,6 +47,7 @@ from backend.app.db.models.modeling import Prediction, PredictionResult
 from backend.app.features.goals import build_match_feature_table
 from backend.app.market.clv import compute_clv
 from backend.app.market.consensus import compute_market_consensus
+from backend.app.normalization.competitions import EXPERIMENTAL_CATALOG
 from backend.app.prediction.eligibility import active_market, historical_evidence, stored_pre_kickoff
 from backend.app.prediction.market_labels import MARKET_DEFINITIONS, label_for_market
 from backend.app.prediction.uncertainty import wilson_interval
@@ -548,6 +549,73 @@ def _shrink_toward_backup(
     return shrunk_value, n_exact
 
 
+
+def _track_record_evidence(db, experimental):
+    query = (
+        db.query(Prediction, PredictionResult, Competition)
+        .join(PredictionResult, PredictionResult.prediction_id == Prediction.id)
+        .join(Match, Match.id == Prediction.match_id)
+        .join(Competition, Competition.id == Match.competition_id)
+    )
+    if experimental:
+        query = query.filter(Competition.code.in_(EXPERIMENTAL_CATALOG))
+    else:
+        query = query.filter(~Competition.code.in_(EXPERIMENTAL_CATALOG))
+    return query
+
+
+def _market_estimate(exact, tier, global_market):
+    exact_raw = _raw_reliability(exact)
+    if exact_raw is not None and exact_raw[1] >= MIN_SETTLED_FOR_TRACK_RECORD:
+        return TrackRecordEstimate(exact_raw[0], "competition_market", exact_raw[1])
+    tier_level = _track_record_from_observations(tier)
+    backup = tier_level if tier_level is not None else _track_record_from_observations(global_market)
+    if backup is None:
+        return TrackRecordEstimate(exact_raw[0], "competition_market", exact_raw[1]) if exact_raw else None
+    if exact_raw is None:
+        return TrackRecordEstimate(backup[0], "market_tier" if tier_level else "market_global", backup[1])
+    value, n = _shrink_toward_backup(exact_raw, backup)
+    return TrackRecordEstimate(value, "competition_market_shrunk", n)
+
+
+def historical_market_estimates(db, requests):
+    """Read Kelly evidence in batches and apply the original cutoffs per decision."""
+    if not requests:
+        return {}
+    tiers = {code: tier or "CORE" for code, tier in db.query(Competition.code, Competition.tier).filter(
+        Competition.code.in_({code for code, _, _ in requests}),
+    )}
+    groups = defaultdict(list)
+    for code, market, as_of in requests:
+        if code in tiers and (market in MARKET_DEFINITIONS or market in SECONDARY_MARKET_DEFINITIONS):
+            groups[code in EXPERIMENTAL_CATALOG].append((code, market, as_of))
+
+    estimates = dict.fromkeys(requests)
+    for experimental, group in groups.items():
+        latest = max(as_of for _, _, as_of in group)
+        query = _track_record_evidence(db, experimental).filter(
+            Prediction.market.in_({market for _, market, _ in group}),
+            PredictionResult.settled_at <= latest, Match.kickoff_utc < latest,
+        )
+        evidence = defaultdict(list)
+        for market, code, tier, outcome, probability, settled, kickoff in historical_evidence(query).with_entities(
+            Prediction.market, Competition.code, Competition.tier, PredictionResult.outcome,
+            Prediction.model_probability, PredictionResult.settled_at, Match.kickoff_utc,
+        ):
+            evidence[market].append((code, tier or "CORE", (bool(outcome), probability), settled, kickoff))
+
+        for code, market, as_of in group:
+            exact, by_tier, global_market = [], [], []
+            for other_code, tier, pair, settled, kickoff in evidence[market]:
+                if settled <= as_of and kickoff < as_of:
+                    global_market.append(pair)
+                    if tiers[code] == tier:
+                        by_tier.append(pair)
+                    if code == other_code:
+                        exact.append(pair)
+            estimates[code, market, as_of] = _market_estimate(exact, by_tier, global_market)
+    return estimates
+
 def market_track_records_with_provenance(
     db: Session, competition_code: str | None = None, *, as_of: dt.datetime | None = None
 ) -> dict[tuple[str, str], TrackRecordEstimate]:
@@ -589,12 +657,7 @@ def market_track_records_with_provenance(
     quien consuma esto (p.ej. `/predictions/best/debug`) puede mostrar de
     donde sale la fiabilidad en vez de presentarla como si fuera siempre
     especifica de esa competicion exacta."""
-    query = (
-        db.query(Prediction, PredictionResult, Competition)
-        .join(PredictionResult, PredictionResult.prediction_id == Prediction.id)
-        .join(Match, Match.id == Prediction.match_id)
-        .join(Competition, Competition.id == Match.competition_id)
-    )
+    query = _track_record_evidence(db, competition_code in EXPERIMENTAL_CATALOG)
     by_exact: dict[tuple[str, str], list[tuple[bool, float]]] = defaultdict(list)
     by_tier: dict[tuple[str, str], list[tuple[bool, float]]] = defaultdict(list)
     by_market: dict[str, list[tuple[bool, float]]] = defaultdict(list)
@@ -618,55 +681,12 @@ def market_track_records_with_provenance(
     for competition in competitions_query.all():
         tier = competition.tier or "CORE"
         for market_key in all_market_keys:
-            # El RESPALDO (tier -> global) sigue exigiendo el corte duro
-            # de siempre -- nunca mezclar con un nivel que el ya no es
-            # fiable por si mismo.
-            tier_level = _track_record_from_observations(by_tier.get((tier, market_key), []))
-            backup = tier_level if tier_level is not None else _track_record_from_observations(
-                by_market.get(market_key, [])
+            estimate = _market_estimate(
+                by_exact.get((competition.code, market_key), []),
+                by_tier.get((tier, market_key), []), by_market.get(market_key, []),
             )
-            backup_source = "market_tier" if tier_level is not None else "market_global"
-
-            exact_raw = _raw_reliability(by_exact.get((competition.code, market_key), []))
-            exact_n = exact_raw[1] if exact_raw is not None else 0
-
-            if exact_n >= MIN_SETTLED_FOR_TRACK_RECORD:
-                # Ya pasa el minimo por si sola -- no hace falta mezclar
-                # con nada, misma fiabilidad plena que antes.
-                value, n = exact_raw
-                records[(competition.code, market_key)] = TrackRecordEstimate(
-                    value, "competition_market", n
-                )
-                continue
-
-            if backup is None:
-                if exact_raw is None:
-                    continue  # ningun nivel tiene nada -- nunca se inventa (igual que antes)
-                # Sin respaldo fiable: usar la exacta cruda es lo unico
-                # posible, aunque la muestra sea pequenha (mismo riesgo
-                # que aceptar cualquier nivel por debajo del minimo --
-                # se prefiere a no tener ningun dato).
-                value, n = exact_raw
-                records[(competition.code, market_key)] = TrackRecordEstimate(
-                    value, "competition_market", n
-                )
-                continue
-
-            if exact_raw is None:
-                # Sin ninguna liquidacion exacta todavia: respaldo puro,
-                # exactamente igual que el comportamiento anterior.
-                value, n = backup
-                records[(competition.code, market_key)] = TrackRecordEstimate(value, backup_source, n)
-                continue
-
-            # Caso real que el corte duro resolvia mal: hay ALGO de
-            # evidencia exacta (1-29 liquidaciones) y un respaldo fiable
-            # -- se mezclan ponderando por `n_exacto` en vez de descartar
-            # la exacta entera.
-            value, n = _shrink_toward_backup(exact_raw, backup)
-            records[(competition.code, market_key)] = TrackRecordEstimate(
-                value, "competition_market_shrunk", n
-            )
+            if estimate is not None:
+                records[competition.code, market_key] = estimate
     return records
 
 
@@ -730,6 +750,9 @@ def fit_edge_reliability_curve(db: Session) -> IsotonicRegression | None:
         .filter(Prediction.edge.isnot(None))
         .join(Match, Match.id == Prediction.match_id)
     )
+    query = query.filter(~Match.competition_id.in_(
+        db.query(Competition.id).filter(Competition.code.in_(EXPERIMENTAL_CATALOG))
+    ))
     rows = historical_evidence(query).all()
     if len(rows) < MIN_SETTLED_FOR_EDGE_RELIABILITY:
         return None
@@ -795,6 +818,9 @@ def fit_odds_reliability_curve(db: Session) -> IsotonicRegression | None:
         .filter(Prediction.market_odds.isnot(None))
         .join(Match, Match.id == Prediction.match_id)
     )
+    query = query.filter(~Match.competition_id.in_(
+        db.query(Competition.id).filter(Competition.code.in_(EXPERIMENTAL_CATALOG))
+    ))
     rows = historical_evidence(query).all()
     if len(rows) < MIN_SETTLED_FOR_ODDS_RELIABILITY:
         return None
@@ -861,6 +887,9 @@ def fit_longshot_calibration_curve(
         .filter(Prediction.market_odds >= odds_threshold)
         .join(Match, Match.id == Prediction.match_id)
     )
+    query = query.filter(~Match.competition_id.in_(
+        db.query(Competition.id).filter(Competition.code.in_(EXPERIMENTAL_CATALOG))
+    ))
     rows = historical_evidence(query).all()
     if len(rows) < MIN_SETTLED_FOR_LONGSHOT_CALIBRATION:
         return None

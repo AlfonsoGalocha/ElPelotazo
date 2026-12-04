@@ -48,10 +48,40 @@ class BotTrialDecision(Base):
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
+class BotTrialCut(Base):
+    """Append-only batches for the continuing virtual trial bank."""
+
+    __tablename__ = "bot_trial_cuts"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    captured_at = mapped_column(DateTime, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class BotManualTicket(Base):
+    """Manual virtual ticket kept separate from the automatic pre-match cut."""
+
+    __tablename__ = "bot_manual_tickets"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    captured_at = mapped_column(DateTime, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 class StrategyCapture(Base):
     """Append-only comparison, independent of official decisions and betting policies."""
 
     __tablename__ = "strategy_captures"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    captured_at = mapped_column(DateTime, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class FixedStrategyCapture(Base):
+    """Independent early cuts shared by the two fixed-stake simulations."""
+
+    __tablename__ = "fixed_strategy_captures"
 
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
     captured_at = mapped_column(DateTime, nullable=False)
@@ -69,3 +99,24 @@ class StrategyScan(Base):
     ok: Mapped[bool]
     captures: Mapped[int | None]
     error_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    competition_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class ModelComparisonCut(Base):
+    """Immutable paired forecasts, separate from official and strategy decisions."""
+
+    __tablename__ = "model_comparison_cuts"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    captured_at = mapped_column(DateTime, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class PreMatchForecast(Base):
+    """Last forecast shown before kickoff (main-page preview), kept after the match ends."""
+
+    __tablename__ = "pre_match_forecasts"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    captured_at = mapped_column(DateTime, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)

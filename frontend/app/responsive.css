@@ -1,0 +1,196 @@
+/* Mobile shell uses the existing Tailwind lg breakpoint (1024px). */
+.mobile-header, .mobile-navigation, .mobile-drawer, .mobile-filter-toggle,
+.responsive-table-hint, .responsive-row-toggle { display: none; }
+.responsive-table, .responsive-table-viewport, .mobile-filter-shell { display: contents; }
+
+.connection-warning {
+  position: fixed; z-index: 31; top: .5rem; left: 50%; transform: translateX(-50%);
+  max-width: calc(100% - 1rem); width: max-content; padding: .5rem .85rem;
+  color: #fde68a; background: #312337; border: 1px solid #755956; border-radius: .55rem;
+  font-size: .82rem;
+}
+
+@media (max-width: 1023px) {
+  :root { --mobile-nav-height: 3.65rem; }
+  .mobile-header {
+    position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between;
+    padding: calc(.15rem + env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) .15rem max(1rem,env(safe-area-inset-left));
+    background: #080d19f5; border-bottom: 1px solid #28283c; backdrop-filter: blur(12px);
+  }
+  .mobile-header :is(a,button), .mobile-drawer-panel > div:first-child button {
+    min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .mobile-header button, .mobile-drawer-panel > div:first-child button {
+    color: #d7cee6; border-radius: .6rem;
+  }
+  .mobile-header button:focus-visible, .mobile-navigation :focus-visible, .mobile-drawer button:focus-visible {
+    outline: 2px solid #c89cff; outline-offset: -2px;
+  }
+  .mobile-navigation {
+    display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); position: fixed; z-index: 32;
+    inset: auto 0 0; min-height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
+    padding: .25rem max(.25rem,env(safe-area-inset-right)) calc(.2rem + env(safe-area-inset-bottom)) max(.25rem,env(safe-area-inset-left));
+    border-top: 1px solid #39304e; color: #aca8bd; background: #0e1221fa;
+    backdrop-filter: blur(12px);
+  }
+  .mobile-navigation :is(a,button) {
+    display: grid; align-content: center; justify-items: center; gap: .22rem; min-width: 0; min-height: 44px;
+    font-size: .69rem; font-weight: 600; white-space: nowrap; border-radius: .5rem;
+  }
+  .mobile-navigation svg {width: 1.15rem; height: 1.15rem}
+  .mobile-navigation :is([aria-current="page"],.active) {color: #e6d3ff; background: #34204e}
+  .mobile-drawer[open] {
+    display: block; position: fixed; inset: 0 auto 0 0; margin: 0; padding: 0;
+    height: 100dvh; max-height: none; width: min(22rem,calc(100vw - 2.5rem)); max-width: none;
+    color: #e2e8f0; background: #121627; border-right: 1px solid #413655; overflow: hidden;
+  }
+  .mobile-drawer::backdrop {background: #02040bbe}
+  .mobile-drawer-panel {
+    display: flex; flex-direction: column; height: 100%; padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .mobile-drawer-panel > div:nth-child(2) {flex: 1; min-height: 0; padding-top: .5rem}
+  .mobile-drawer-panel nav a {min-height: 44px}
+  .app-content {
+    min-width: 0;
+    padding-right: env(safe-area-inset-right); padding-left: env(safe-area-inset-left);
+    padding-bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
+  }
+  .app-content > div {max-width: 100%; min-width: 0; padding-top: .85rem}
+  .connection-warning {
+    position: sticky; top: calc(3rem + env(safe-area-inset-top)); left: auto; transform: none;
+    margin: .25rem auto 0; z-index: 29;
+  }
+  .app-content :is(input:not([type=hidden],[type=checkbox],[type=radio]),select,textarea) {max-width: 100%; font-size: 16px}
+  .app-content :is(select,input:not([type=hidden],[type=checkbox],[type=radio]),button[type=submit]) {min-height: 44px}
+  .app-content :is(nav[aria-label*="Pagin"],.lab-panel-pages) :is(a,button) {min-height: 44px; display: inline-flex; align-items: center}
+  .app-content :is([role="dialog"],[aria-modal="true"]) {max-width: 100vw; max-height: 100dvh; overflow-y: auto}
+  .app-content :is(.lab-shell,.lab-panel,.capital-chart,.recharts-responsive-container) {min-width: 0; max-width: 100%}
+  .app-content img {max-width: 100%}
+  .app-content pre {max-width: 100%; overflow-x: auto}
+
+  .mobile-filter-shell {display: block; min-width: 0;}
+  .mobile-filter-toggle {
+    display: flex; align-items: center; gap: .5rem; cursor: pointer; min-height: 44px; padding: .45rem .7rem;
+    color: #ead9ff; background: #1d1930; border: 1px solid #594476; border-radius: .55rem;
+  }
+  .mobile-filter-toggle svg {width: 1rem; height: 1rem}
+  .mobile-filter-shell[data-expanded="false"] > .mobile-filter-body {display: none}
+  .mobile-filter-shell[data-expanded="true"] > .mobile-filter-body {margin-top: .45rem}
+  .app-content .lab-filter-grid > *, .app-content .bot-filter > * {min-width: 0}
+  .app-content .lab-filter-grid :is(select,input) {min-width: 0; width: 100%}
+  .app-content .lab-apply {white-space: normal;}
+  .home-v32 .home-teams {grid-template-columns: minmax(0,1fr) auto minmax(0,1fr)}
+  .home-v32 :is(.home-teams,.home-match-meta,.home-group>summary) {overflow-wrap: anywhere}
+  .home-v32 .home-match-actions:has(details:not([open])) {display: grid}
+  .app-content .capital-observed {grid-template-columns: repeat(auto-fit,minmax(min(100%,16rem),1fr))}
+  .app-content .capital-observed-card {min-width: 0; overflow-wrap: anywhere;}
+  .app-content .capital-chart .recharts-wrapper {max-width: 100%}
+}
+
+.mobile-filter-body, .mobile-only {display: contents}
+.mobile-only {display:none}
+
+@media (max-width: 1023px) {
+  .mobile-only {display:block}
+  .mobile-filter-toggle[aria-expanded="true"] svg:last-child,
+  .responsive-row-toggle button[aria-expanded="true"] svg {transform: rotate(180deg)}
+  .responsive-table {display: block; min-width: 0; max-width: 100%; width: 100%}
+  .responsive-table-viewport {
+    display: block; min-width: 0; max-width: 100%; width: 100%;
+    overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: auto;
+  }
+  .responsive-table-viewport:focus-visible {outline: 2px solid #ad79f6; outline-offset: -2px}
+  .responsive-table-hint {
+    display: flex; align-items: center; gap: .35rem; padding: .3rem .1rem;
+    color: #d3b9f4; font-size: .75rem; line-height: 1.25;
+  }
+  .responsive-table-hint svg {flex: none; width: 1rem; height: 1rem}
+  .responsive-table > .responsive-table-viewport > table {font-size: max(.8125rem, 13px)}
+  .responsive-table[data-table-mode="matrix"] > .responsive-table-viewport {max-height: min(65dvh, 30rem); overflow: auto}
+  .responsive-table[data-table-mode="matrix"] > .responsive-table-viewport > table {border-collapse: separate; border-spacing: 0}
+  .responsive-table[data-table-mode="matrix"] > .responsive-table-viewport > table > thead th {
+    position: sticky; top: 0; z-index: 2; background: #222039;
+  }
+  .responsive-table[data-table-mode="matrix"] > .responsive-table-viewport > table > :is(thead,tbody) > tr > :first-child {
+    position: sticky; left: 0; z-index: 1; background: #211e33;
+    min-width: 6rem; max-width: 10rem; white-space: normal; overflow-wrap: anywhere;
+    box-shadow: 1px 0 #594476;
+  }
+  .responsive-table[data-table-mode="matrix"] > .responsive-table-viewport > table > thead > tr > :first-child {z-index: 3}
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] {overflow: visible}
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table {
+    display: block; width: 100%; min-width: 0; max-width: 100%;
+  }
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > tbody {display: grid; gap: .45rem}
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > tbody > tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .35rem .65rem;
+    padding: .65rem; border: 1px solid #3c3651; border-radius: .6rem; background: #131729;
+  }
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > tbody > tr > :is(td,th) {
+    display: block; width: auto; min-width: 0; padding: 0; font-size: .875rem;
+    text-align: left; white-space: normal; overflow-wrap: anywhere; border: 0; order: 0;
+  }
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > tbody > tr > :first-child,
+  .responsive-table[data-table-mode="cards"] .responsive-row-toggle {grid-column: 1 / -1}
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > tbody > tr > [data-mobile-label]::before {
+    content: attr(data-mobile-label); display: block; color: #c1b6d2; font-size: .75rem; line-height: 1.2;
+  }
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > tbody > tr[data-mobile-expanded="false"] >
+      :is(td,th):not([data-mobile-priority],.responsive-row-toggle) {display: none}
+  .responsive-row-toggle button {
+    display: flex; align-items: center; gap: .45rem; min-height: 44px; margin-top: .2rem; padding-inline: .5rem;
+    color: #e4ceff; background: #26203b; border: 1px solid #544069; border-radius: .45rem;
+  }
+  .responsive-row-toggle svg {width: .95rem; height: .95rem}
+  .app-content :is(.lab-history-preview,.lab-history-scroll,.capital-table-scroll):has(> .responsive-table) {
+    max-height: none; overflow: visible;
+  }
+}
+
+@media (max-width: 1023px) {
+  .bot-comparison-desktop {display:none}
+  .bot-comparison-picker label {display:grid; gap:.3rem; padding:.45rem 0; font-size:.8rem}
+  .bot-comparison-picker dl > div {
+    display:grid; grid-template-columns: minmax(0,1fr) auto; align-items:center;
+    gap:.55rem; padding:.65rem 0; border-top: 1px solid #3c3651;
+  }
+  .bot-comparison-picker dt {overflow-wrap:anywhere; color:#e4ccff}
+  .bot-comparison-picker dd {font-variant-numeric:tabular-nums; font-weight:650}
+  .bot-comparison .recharts-legend-wrapper {overflow-wrap:anywhere}
+  .bot-comparison .recharts-default-legend {display:flex; flex-wrap:wrap; justify-content:center; gap:.2rem .4rem; font-size:.72rem}
+}
+
+@media (max-width: 1023px) {
+  .match-sample-coverage span {display:inline-block; max-width:100%; white-space: normal}
+  .team-directory li, .team-directory li a, .competition-panels > * {min-width:0; max-width:100%}
+  .team-directory li a > span:last-child {min-width:0; max-width:45%; white-space:normal; overflow-wrap:anywhere}
+  .competition-panels {grid-template-columns:minmax(0,1fr)}
+  .competition-tabs {max-width:100%; margin-inline:0}
+  .competition-tabs button {min-height:44px}
+}
+@media (max-width: 639px) {
+  .team-directory {grid-template-columns:minmax(0,1fr)}
+}
+
+@media (max-width: 1023px) {
+  .chat-composer {flex-wrap:wrap}
+  .chat-composer :is(input,textarea) {width:100%; min-width:0; flex:1 0 100%}
+  .chat-composer button {min-height:44px}
+}
+
+@media (max-width: 1023px) {
+  .app-content .grid > * {min-width:0}
+  .responsive-table[data-table-mode="cards"] > [data-mobile-cards] > table > thead {display:table-header-group}
+  .app-content nav[aria-label="Secciones del partido"] button {min-height:44px}
+}
+
+@media (max-width: 1023px) {
+  .app-content :is(.overflow-auto,.overflow-x-auto):has(> .responsive-table[data-table-mode="cards"]) {
+    max-height:none; overflow:visible;
+  }
+  .app-content :is(.home-match-meta,.home-group>summary>span:nth-child(2)) {font-size:.75rem}
+}

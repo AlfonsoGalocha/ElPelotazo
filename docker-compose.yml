@@ -53,7 +53,7 @@ services:
     # que sea) en tu .env -- sin tocar este fichero. docker compose lee
     # ese .env automaticamente para sustituir variables aqui.
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,7 +93,7 @@ services:
     # Mismo mecanismo que el backend: FRONTEND_PORT en tu .env si el 3000
     # tambien estuviera ocupado.
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       - backend
 
@@ -130,6 +130,8 @@ services:
       LOG_LEVEL: INFO
       API_FOOTBALL_ODDS_WINDOW_DAYS: ${API_FOOTBALL_ODDS_WINDOW_DAYS:-7}
       FOOTBALL_REFRESH_INTERVAL_SECONDS: ${FOOTBALL_REFRESH_INTERVAL_SECONDS:-3600}
+      FOOTBALL_EXPERIMENTAL_ENABLED: ${FOOTBALL_EXPERIMENTAL_ENABLED:-0}
+      FOOTBALL_SKIP_INITIAL_TRAIN: ${FOOTBALL_SKIP_INITIAL_TRAIN:-0}
     depends_on:
       postgres:
         condition: service_healthy
@@ -173,14 +175,90 @@ services:
     # scheduler llevaba dias sin ejecutar nada. "$$" le dice a Compose "no
     # interpoles esto, es literal", y el shell del contenedor lo recibe
     # como un "$" normal.
+    # Cada paso del bucle del bot lleva `timeout`: un paso colgado (p.ej. la base de datos
+    # no disponible) nunca debe bloquear durante horas los cortes del bot ni el archivo
+    # prepartido. El bloque literal conserva los saltos de línea de los comentarios del shell.
     command:
-      - >
+      - |-
         (while true; do
-          football-edge bot-decision || echo "[scheduler] no se pudo registrar la decisión del bot";
-          football-edge capture-strategies || echo "[scheduler] fallo corte de estrategias";
-          football-edge publish-upcoming || echo "[scheduler] no se pudo publicar el corte prepartido";
+          timeout 300 football-edge refresh-recent-results || echo "[scheduler] fallo o tiempo agotado: resultados recientes";
+          timeout 600 football-edge archive-forecasts || echo "[scheduler] fallo o tiempo agotado: archivo de previsiones";
+          timeout 600 football-edge refresh-lab-odds || echo "[scheduler] fallo o tiempo agotado: cuotas prepartido";
+          timeout 600 football-edge capture-strategies || echo "[scheduler] fallo o tiempo agotado: corte de estrategias";
+          timeout 600 football-edge capture-selector-decisions || echo "[scheduler] fallo o tiempo agotado: aprendizaje del selector";
+          timeout 600 football-edge publish-upcoming || echo "[scheduler] fallo o tiempo agotado: corte prepartido";
+          free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
+          if [ "$$free_mb" -lt 5000 ]; then echo "[scheduler] AVISO: solo $${free_mb} MB libres en disco"; fi;
           sleep 600;
         done) &
+        (while true; do
+          timeout 120 football-edge capture-fixed-strategy-bots || echo "[scheduler] fallo captura de los dos bots";
+          sleep 300;
+        done) &
+        (while true; do
+          timeout 300 football-edge capture-capital-lab || echo "[scheduler] fallo captura Laboratorio de Capital";
+          timeout 300 football-edge settle-capital-lab || echo "[scheduler] fallo liquidacion Laboratorio de Capital";
+          sleep 300;
+        done) &
+        (while true; do
+          timeout 300 football-edge capture-bot-center || echo "[scheduler] fallo captura Centro de Bots";
+          timeout 300 football-edge settle-bot-center || echo "[scheduler] fallo liquidacion Centro de Bots";
+          sleep 300;
+        done) &
+        # Fase 3 -- Arena: recalculo materializado, cadencia mas espaciada
+        # a proposito (nunca en la peticion HTTP, ver bot_center_arena.py).
+        (sleep 120; while true; do
+          timeout 600 football-edge refresh-bot-arena || echo "[scheduler] fallo recalculo Arena Centro de Bots";
+          sleep 1200;
+        done) &
+        # Fase 4 -- Supervisor: hitos congelados + clasificacion en 7
+        # estados, siempre DESPUES de refrescar la Arena (la huella de
+        # seleccion que usa para comparaciones multiples viene de ahi).
+        (sleep 240; while true; do
+          timeout 600 football-edge run-bot-supervisor || echo "[scheduler] fallo Supervisor Centro de Bots";
+          sleep 1200;
+        done) &
+        # Fase 5 -- Campeon-Aspirante y Evolucion: cadencia DIARIA a
+        # proposito (seccion 6: "nunca sustituir por una mala jornada" --
+        # la proteccion viene tanto del minimo de dias sostenidos como de
+        # evaluar con poca frecuencia, nunca cada pocos minutos).
+        (sleep 360; while true; do
+          timeout 600 football-edge run-bot-champions || echo "[scheduler] fallo Campeon-Aspirante Centro de Bots";
+          timeout 600 football-edge propose-bot-evolution || echo "[scheduler] fallo propuestas de Evolucion";
+          sleep 86400;
+        done) &
+        if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
+          (sleep 90; while true; do
+            exp_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
+            if [ "$$exp_free_mb" -ge 5000 ]; then
+              nice -n 10 timeout 120 football-edge capture-experimental-strategies || echo "[scheduler] fallo captura experimental";
+            fi;
+            sleep 600;
+          done) &
+        fi;
+        # v3.1 fase 2 -- bucle propio, ligero e INDEPENDIENTE del principal:
+        # solo refresca fixtures/resultados de las competiciones AUXILIARY
+        # (historico para el motor de fuerza entre categorias), nunca
+        # predicciones. Cadencia de 6h a proposito (la forma reciente de un
+        # equipo no cambia partido a partido en minutos) -- controla el
+        # consumo de API frente al bucle principal, que si corre cada
+        # pocos minutos.
+        (sleep 300; while true; do
+          aux_free_mb=$$(df -Pm / | awk 'NR==2 {print $$4}');
+          if [ "$$aux_free_mb" -ge 5000 ]; then
+            nice -n 15 timeout 300 football-edge update-auxiliary || echo "[scheduler] fallo refresco auxiliar";
+          fi;
+          sleep 21600;
+        done) &
+        (while true; do
+          timeout 900 football-edge learning-capture || echo "[scheduler] fallo o tiempo agotado: comparación de modelos";
+          sleep 600;
+        done) &
+        (while true; do
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 football-edge learning-train || echo "[scheduler] fallo aprendizaje";
+          sleep 1800;
+        done) &
+        first_cycle=1;
         while true; do
           hour=$$(date -u +%H);
           hour=$${hour#0};
@@ -188,38 +266,28 @@ services:
           echo "[scheduler] $$(date -u +%FT%TZ) -- fixtures + cuotas de mercado + liquidacion de partidos terminados + predicciones";
           football-edge update-fixtures || echo "[scheduler] fallo update-fixtures, se reintenta en 1h";
           football-edge update-odds || echo "[scheduler] fallo update-odds, se reintenta en 1h";
+          football-edge update-champions-statistics --competition liga_f || echo "[scheduler] fallo estadísticas Liga F";
+          football-edge update-champions-statistics --competition afc_champions_league || echo "[scheduler] fallo estadísticas AFC Elite";
+          football-edge update-champions-statistics || echo "[scheduler] fallo estadísticas Champions";
+          # Same batched call (20 partidos por petición) for the running season of the five leagues.
+          for league in laliga premier_league serie_a bundesliga ligue_1; do
+            football-edge update-champions-statistics --competition "$$league" || echo "[scheduler] fallo estadísticas $$league";
+          done;
           football-edge update-secondary-odds || echo "[scheduler] fallo update-secondary-odds, se reintenta en 1h";
-          if [ $$((hour % 6)) -eq 0 ]; then
-            # 'update-fixtures' (arriba) NUNCA trae resultados: descarta a
-            # proposito los partidos ya jugados de su propia fuente (ver
-            # docs/data_sources.md). 'update' es el UNICO comando que
-            # descarga resultados reales y marca un partido como
-            # 'finished' -- sin esto en el scheduler, Historico se queda
-            # parado indefinidamente por mucho que 'evaluate' corra cada
-            # hora (bug real: se quedo sin avanzar semanas porque este
-            # paso faltaba). Cada 6h (no cada hora) porque redescarga un
-            # CSV de ~45MB del mirror de GitHub -- sin limite de cuota
-            # como las APIs de cuotas, pero sin necesidad de hacerlo mas a
-            # menudo (los resultados de una jornada no cambian cada hora).
-            echo "[scheduler] $$(date -u +%FT%TZ) -- resultados reales + reentrenamiento (cada 6h)";
+          if [ $$((hour % 6)) -eq 0 ] && { [ "$$first_cycle" -eq 0 ] || [ "$$FOOTBALL_SKIP_INITIAL_TRAIN" -eq 0 ]; }; then
+            # Refresh the historical source separately from the training worker.
+            echo "[scheduler] $$(date -u +%FT%TZ) -- actualización de resultados históricos";
             football-edge update || echo "[scheduler] fallo update (resultados reales), se reintenta en 6h";
-            # Cierra el ciclo "el modelo aprende de sus propios fallos"
-            # (pedido real de usuario): 'train' reentrena desde cero
-            # leyendo TODOS los resultados reales ya en la BD, incluidos
-            # los que 'update' acaba de traer -- sin esto en el scheduler,
-            # el ciclo se quedaba a medias: Historico/evaluate SI reflejaban
-            # los aciertos/fallos, pero ningun modelo nuevo volvia a
-            # entrenarse con ellos salvo que alguien ejecutase 'train' a
-            # mano (docs/modeling.md, seccion "Cerrar el ciclo"). Cada 6h
-            # (no cada hora) porque reentrenar las 5 ligas no es gratis en
-            # CPU y los resultados no cambian tan rapido como para
-            # necesitarlo mas a menudo.
-            football-edge train || echo "[scheduler] fallo train (reentrenamiento), se reintenta en 6h";
+
           fi
+          first_cycle=0;
           football-edge reconcile-corners --limit 5 || echo "[scheduler] fallo verificación de córners";
           football-edge evaluate || echo "[scheduler] fallo evaluate/settle, se reintenta en 1h";
           football-edge predict-upcoming || echo "[scheduler] fallo predict-upcoming, se reintenta en 1h";
           deadline=$$(($$(date +%s) + $$FOOTBALL_REFRESH_INTERVAL_SECONDS));
+          if [ "$$FOOTBALL_EXPERIMENTAL_ENABLED" = 1 ]; then
+            OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 nice -n 10 timeout 420 football-edge experimental-refresh || echo "[scheduler] fallo refresco experimental";
+          fi;
           while [ "$$(date +%s)" -lt "$$deadline" ]; do
             remaining=$$(($$deadline - $$(date +%s)));
             if [ "$$remaining" -le 0 ]; then break; fi;

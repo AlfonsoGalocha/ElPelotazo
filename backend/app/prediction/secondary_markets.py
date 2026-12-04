@@ -118,11 +118,46 @@ class TotalCountPoissonModel:
     conteo (tarjetas o corners), reutilizando feature_columns() (que ya
     excluye las estadisticas crudas del propio partido, ver features/goals.py)."""
 
-    def __init__(self, stat_family: str, alpha: float = 1.0) -> None:
+    def __init__(self, stat_family: str, alpha: float = 30.0) -> None:
         self.stat_family = stat_family
         self.alpha = alpha
         self.feature_cols_: list[str] = []
         self.pipeline_ = None
+        # Causa raiz real (incidencia 2026-12-01, partido 30243), en TRES
+        # capas, cada una verificada por separado (no asumidas):
+        #
+        # 1. `feature_columns()` devolvia las columnas `*_n_prior`
+        #    (cuantos partidos previos respaldan cada media -- nunca
+        #    pensadas como entrada de regresion, solo para calcular
+        #    `data_quality` aparte, ver ese fichero) como si fueran una
+        #    senhal causal mas. Al ser un RECUENTO ACUMULATIVO (crece sin
+        #    limite con mas temporadas), un equipo con mucho historial
+        #    (Shanghai SIPG) se vuelve un atipico extremo en z-score sin
+        #    que signifique nada futbolisticamente -- confirmado: aportaba
+        #    +0.54 al log(lambda) del partido 30243 (de un total de 3.45).
+        #    Ya excluidas de `feature_columns()`.
+        #
+        # 2. alpha=1.0 (el valor por defecto de scikit-learn, nunca
+        #    elegido con datos reales) era demasiado debil para ~180-200
+        #    features sobre unos pocos miles de filas: validacion cruzada
+        #    de 5 folds en 4 competiciones (afc_champions_league,
+        #    champions_league, liga_f, laliga) muestra que subir alpha
+        #    MEJORA el log loss Poisson fuera de muestra Y reduce el
+        #    lambda maximo observado en cada fold, hasta estabilizarse
+        #    alrededor de alpha=30 (mas alla de ahi, laliga empieza a
+        #    empeorar de nuevo) -- nunca un numero elegido a ojo.
+        #
+        # 3. Con las dos anteriores, un PoissonRegressor de link log
+        #    SIGUE siendo matematicamente no acotado por arriba para
+        #    features nunca vistas en el entrenamiento. `lambda_cap_`
+        #    (maximo REAL observado x1.3, nunca compartido entre
+        #    competiciones) es la ultima red de seguridad, no la
+        #    correccion principal -- y cuando SI se activa, el partido
+        #    queda marcado (`extrapolated_`, ver predict_lambda) para que
+        #    la capa de control de calidad pueda bajarle la confianza o
+        #    abstenerse, en vez de servir un numero recortado pero
+        #    todavia casi-certero sin avisar a nadie.
+        self.lambda_cap_: float | None = None
 
     def fit(self, table: pd.DataFrame) -> TotalCountPoissonModel:
         finished = table.dropna(subset=["home_goals", "away_goals"])
@@ -138,6 +173,7 @@ class TotalCountPoissonModel:
             )
         self.feature_cols_ = feature_columns(finished)
         target = compute_total_column(finished, self.stat_family)
+        self.lambda_cap_ = float(target.max()) * 1.3
 
         self.pipeline_ = make_pipeline(
             SimpleImputer(strategy="median"),
@@ -146,17 +182,39 @@ class TotalCountPoissonModel:
         ).fit(finished[self.feature_cols_], target)
         return self
 
-    def predict_lambda(self, table: pd.DataFrame) -> np.ndarray:
-        return self.pipeline_.predict(table[self.feature_cols_])
+    def predict_lambda(self, table: pd.DataFrame, *, with_diagnostics: bool = False):
+        lam = self.pipeline_.predict(table[self.feature_cols_])
+        # getattr, nunca self.lambda_cap_ directo: un TotalCountPoissonModel
+        # ya serializado (joblib) ANTES de este campo no lo tiene en su
+        # __dict__ -- __init__ no se vuelve a ejecutar al deserializar,
+        # asi que el acceso directo lanzaria AttributeError en cualquier
+        # artefacto ya guardado, justo el tipo de regresion silenciosa
+        # que esta incidencia ya demostro que pasa desapercibida.
+        lambda_cap = getattr(self, "lambda_cap_", None)
+        extrapolated = np.zeros(len(lam), dtype=bool)
+        if lambda_cap is not None:
+            extrapolated = lam > lambda_cap
+            lam = np.clip(lam, None, lambda_cap)
+        if with_diagnostics:
+            return lam, extrapolated
+        return lam
 
     def predict_market_probabilities(self, table: pd.DataFrame) -> dict[str, np.ndarray]:
-        lam = np.clip(self.predict_lambda(table), 1e-6, None)
+        lam_raw, extrapolated = self.predict_lambda(table, with_diagnostics=True)
+        lam = np.clip(lam_raw, 1e-6, None)
+        # Seccion "control de calidad" de la incidencia 2026-12-01: un
+        # partido cuya lambda cruda superaba el tope (extrapolacion real,
+        # no una lambda alta pero creible) queda marcado explicitamente
+        # -- nunca se sirve en silencio como si fuera una estimacion
+        # normal, para que la capa de calidad pueda bajar la confianza o
+        # abstenerse.
+        self.last_extrapolated_ = extrapolated
         out: dict[str, np.ndarray] = {}
         for market_key, spec in SECONDARY_MARKET_DEFINITIONS.items():
             if spec.stat_family != self.stat_family:
                 continue
             # P(total > line) = 1 - CDF(floor(line)) para lineas .5
-            p_over = 1.0 - poisson.cdf(np.floor(spec.line), lam)
+            p_over = poisson.sf(np.floor(spec.line), lam)
             p = p_over if spec.kind == "over" else 1.0 - p_over
             out[market_key] = np.clip(p, 1e-3, 1.0 - 1e-3)
         return out

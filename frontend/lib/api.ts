@@ -1,3 +1,4 @@
+import {canProxyRead} from "./browser-read";
 import type {
   BestOfDay,
   Competition,
@@ -8,6 +9,8 @@ import type {
   ModelVersionInfo,
   Prediction,
   RoundInfo,
+  SelectorDecisionsForMatch,
+  SelectorLearningReport,
   SignalDetail,
   Summary,
   Team,
@@ -36,8 +39,10 @@ function resolveApiUrl(): string {
   return browserUrl;
 }
 
-async function apiFetch<T>(path: string): Promise<T> {
-  const res = await fetch(`${resolveApiUrl()}${path}`, { cache: "no-store" });
+export async function apiFetch<T>(path: string): Promise<T> {
+  const endpoint = typeof window !== "undefined" && canProxyRead(path.split("?")[0])
+    ? `/api/read${path}` : `${resolveApiUrl()}${path}`;
+  const res = await fetch(endpoint, {cache: "no-store"});
   if (!res.ok) {
     throw new Error(`API ${path} respondio ${res.status}`);
   }
@@ -163,6 +168,15 @@ export function getPredictionDetail(predictionId: number): Promise<SignalDetail>
   return apiFetch<SignalDetail>(`/predictions/${predictionId}/detail`);
 }
 
+// Explicacion de la seleccion (v2.8.3): 404 cuando el scheduler todavia
+// no ha capturado ningun corte del selector para ese partido (fuera de
+// su ventana de 48h, o partido muy reciente) -- el llamador debe tratarlo
+// como "no disponible", nunca como un error que oculte el resto de la
+// pagina.
+export function getSelectorDecisionsForMatch(matchId: number): Promise<SelectorDecisionsForMatch> {
+  return apiFetch<SelectorDecisionsForMatch>(`/predictions/selector-decisions/${matchId}`);
+}
+
 export function getBestPredictions(limit = 5, marketFamily?: string): Promise<Prediction[]> {
   const qs = new URLSearchParams({ limit: String(limit) });
   if (marketFamily) qs.set("market_family", marketFamily);
@@ -222,11 +236,48 @@ export function getMatchForm(matchId: number, limit = 5): Promise<MatchForm> {
   return apiFetch<MatchForm>(`/matches/${matchId}/form?limit=${limit}`);
 }
 
+export interface CrossCategoryTeamContext {
+  n_matches: number | null;
+  tier: number | null;
+  coverage: "A" | "B" | "C" | "D" | null;
+  elo?: number | null;
+}
+
+export interface CrossCategoryMarketContext {
+  probability: number;
+  confidence: number;
+  data_quality: number;
+  uncertainty_low: number | null;
+  uncertainty_high: number | null;
+}
+
+export interface CrossCategoryContext {
+  available: boolean;
+  abstained?: boolean;
+  abstain_reason?: string | null;
+  model_name?: string;
+  model_dataset_version?: string;
+  generated_at?: string;
+  home_team?: CrossCategoryTeamContext;
+  away_team?: CrossCategoryTeamContext;
+  tier_offset_home?: number | null;
+  tier_offset_away?: number | null;
+  elo_blend_weight?: number | null;
+  markets?: Record<string, CrossCategoryMarketContext>;
+  validation_note?: string | null;
+  experimental?: boolean;
+}
+
+export function getCrossCategoryContext(matchId: number): Promise<CrossCategoryContext> {
+  return apiFetch<CrossCategoryContext>(`/matches/${matchId}/cross-category-context`);
+}
+
 export function searchMatches(query: string): Promise<Match[]> {
   return apiFetch<Match[]>(`/matches?search=${encodeURIComponent(query)}&status=scheduled`);
 }
 
 export interface MatchesListFilters {
+  competitionScope?: "primary" | "experimental" | "all";
   competitionCode?: string;
   dateFrom?: string; // YYYY-MM-DD
   dateTo?: string;
@@ -240,6 +291,7 @@ export interface MatchesListFilters {
 // pagina de frontend que los expusiera todos juntos).
 export function getMatchesList(filters: MatchesListFilters = {}): Promise<Match[]> {
   const qs = new URLSearchParams();
+  if (filters.competitionScope) qs.set("competition_scope", filters.competitionScope);
   if (filters.competitionCode) qs.set("competition_code", filters.competitionCode);
   if (filters.dateFrom) qs.set("date_from", filters.dateFrom);
   if (filters.dateTo) qs.set("date_to", filters.dateTo);
@@ -308,6 +360,17 @@ export function getModelPerformance(competitionCode?: string, market?: string): 
 // (nunca se borran), para poder comparar version a version.
 export function getModels(): Promise<ModelVersionInfo[]> {
   return apiFetch<ModelVersionInfo[]>("/models");
+}
+
+// Fase E (revision v2.8, seccion 10 del brief): aprendizaje del selector
+// sobre sus propias decisiones -- resumen de
+// backend/app/services/selector_decision_service.py::evaluate_selector_decisions.
+// Puramente prospectivo (sin backfill, ver docstring de
+// SelectorDecisionSnapshot en el backend): puede tardar dias/semanas en
+// tener suficientes partidos liquidados para que las tasas de acierto
+// signifiquen algo.
+export function getSelectorDecisionsReport(): Promise<SelectorLearningReport> {
+  return apiFetch<SelectorLearningReport>("/predictions/selector-decisions");
 }
 
 export interface DataSourcesStatus {
@@ -423,10 +486,13 @@ export function getPublication(matchId: number) {
 }
 
 export interface RoundAccuracy {
+  season: string;
+  kickoff: string;
   flat_stake: { staked_cents: number; returned_cents: number };
   competition: string;
   name: string;
-  matchday: number;
+  matchday: number | null;
+  round_name?: string | null;
   fixtures: number;
   model: { wins: number; losses: number; without_forecast: number; awaiting_settlement: number };
   wins: number;
@@ -437,8 +503,8 @@ export interface RoundAccuracy {
   cancelled: number;
 }
 
-export function getRoundAccuracy() {
-  return apiFetch<RoundAccuracy[]>("/publications/round-accuracy");
+export function getRoundAccuracy(allRounds = false) {
+  return apiFetch<RoundAccuracy[]>(`/publications/round-accuracy${allRounds ? "?all_rounds=true" : ""}`);
 }
 
 export function getPublicationCoverage() {
@@ -457,13 +523,86 @@ export function getPublicationCoverage() {
 
 type BotTeamForm = { matches: number; wins: number; draws: number; losses: number };
 
+export type BotTicketKind = "auto_single" | "auto_double" | "manual_prematch" | "manual_live";
+
+export type BotPerformance = {
+  tickets: number; settled: number; pending: number; won: number; lost: number; void: number;
+  staked_cents: number; profit_cents: number; roi: number | null; hit_rate: number | null;
+};
+
+export type BotLeg = {
+  match_id: number;
+  match: string;
+  market: string;
+  competition?: string;
+  kickoff?: string;
+  probability?: number;
+  probability_source?: "original" | "calibrated";
+  effective_probability?: number | null;
+  confidence?: number;
+  confidence_components?: Record<string, number>;
+  ev?: number | null;
+  price: number;
+  bookmaker: string;
+  live?: { home: number; away: number; minute: number | null; extra: number | null; status: string; goal_met: boolean };
+};
+
+export type BotTicket = {
+  stake_cents: number;
+  returned_cents: number;
+  state: "won" | "lost" | "void" | "pending";
+  kind: BotTicketKind;
+  strategy?: "ventaja_confirmada" | "alta_probabilidad";
+  leg_states: ("won" | "lost" | "void" | "pending")[];
+  legs: BotLeg[];
+  price?: number;
+  probability?: number;
+  effective_probability?: number;
+  confidence?: number;
+  ev?: number;
+  effective_ev?: number;
+  bankroll_share?: number;
+  max_loss_cents?: number;
+  reason?: string;
+  double?: { sensitivity: { scenario: string; rho: number; probability: number; ev: number }[]; robust_ev: number; synthetic_price: boolean };
+};
+
+export type BotAlternative = {
+  description: string; feasible: boolean; chosen: boolean; verdict: string;
+  stakes_cents?: number[]; committed_cents?: number; committed_share?: number;
+  expected_profit_cents?: number; expected_log_growth?: number; robust_log_growth?: number;
+  loss_probability?: number; volatility_cents?: number; max_loss_cents?: number; max_loss_share?: number;
+  scenarios?: { outcome: Record<string, boolean>; probability: number; profit_cents: number }[];
+  binding_limits?: string[];
+};
+
+export type BotRiskProfile = {
+  name: string; label: string; kelly_fraction: number; max_single_fraction: number; max_single_cents: number;
+  max_double_fraction: number; max_exposure_fraction: number; min_reserve_fraction: number;
+  max_scenario_loss_fraction: number; experimental: boolean; max_single_at_equity_cents: number;
+};
+
 export type BotBankroll = {
   initial_cents: number;
   balance_cents: number;
   reserved_cents: number;
+  kind_labels: Record<BotTicketKind, string>;
+  summary: {
+    available_cents: number; committed_cents: number; equity_cents: number; net_profit_cents: number;
+    peak_equity_cents: number; max_drawdown: number; current_drawdown: number;
+    all: BotPerformance; automatic: BotPerformance; manual: BotPerformance;
+    by_kind: Record<BotTicketKind, BotPerformance>;
+  };
+  learning: { note: string; min_settled_for_adjustment: number } & Record<
+    "by_kind" | "by_strategy" | "by_staking" | "by_odds" | "by_probability" | "by_market" | "by_competition" | "by_confidence",
+    Record<string, BotPerformance>
+  >;
+  shadow: { cuts: number; note: string; banks: Record<string, { balance_cents: number; tickets: number; pending: number; profit_cents: number }> };
+  risk: { active: string; note: string | null; authorized_experimental: boolean; profiles: Record<string, BotRiskProfile> };
   days: {
     day: string;
     captured_at: string;
+    policy_version?: string;
     odds_band: [number, number];
     profit_cents: number;
     fixtures: {
@@ -471,7 +610,7 @@ export type BotBankroll = {
       match: string;
       assessed: number;
       eligible: number;
-      decision?: "goles" | "ambos_marcan" | "doble_oportunidad" | "pasar";
+      decision?: "goles" | "ambos_marcan" | "doble_oportunidad" | "equipo_no_favorito_marca" | "pasar";
       context?: {
         home_form: BotTeamForm;
         away_form: BotTeamForm;
@@ -480,64 +619,143 @@ export type BotBankroll = {
         h2h: { matches: number; both_scored: number; over_2_5: number };
         favorite: "home" | "away" | null;
       };
+      combo_rejected?: { market: string; price: number; probability: number; ev: number | null; reasons: string[] }[];
     }[];
-    tickets: {
-      stake_cents: number;
-      returned_cents: number;
-      state: "won" | "lost" | "void" | "pending";
-      legs: {
-        match_id: number;
-        match: string;
-        market: string;
-        probability: number;
-        probability_source?: "original" | "calibrated";
-        price: number;
-        bookmaker: string;
-      }[];
-    }[];
+    capital?: {
+      policy_version: string;
+      profile: BotRiskProfile;
+      profile_note: string | null;
+      equity_cents: number;
+      chosen: string;
+      reason: string;
+      multiplier: number;
+      evaluated_alternatives: number;
+      alternatives: BotAlternative[];
+      rejected_doubles: { matches: string[]; markets: string[]; price: number; reasons: string[]; model_probability: number }[];
+      accepted_doubles: { matches: string[]; markets: string[]; price: number; effective_probability: number; robust_ev: number }[];
+    };
+    tickets: BotTicket[];
   }[];
 };
 
-export function getBotBankroll(trial = false) {
-  return apiFetch<BotBankroll>(trial ? "/publications/bot-bankroll?trial=true" : "/publications/bot-bankroll");
+export type BotSimulations = {
+  paths: number; bets: number; initial_cents: number; assumptions: string;
+  worlds: Record<string, Record<string, {
+    median_final_cents: number; p5_final_cents: number; p95_final_cents: number; loss_probability: number;
+    halved_probability: number; median_max_drawdown: number; p95_max_drawdown: number;
+    median_stake_cents: number; p99_stake_cents: number; share_stakes_100_plus: number; bets_placed_share: number;
+  }>>;
+};
+
+export function getBotBankroll(trial = false, live = false) {
+  return apiFetch<BotBankroll>(`/publications/bot-bankroll?trial=${trial}&live=${live}`);
+}
+
+export type BotPlanStep = {
+  cut_at: string;
+  fixtures: { match_id: number; match: string; kickoff: string; eligible?: number; assessed?: number;
+    single?: { market: string; price: number; probability: number; effective_probability: number | null; confidence: number; confidence_gates: string[] } | null;
+    combo_rejected?: { market: string; price: number; probability: number; ev: number | null; reasons: string[] }[] }[];
+  lookahead?: number[];
+  chosen: string;
+  reason: string;
+  tickets: BotTicket[];
+  alternatives: BotAlternative[];
+  evaluated_alternatives?: number;
+  capital_before: { available: number; reserved: number };
+  capital_after: { available: number; reserved: number };
+};
+
+export type BotPlan = {
+  generated_at: string; day: string; available_cents: number; reserved_cents: number; note: string;
+  cache_age_seconds: number;
+  next: BotPlanStep | null;
+  steps: BotPlanStep[];
+  executed: { captured_at: string; policy_version?: string; chosen: string | null; reason: string | null;
+    fixtures: { match_id: number; match: string }[]; tickets: BotTicket[] }[];
+};
+
+export type GradedPick = { market: string; probability: number; odds: number | null; is_correct: boolean | null;
+  bookmaker?: string; ev?: number | null };
+
+export type PreMatchForecast = {
+  source: "previsión_prepartido" | "captura_laboratorio";
+  captured_at: string;
+  forecast: GradedPick | null;
+  opportunity: GradedPick | null;
+  markets: GradedPick[];
+};
+
+export function getPreMatchForecast(matchId: number) {
+  return apiFetch<PreMatchForecast>(`/history/${matchId}/pre-match`);
+}
+
+export function getBotPlan() {
+  return apiFetch<BotPlan>("/publications/bot-plan");
+}
+
+export function getBotSimulations() {
+  return apiFetch<BotSimulations>("/publications/bot-bankroll/simulations");
 }
 
 export type ShadowEconomics = {
   selections: number; settled: number; wins: number; losses: number; void: number;
-  accuracy: number | null; mean_odds: number | null; mean_probability: number | null;
+  accuracy: number | null;
+  calibration_gap?: number | null; mean_odds: number | null; mean_probability: number | null;
   mean_ev: number | null; profit_cents: number; roi: number | null; drawdown_cents: number;
   roi_interval: [number, number] | null;
   curve: { at: string; profit_cents: number }[];
 };
 
 export type ShadowReport = {
+  period_summary?: {scheduled: number; captured: number; from?: string; to?: string;
+    missing: {match_id: number; match: string; status: string; kickoff: string}[] } | null;
   mode: "prospective_shadow";
   fixtures: number;
   band: string;
   bands: Record<string, [number, number]>;
   strategies: Record<string, ShadowEconomics & {
     common_quality: { n: number; brier: number | null; log_loss: number | null; brier_interval: [number, number] | null };
-    by_league: Record<string, ShadowEconomics>;
+    coverage: number | null;
+    by_scope: Record<string, ShadowEconomics>;
+    by_league: Record<string, ShadowEconomics & { fixtures: number; coverage: number;
+      common_quality: { brier: number | null; log_loss: number | null } }>;
     by_market: Record<string, ShadowEconomics>;
     by_odds: Record<string, ShadowEconomics>;
   }>;
+  upcoming?: ShadowReport["history"];
+  stake_cents?: number;
   history: {
-    match_id: number; match: string; capture: string;
+    match_id: number; match: string; capture: string; kickoff?: string; league?: string;
     decision_reasons: Record<string, string | null>;
     decisions: Record<string, {
       market: string; price: number; bookmaker: string; probability: number;
-      outcome: string; corrected_source: string; corrected_model_version_id?: number; reference: { houses: number } | null;
+      outcome: string; ev?: number; score?: number; corrected_source: string; corrected_model_version_id?: number; reference: { houses: number } | null;
     } | null>;
   }[];
 };
 
-export function getShadowReport(band = "principal") {
-  return apiFetch<ShadowReport>(`/publications/strategies?band=${encodeURIComponent(band)}`);
+export type FixedStrategyReport = ShadowReport & {
+  baseline?: Pick<ShadowReport, "fixtures" | "strategies" | "history">;
+  next_windows: { match_id: number; match: string; kickoff: string; opens: string; deadline_passed: boolean }[];
+};
+
+export function getFixedStrategyBots() {
+  return apiFetch<FixedStrategyReport>("/publications/bot-bankroll/fixed-strategies");
+}
+
+export type ShadowFilters = { period?: string; round_number?: string; cohort?: string; scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string };
+
+export function getShadowReport(band = "principal", competition?: string, filters: ShadowFilters = {}) {
+  const params = new URLSearchParams({ band });
+  if (competition) params.set("competition", competition);
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  return apiFetch<ShadowReport>(`/publications/strategies?${params}`);
 }
 
 type ShadowOperationalFixture = {
   match_id: number; match: string; league: string; kickoff: string; window_opens: string;
-  reason?: string; captured_at?: string; selections?: number;
+  reason?: string; captured_at?: string; selections?: number; match_status?: string;
 };
 
 export type ShadowOperations = {
@@ -551,6 +769,93 @@ export type ShadowOperations = {
   calibrations: { id: number; dataset: string; reason: string }[];
 };
 
-export function getShadowOperations() {
-  return apiFetch<ShadowOperations>("/publications/strategies/operations");
+export function getShadowOperations(scope: "primary" | "experimental" = "primary") {
+  return apiFetch<ShadowOperations>(`/publications/strategies/operations?scope=${scope}`);
+}
+
+export type MatchPreview = {
+  model_version_id: number;
+  evaluated_at: string;
+  markets: {
+    market: string;
+    original_probability: number;
+    calibrated_probability: number | null;
+    market_probability: number | null;
+    odds: number | null;
+    odds_origin_at: string | null;
+  }[];
+};
+
+export function getMatchPreview(id: number) {
+  return apiFetch<MatchPreview | null>(`/matches/${id}/preview`);
+}
+
+export type ChampionsPreviewPick = { market: string; probability: number; odds: number; model_version_id: number; bookmaker?: string; probability_source?: "original" | "calibrated" };
+
+export function getChampionsPreviewPicks(policy: "verified" | "legacy" = "verified") {
+  return apiFetch<Record<string, ChampionsPreviewPick>>(`/matches/champions/previews?policy=${policy}`);
+}
+
+export type TodayForecast = {
+  odds: number;
+  bookmaker: string;
+  quote_status: "current" | "stale" | "unverified";
+  ev: number | null;
+  strict_reasons: string[];
+  market: string;
+  probability: number;
+  probability_source: "original" | "calibrated";
+  model_version_id: number;
+  generated_at: string;
+  observations: number | null;
+  interval: [number, number] | null;
+  limited_evidence: boolean;
+};
+
+export type TodayPreview = {
+  experimental_forecast?: { market: string; probability: number } | null;
+  forecast: TodayForecast | null;
+  forecast_unavailable_reason: string | null;
+  opportunity: (ChampionsPreviewPick & { ev: number; quote_age_minutes: number }) | null;
+  counts: Record<string, number>;
+  markets: Record<string, {
+    reasons: string[]; confidence_reasons: string[]; quote_origin_at: string | null; quote_fetched_at: string | null;
+  }>;
+  sensitivity: Record<string, { market: string } | null>;
+};
+
+export function getTodayPreviews(ids: number[]) {
+  const params = new URLSearchParams();
+  ids.forEach(id => params.append("match_ids", String(id)));
+  return apiFetch<Record<string, TodayPreview>>(`/matches/today/previews?${params}`);
+}
+
+export function getModelLearning() {
+  type Scores = { brier: number; log_loss: number };
+  return apiFetch<{
+    competition: string;
+    name: string;
+    titular: { id: number; certification: string } | null;
+    candidate: { id: number; trained_at: string; last_round: string | null; new_fit_matches: number | null } | null;
+    comparison_status: "no_titular" | "insufficient_sample" | "paired_evidence_available";
+    metrics: Record<string, { matches: number; titular: Scores; candidate: Scores }>;
+    history: { id: number; created_at: string; state: "in_service" | "inactive" | "legacy" }[];
+  }[]>("/publications/learning");
+}
+
+
+export type CompetitionResearch = {
+  code: string; name: string; country: string; phase: number; api_id: number;
+  data_status: string; model_status: string; tracking_status: string; evaluation_status: string;
+  seasons: { season: string; fixtures: number; finished: number; goals: number; corners: number }[];
+  model: { id: number; version: string; validation: {
+    fit_before: string; evaluation_matches: number; corner_matches: number;
+    metrics: Record<string, { n: number; original: { brier: number; log_loss: number; ece: number };
+      calibrated?: { brier: number; log_loss: number; ece: number } }>;
+  } | null } | null;
+  quotes: number; captures: number; settled_captures: number;
+};
+
+export function getCompetitionResearch() {
+  return apiFetch<CompetitionResearch[]>("/competitions/research/status");
 }

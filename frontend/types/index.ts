@@ -12,6 +12,7 @@ export interface Competition {
   code: string;
   name: string;
   country: string;
+  competition_scope?: "primary" | "experimental" | "other";
 }
 
 export interface Match {
@@ -23,10 +24,12 @@ export interface Match {
   // "postponed"/"cancelled" anhadidos (Rendimiento del modelo, pedido
   // real del usuario): antes un aplazamiento quedaba indistinguible de
   // "scheduled" para siempre -- ver backend/app/db/models/matches.py.
-  status: "scheduled" | "finished" | "postponed" | "cancelled";
+  status: "scheduled" | "finished" | "postponed" | "cancelled" | "live";
   home_goals: number | null;
   away_goals: number | null;
   matchday: number | null;
+  round_name?: string | null;
+  has_pre_match_odds?: boolean | null;
 }
 
 export interface FormMatch {
@@ -173,6 +176,78 @@ export interface Prediction {
   // fuera especifico de esta competicion exacta (ver
   // backend/app/services/evaluation_service.py::TrackRecordEstimate).
   reliability: PredictionReliability | null;
+  // Fase D (revision v2.8), rellena tambien en listas desde v2.8.2
+  // (seccion 5): categoria determinista A+/A/B/C/D (ver
+  // backend/app/prediction/opportunity_category.py), cacheada desde
+  // `selector_decision_candidates` -- mirar siempre `category_status`
+  // antes de tratar esto como vigente.
+  category: OpportunityCategory | null;
+  // "completada" | "desactualizada" | "pendiente" -- ver
+  // backend/app/api/routes/predictions.py::_category_cache_for_predictions.
+  category_status: "completada" | "desactualizada" | "pendiente";
+  contradiction_level: ContradictionLevel | null;
+}
+
+export type OpportunityCategory = "A+" | "A" | "B" | "C" | "D";
+export type ContradictionLevel = "SIN_CONTRADICCION" | "LEVE" | "MODERADA" | "FUERTE" | "EVIDENCIA_INSUFICIENTE";
+
+// Fase E (revision v2.8, seccion 10 del brief): aprendizaje del selector
+// sobre sus propias decisiones (ver
+// backend/app/services/selector_decision_service.py). Puramente
+// prospectivo (sin backfill): `n_snapshots_total` crece desde que esto
+// se desplego, nunca retroactivamente.
+export interface SelectorLearningBucket {
+  key: string;
+  n: number;
+  win_rate: number | null;
+}
+
+export interface SelectorLearningReport {
+  n_snapshots_total: number;
+  n_snapshots_settled: number;
+  n_snapshots_pending: number;
+  selected_n: number;
+  selected_win_rate: number | null;
+  // Snapshots donde la seleccionada perdio pero OTRA candidata (peor
+  // posicion o excluida) SI ganaba.
+  missed_opportunities_n: number;
+  missed_opportunities_rate: number | null;
+  by_rank_position: SelectorLearningBucket[];
+  by_category: SelectorLearningBucket[];
+}
+
+// v2.8.3 (explicacion de la seleccion, pedido real del usuario): lectura
+// textual del snapshot MAS RECIENTE que `capture_selector_decisions` ya
+// guardo para un partido (ver backend/app/api/routes/predictions.py
+// ::selector_decisions_for_match) -- nunca se recalcula el ranking aqui,
+// solo se muestra lo que el selector vio de verdad en ese corte. Solo se
+// usan los campos de la politica OFICIAL (v3); los campos "_candidate"
+// son de una politica experimental interna, fuera del alcance de esta
+// pantalla.
+export interface SelectorDecisionCandidate {
+  prediction_id: number;
+  market: string;
+  market_odds: number | null;
+  model_probability: number;
+  calibrated_probability: number | null;
+  market_probability_implied: number | null;
+  ev_conservative: number | null;
+  market_track_record_value: number | null;
+  market_track_record_source_level: string | null;
+  uncertainty_width: number | null;
+  category: OpportunityCategory | null;
+  contradiction_level: ContradictionLevel | null;
+  rank_position_v3: number | null;
+  exclusion_reason_v3: string | null;
+  is_selected_v3: boolean;
+}
+
+export interface SelectorDecisionsForMatch {
+  match_id: number;
+  captured_at: string;
+  selector_version: string;
+  selected_prediction_id_v3: number | null;
+  candidates: SelectorDecisionCandidate[];
 }
 
 export interface PredictionReliability {
@@ -353,6 +428,7 @@ export const MARKET_DISPLAY_NAMES: Record<string, string> = {
   corners_over_9_5: "Más de 9.5 córners",
   corners_over_10_5: "Más de 10.5 córners",
   corners_under_9_5: "Menos de 9.5 córners",
+  advances_to_next_round: "Pasa de ronda",
 };
 
 export const GOALS_MARKETS = [

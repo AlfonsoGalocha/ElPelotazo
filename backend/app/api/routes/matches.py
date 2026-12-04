@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, aliased
 
-from backend.app.api.routes.predictions import serialize_prediction
+from backend.app.api.routes.predictions import _category_cache_for_predictions, _serialize_with_category_cache
 from backend.app.db.database import get_db
 from backend.app.db.models.core import Competition, Team
 from backend.app.db.models.matches import Match
-from backend.app.db.models.modeling import Prediction
+from backend.app.db.models.modeling import ModelVersion, Prediction
+from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS
 from backend.app.prediction.anomaly import best_prediction_per_match, compute_anomaly_flags
 from backend.app.schemas.match import MatchFormOut, MatchOut, TeamHeadToHeadOut
 from backend.app.schemas.prediction import PredictionOut
@@ -21,6 +23,7 @@ router = APIRouter(prefix="/matches", tags=["matches"])
 
 @router.get("", response_model=list[MatchOut])
 def list_matches(
+    competition_scope: str | None = Query(None, pattern="^(primary|experimental|all)$"),
     competition_code: str | None = None,
     date_from: dt.date | None = Query(None),
     date_to: dt.date | None = Query(None),
@@ -30,6 +33,12 @@ def list_matches(
     db: Session = Depends(get_db),
 ) -> list[Match]:
     query = db.query(Match)
+    if competition_scope:
+        from backend.app.normalization.competitions import competition_scope_codes
+
+        query = query.filter(Match.competition_id.in_(
+            db.query(Competition.id).filter(Competition.code.in_(competition_scope_codes(competition_scope)))
+        ))
     if competition_code:
         competition = db.query(Competition).filter_by(code=competition_code).one_or_none()
         if competition is None:
@@ -182,11 +191,105 @@ def get_head_to_head(
     }
 
 
+@router.get("/champions/previews")
+def list_champions_previews(
+    policy: Literal["verified", "legacy"] = "verified", db: Session = Depends(get_db),
+):
+    from backend.app.services.prediction_service import champions_preview_selections
+
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    fixtures = db.query(Match).join(Competition).filter(
+        Competition.code == "champions_league", Match.status == "scheduled",
+        Match.kickoff_utc > now, Match.kickoff_utc <= now + dt.timedelta(days=10),
+    ).all()
+    return champions_preview_selections(db, fixtures, policy=policy)
+
+
+@router.get("/candidate-opportunities")
+def list_candidate_opportunities(days: int = Query(3, ge=1, le=10)):
+    """Verified opportunities of competitions forecast on the fly (Champions, AFC Elite, Liga F).
+
+    They come from the same main-page previews; they are kept apart from the stored-forecast
+    ranking because their model is a candidate that has not gone through promotion.
+    """
+    from sqlalchemy.orm import selectinload
+
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models.matches import MatchOdds
+    from backend.app.services.response_cache import cached
+    from backend.app.services.today_preview import build_today_previews
+
+    def compute():
+        session = SessionLocal()
+        try:
+            now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+            fixtures = session.query(Match).join(Competition).options(
+                selectinload(Match.competition), selectinload(Match.home_team), selectinload(Match.away_team),
+                selectinload(Match.odds).selectinload(MatchOdds.archived_quote),
+            ).filter(Competition.code.in_(API_CANDIDATE_COMPETITIONS), Match.status == "scheduled",
+                     Match.kickoff_utc > now, Match.kickoff_utc <= now + dt.timedelta(days=days)).all()
+            previews = build_today_previews(session, fixtures, now)
+            by_id = {m.id: m for m in fixtures}
+            rows = []
+            for match_id, preview in previews.items():
+                pick = preview.get("opportunity")
+                if not pick:
+                    continue
+                m = by_id[match_id]
+                rows.append(dict(
+                    match=dict(id=m.id, kickoff_utc=m.kickoff_utc.isoformat() + "Z",
+                               competition=dict(code=m.competition.code, name=m.competition.name),
+                               home=dict(id=m.home_team_id, name=m.home_team.canonical_name, logo_url=m.home_team.logo_url),
+                               away=dict(id=m.away_team_id, name=m.away_team.canonical_name, logo_url=m.away_team.logo_url)),
+                    opportunity=pick, eligible=preview["counts"]["eligible"],
+                    local_evidence=preview["counts"]["local_evidence"],
+                ))
+            return sorted(rows, key=lambda row: (row["match"]["kickoff_utc"], -(row["opportunity"].get("ev") or 0)))
+        finally:
+            session.rollback()
+            session.close()
+
+    rows, _ = cached(("candidate-opportunities", days), compute, fresh_seconds=300, max_stale_seconds=1800)
+    return rows
+
+
+@router.get("/today/previews")
+def list_today_previews(
+    match_ids: list[int] = Query(..., min_length=1, max_length=200), db: Session = Depends(get_db),
+):
+    from sqlalchemy.orm import selectinload
+
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models.matches import MatchOdds
+    from backend.app.services.response_cache import cached
+    from backend.app.services.today_preview import build_today_previews
+
+    def compute():
+        # On-the-fly forecasts take seconds; the cache serves the last result while this refreshes.
+        session = SessionLocal()
+        try:
+            now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+            fixtures = (session.query(Match).options(
+                selectinload(Match.competition), selectinload(Match.odds).selectinload(MatchOdds.archived_quote),
+            ).filter(Match.id.in_(match_ids), Match.status == "scheduled",
+                     Match.kickoff_utc > now, Match.kickoff_utc <= now + dt.timedelta(days=10)).all())
+            return build_today_previews(session, fixtures, now)
+        finally:
+            session.rollback()
+            session.close()
+
+    previews, _ = cached(("today-previews", tuple(sorted(set(match_ids)))), compute, fresh_seconds=300, max_stale_seconds=1800)
+    return previews
+
+
 @router.get("/{match_id}", response_model=MatchOut)
-def get_match(match_id: int, db: Session = Depends(get_db)) -> Match:
+def get_match(match_id: int, db: Session = Depends(get_db)) -> Match | MatchOut:
     match = db.get(Match, match_id)
     if match is None:
         raise HTTPException(status_code=404, detail="Partido no encontrado")
+    if match.competition.code in API_CANDIDATE_COMPETITIONS:
+        has_odds = any(odd.snapshot_type == "pre_match" and odd.price > 1 for odd in match.odds)
+        return MatchOut.model_validate(match).model_copy(update={"has_pre_match_odds": has_odds})
     return match
 
 
@@ -203,14 +306,124 @@ def get_match_predictions(match_id: int, db: Session = Depends(get_db)) -> list[
         {match_id: predictions},
         edge_reliability_curve=fit_edge_reliability_curve(db),
     ).get(match_id)
+    category_cache = _category_cache_for_predictions(db, predictions)
     return [
-        serialize_prediction(
-            p,
-            compute_anomaly_flags(p, predictions),
+        _serialize_with_category_cache(
+            p, category_cache,
+            anomaly_flags=compute_anomaly_flags(p, predictions),
             is_best_prediction=(best is not None and p.id == best.id),
         )
         for p in predictions
     ]
+
+
+@router.get("/{match_id}/cross-category-context")
+def get_cross_category_context(match_id: int, db: Session = Depends(get_db)) -> dict:
+    """v3.1 fase 2 -- contexto del motor de fuerza entre categorias
+    (Copa del Rey hoy) para la ficha del partido: rating/cobertura de
+    cada equipo, desnivel de categoria, mezcla con Elo, estado
+    experimental y motivo de abstencion si no hay prediccion. Nunca
+    toca ninguna fila: si el partido no es de una competicion cruzada
+    entre categorias (o no hay prediccion todavia), devuelve
+    `available: false` -- el frontend decide si mostrar algo."""
+    match = db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Partido no encontrado")
+
+    predictions = db.query(Prediction).join(ModelVersion).filter(
+        Prediction.match_id == match_id, ModelVersion.dataset_version.like(f"{match.competition.code}:cross_category_v%"),
+    ).order_by(Prediction.created_at.desc()).all()
+
+    if predictions:
+        # `predictions` esta ordenado por created_at DESC (lo mas reciente
+        # primero) -- setdefault se queda con la PRIMERA fila vista por
+        # mercado, que es la mas reciente; un dict comprehension normal
+        # haria justo lo contrario (la ultima escritura gana, es decir,
+        # la mas ANTIGUA en una lista ya ordenada DESC).
+        # Mercados de una sola seleccion util (home_win, over_2_5...) se
+        # indexan por nombre de mercado; "advances_to_next_round" tiene
+        # DOS filas reales (home Y away, ver cross_category_predictions.py)
+        # que antes se pisaban entre si con una clave compartida -- ahora
+        # ambas se conservan, con clave "mercado:seleccion".
+        MULTI_SELECTION_MARKETS = {"advances_to_next_round"}
+        by_market: dict[str, Prediction] = {}
+        for p in predictions:
+            key = f"{p.market}:{p.selection}" if p.market in MULTI_SELECTION_MARKETS else p.market
+            by_market.setdefault(key, p)
+        latest_version = predictions[0].model_version
+        # "home_win" siempre lleva los campos de tier/elo (ver
+        # cross_category_predictions.py) -- los mercados de goles/BTTS
+        # comparten tier_home/tier_away pero nunca los campos de Elo,
+        # asi que nunca se usa un mercado "cualquiera" como muestra.
+        explanation = (by_market.get("home_win") or next(iter(by_market.values()))).explanation or {}
+        return {
+            "available": True, "abstained": False, "model_name": latest_version.name,
+            "model_dataset_version": latest_version.dataset_version,
+            "generated_at": predictions[0].created_at.isoformat() + "Z",
+            "home_team": {"n_matches": explanation.get("n_matches_home"), "tier": explanation.get("tier_home"),
+                          "coverage": explanation.get("coverage_home"), "elo": explanation.get("elo_home")},
+            "away_team": {"n_matches": explanation.get("n_matches_away"), "tier": explanation.get("tier_away"),
+                          "coverage": explanation.get("coverage_away"), "elo": explanation.get("elo_away")},
+            "tier_offset_home": explanation.get("tier_offset_home"), "tier_offset_away": explanation.get("tier_offset_away"),
+            "elo_blend_weight": explanation.get("elo_blend_weight"),
+            "markets": {
+                market: {"probability": p.model_probability, "confidence": p.confidence, "data_quality": p.data_quality,
+                         "uncertainty_low": p.uncertainty_low, "uncertainty_high": p.uncertainty_high}
+                for market, p in by_market.items()
+            },
+            "validation_note": (latest_version.metrics or {}).get("note"),
+            "experimental": latest_version.is_active is not True,
+        }
+
+    # Sin prediccion todavia: si es una competicion cruzada conocida
+    # (cualquiera en CUP_CONFIG -- Copa del Rey o AFC, nunca una lista
+    # separada que se desincronice de la real), calcula en vivo (solo
+    # lectura, nunca escribe) por que se abstuvo.
+    from backend.app.models.cross_category.predict import eligible
+    from backend.app.models.cross_category.rating import TIER_UNKNOWN, global_goal_baseline, rate_team
+    from backend.app.models.cross_category.tier_offsets import fit_tier_offsets
+    from backend.app.services.cross_category_predictions import CUP_CONFIG
+
+    config = CUP_CONFIG.get(match.competition.code)
+    if config is None:
+        return {"available": False}
+    domestic_codes = config["domestic_codes"]
+
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    baseline = global_goal_baseline(db, domestic_codes, now)
+    offsets, _, _, _ = fit_tier_offsets(db, match.competition.code, domestic_codes, now)
+    rh = rate_team(db, match.home_team_id, now, baseline)
+    ra = rate_team(db, match.away_team_id, now, baseline)
+    ok, reason = eligible(rh, ra, offsets.get(rh.tier), offsets.get(ra.tier))
+    return {
+        "available": True, "abstained": not ok, "abstain_reason": None if ok else reason,
+        "home_team": {"n_matches": rh.n_matches, "tier": None if rh.tier == TIER_UNKNOWN else rh.tier, "coverage": rh.coverage_tier},
+        "away_team": {"n_matches": ra.n_matches, "tier": None if ra.tier == TIER_UNKNOWN else ra.tier, "coverage": ra.coverage_tier},
+        "experimental": True,
+    }
+
+
+@router.get("/{match_id}/preview")
+def get_match_preview(match_id: int, db: Session = Depends(get_db)):
+    from backend.app.services.prediction_service import preview_champions_predictions
+
+    from backend.app.db.database import SessionLocal
+    from backend.app.services.response_cache import cached
+
+    if db.get(Match, match_id) is None:
+        raise HTTPException(status_code=404, detail="Partido no encontrado")
+
+    def compute():
+        # Same on-the-fly forecast; cached like the main-page previews so each visit does not rebuild it.
+        session = SessionLocal()
+        try:
+            return preview_champions_predictions(session, session.get(Match, match_id))
+        finally:
+            session.rollback()
+            session.close()
+
+    preview, _ = cached(("match-preview", match_id), compute, fresh_seconds=300, max_stale_seconds=1800)
+    return preview
 
 
 def _recent_finished_matches(

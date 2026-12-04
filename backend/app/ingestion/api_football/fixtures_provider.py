@@ -30,6 +30,7 @@ import re
 
 from backend.app.ingestion.api_football.client import LEAGUE_IDS, ApiFootballClient
 from backend.app.ingestion.base import DataProvider, RawMatchRecord
+from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS, CONTINENTAL_CHAMPIONS, EXPERIMENTAL_CATALOG, EXPERIMENTAL_CONTINENTAL, V3_EXPERIMENTAL_COMPETITIONS, LIGA_F, competition_team_name
 from backend.app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -94,13 +95,19 @@ def parse_matchday(round_name: str) -> int | None:
 class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
     name = "api_football"
 
+    fixture_window = None
+
     def fetch_matches(self, competition_code: str, season_label: str) -> list[RawMatchRecord]:
         league_id = LEAGUE_IDS.get(competition_code)
         if league_id is None:
             raise ValueError(f"Competicion no soportada por este adapter: {competition_code}")
         season_year = int(season_label.split("/")[0])
 
-        fixtures = self._get("/fixtures", {"league": league_id, "season": season_year})
+        params = {"league": league_id, "season": season_year}
+        if self.fixture_window:
+            start, end = self.fixture_window
+            params.update({"from": start.isoformat(), "to": end.isoformat()})
+        fixtures = self._get("/fixtures", params)
 
         records: list[RawMatchRecord] = []
         unrecognized_rounds = 0
@@ -111,9 +118,35 @@ class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
             match_status = _match_status(status_short)
             goals = payload.get("goals", {}) or {}
             halftime = (payload.get("score", {}) or {}).get("halftime") or {}
+            # Fase 3 v3.1 -- marcador real de la tanda de penaltis, solo si
+            # el partido se decidio asi (nunca se inventa un ganador de
+            # desempate cuando los 90 minutos acaban en empate). Nunca se
+            # usa para home_goals/away_goals (eso sigue siendo SIEMPRE el
+            # resultado a 90 minutos, ver `goals` arriba).
+            penalty_score = (payload.get("score", {}) or {}).get("penalty") or {}
+            penalty_home = penalty_score.get("home") if status_short == "PEN" else None
+            penalty_away = penalty_score.get("away") if status_short == "PEN" else None
+            extra_time_score = (payload.get("score", {}) or {}).get("extratime") or {}
+            et_home = extra_time_score.get("home") if status_short in ("AET", "PEN") else None
+            et_away = extra_time_score.get("away") if status_short in ("AET", "PEN") else None
             round_name = (payload.get("league", {}) or {}).get("round", "")
             matchday = parse_matchday(round_name)
-            if matchday is None:
+            champions = competition_code in (*CONTINENTAL_CHAMPIONS, *EXPERIMENTAL_CONTINENTAL)
+            if champions:
+                if not re.match(r"^(League Stage|League Phase|Group Stage|Group [A-Z]) - \d+$", round_name or "", re.I):
+                    matchday = None
+                if status_short in ("AET", "PEN"):
+                    goals = (payload.get("score") or {}).get("fulltime") or {}
+                if status_short in {"1H", "HT", "2H", "ET", "BT", "P", "LIVE"}:
+                    match_status = "live"
+            if competition_code in V3_EXPERIMENTAL_COMPETITIONS and status_short in {"AET", "PEN"}:
+                goals = (payload.get("score") or {}).get("fulltime") or {}
+            api_candidate = competition_code in API_CANDIDATE_COMPETITIONS or competition_code in EXPERIMENTAL_CATALOG
+            if (competition_code == LIGA_F or competition_code in EXPERIMENTAL_CATALOG) and status_short in {
+                "1H", "HT", "2H", "ET", "BT", "P", "LIVE",
+            }:
+                match_status = "live"
+            if matchday is None and not champions:
                 unrecognized_rounds += 1
 
             records.append(
@@ -123,14 +156,20 @@ class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
                     competition_code=competition_code,
                     season_label=season_label,
                     date=fixture["date"],
-                    home_team_raw=payload["teams"]["home"]["name"],
-                    away_team_raw=payload["teams"]["away"]["name"],
+                    home_team_raw=competition_team_name(payload["teams"]["home"]["name"], competition_code),
+                    away_team_raw=competition_team_name(payload["teams"]["away"]["name"], competition_code),
                     home_goals=goals.get("home") if finished else None,
                     away_goals=goals.get("away") if finished else None,
                     home_goals_ht=halftime.get("home"),
                     away_goals_ht=halftime.get("away"),
+                    penalty_home_score=penalty_home,
+                    penalty_away_score=penalty_away,
+                    extra_time_home_goals=et_home,
+                    extra_time_away_goals=et_away,
                     matchday=matchday,
                     status=match_status,
+                    round_name=round_name if api_candidate else None,
+                    provider_status=status_short if api_candidate else None,
                     # API-Football trae el escudo real en el mismo payload
                     # del fixture, sin request ni coste adicional (pedido
                     # real del usuario: escudos reales via API-Football,

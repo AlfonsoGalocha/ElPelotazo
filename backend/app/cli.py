@@ -22,6 +22,7 @@ from backend.app.backtesting.calibration import (
     calibration_report_for_table,
     ensemble_calibration_report,
 )
+from backend.app.backtesting.calibration_audit import calibration_audit_report_as_dict
 from backend.app.backtesting.engine import run_walk_forward_backtest, summarize_backtest
 from backend.app.backtesting.ranking_comparison import (
     compare_ranking_strategies,
@@ -72,7 +73,9 @@ from backend.app.utils.logging import get_logger
 app = typer.Typer(help="Football Edge Detector CLI")
 logger = get_logger(__name__)
 
-ALL_COMPETITIONS = list(COMPETITION_DIV_CODES.keys())
+from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS, CHAMPIONS_LEAGUE
+
+ALL_COMPETITIONS = [*COMPETITION_DIV_CODES, *API_CANDIDATE_COMPETITIONS]
 
 
 def _seasons_since(start_year: int = 2018) -> list[str]:
@@ -114,7 +117,26 @@ def update(
 ) -> None:
     """Descarga e ingesta datos historicos reales (resultados + cuotas)."""
     init_db()
-    competitions = [competition] if competition else ALL_COMPETITIONS
+    if competition in API_CANDIDATE_COMPETITIONS:
+        from backend.app.ingestion.api_football.client import LEAGUE_IDS
+        provider = ApiFootballMatchProvider()
+        if not provider.is_available():
+            raise typer.Exit(1)
+        if season:
+            seasons = [season]
+        else:
+            metadata = provider._get("/leagues", {"id": LEAGUE_IDS[competition]})
+            years = [r["year"] for r in metadata[0]["seasons"]] if metadata else []
+            seasons = [f"{year}/{(year+1)%100:02d}" for year in years]
+            provider.last_raw_responses.clear()
+        with session_scope() as db:
+            for label in seasons:
+                if not force_closed_seasons and label != season_label_from_date(dt.date.today()) and competition_season_has_matches(db, competition, label):
+                    continue
+                count = ingest_matches(db, provider, competition, label, operation=f"update_{competition.removesuffix('_league')}_history")
+                typer.echo(f"[update] {competition} {label}: {count} partidos")
+        return
+    competitions = [competition] if competition else list(COMPETITION_DIV_CODES)
     seasons = [season] if season else _seasons_since()
     provider = ClubFootballMatchDataProvider() if source == "history_dataset" else FootballDataCoUkProvider()
     current_season_label = season_label_from_date(dt.date.today())
@@ -183,6 +205,8 @@ def update_fixtures(competition: str = typer.Option(None)) -> None:
 
     with session_scope() as db:
         for comp in competitions:
+            if comp in API_CANDIDATE_COMPETITIONS and not use_api_football:
+                continue
             try:
                 n = ingest_matches(db, provider, comp, season_label, operation="update_fixtures")
                 typer.echo(
@@ -192,6 +216,23 @@ def update_fixtures(competition: str = typer.Option(None)) -> None:
             except Exception as exc:  # noqa: BLE001
                 typer.echo(f"[update-fixtures] {comp} {season_label}: ERROR {exc}")
                 db.rollback()  # ver comentario equivalente en `update()`
+
+
+@app.command("update-champions-statistics")
+def update_champions_statistics(
+    batches: int = typer.Option(1, min=1, max=50),
+    competition: str = typer.Option(CHAMPIONS_LEAGUE),
+) -> None:
+    """Fill verified regulation-time statistics using batched API-Football fixtures."""
+    from backend.app.services.champions_statistics import refresh_champions_statistics
+
+    with session_scope() as db:
+        from backend.app.services.champions_statistics import DOMESTIC_LEAGUES
+
+        if competition not in (*API_CANDIDATE_COMPETITIONS, *DOMESTIC_LEAGUES):
+            raise typer.BadParameter("Competición no soportada")
+        count = refresh_champions_statistics(db, ApiFootballMatchProvider(), batches, competition)
+    typer.echo(f"[update-champions-statistics] {count} partidos enriquecidos")
 
 
 @app.command("update-international")
@@ -317,7 +358,19 @@ def update_odds(competition: str = typer.Option(None)) -> None:
     provider_key = "api_football" if use_api_football else "the_odds_api"
     competitions = [competition] if competition else ALL_COMPETITIONS
     with session_scope() as db:
+        if use_api_football and not competition:
+            # Matches in the next capture window already sort first by kickoff.
+            from sqlalchemy import func
+
+            next_kickoffs = dict(
+                db.query(Competition.code, func.min(Match.kickoff_utc)).join(Match)
+                .filter(Competition.code.in_(competitions), Match.status == "scheduled",
+                        Match.kickoff_utc > dt.datetime.utcnow()).group_by(Competition.code)
+            )
+            competitions = sorted(competitions, key=lambda code: (next_kickoffs.get(code, dt.datetime.max), code))
         for comp in competitions:
+            if comp in API_CANDIDATE_COMPETITIONS and not use_api_football:
+                continue
             started_at = dt.datetime.utcnow()
             try:
                 result = attach_odds_to_scheduled_matches(db, provider, comp)
@@ -333,6 +386,7 @@ def update_odds(competition: str = typer.Option(None)) -> None:
                     )
                 continue
 
+            failures = getattr(provider, "odds_fetch_failures", [])
             record_ingestion_run(
                 db,
                 provider_key,
@@ -342,6 +396,7 @@ def update_odds(competition: str = typer.Option(None)) -> None:
                 dt.datetime.utcnow(),
                 fixtures_fetched=result.fixtures_fetched,
                 matched=result.matched,
+                error="; ".join(failures) if failures else None,
             )
 
             typer.echo(
@@ -513,8 +568,17 @@ def train(competition: str = typer.Option(None)) -> None:
     nueva se guarda igual, nunca se descarta, solo no se activa.
     """
     init_db()
+    from backend.app.normalization.competitions import EXPERIMENTAL_CATALOG
+
+    if competition in EXPERIMENTAL_CATALOG:
+        raise typer.BadParameter("Usa experimental-refresh para entrenar una versión experimental inactiva.")
     competitions = [competition] if competition else ALL_COMPETITIONS
-    with session_scope() as db:
+    from backend.app.services.continuous_learning import training_slot
+
+    with session_scope() as db, training_slot(db) as acquired:
+        if not acquired:
+            typer.echo("[train] Ya hay otro entrenamiento en curso")
+            return
         for comp in competitions:
             result = train_competition_models(db, comp)
             typer.echo(f"[train] {json.dumps(result, default=str)}")
@@ -523,6 +587,29 @@ def train(competition: str = typer.Option(None)) -> None:
             model_version = db.get(ModelVersion, result["model_version_id"])
             decision = evaluate_and_promote(db, comp, model_version)
             typer.echo(f"[train] promocion: {json.dumps(decision, default=str)}")
+
+
+@app.command("learning-train")
+def learning_train() -> None:
+    from backend.app.services.continuous_learning import train_due
+
+    with session_scope() as db:
+        for report in train_due(db):
+            typer.echo(json.dumps({key: value for key, value in report.items() if key != "metrics"}, default=str))
+
+
+@app.command("learning-capture")
+def learning_capture() -> None:
+    from backend.app.services.continuous_learning import capture_comparisons
+
+    from sqlalchemy import text
+
+    with session_scope() as db:
+        cutoff = None
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            cutoff = db.execute(text("SELECT timezone('UTC', statement_timestamp())")).scalar_one()
+        typer.echo(f"[learning-capture] {capture_comparisons(db, cutoff=cutoff)} comparaciones registradas")
 
 
 @app.command("publish-upcoming")
@@ -535,13 +622,311 @@ def publish_upcoming() -> None:
     typer.echo(f"[publish-upcoming] {checked} partidos comprobados")
 
 
+@app.command("experimental-refresh")
+def experimental_refresh(
+    competition: str | None = None,
+    historical: bool = False,
+    batches: int = typer.Option(1, min=1, max=110),
+) -> None:
+    """Refresh isolated experimental predictions after the main refresh."""
+    from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS
+    from backend.app.services.experimental_leagues import refresh_experiment
+
+    if competition and competition not in EXPERIMENTAL_COMPETITIONS:
+        raise typer.BadParameter("Competición fuera de la primera fase experimental")
+    failed = False
+    for code in (competition,) if competition else EXPERIMENTAL_COMPETITIONS:
+        try:
+            with session_scope() as db:
+                report = refresh_experiment(db, code, historical=historical, batches=batches)
+            typer.echo(json.dumps(report, default=str))
+        except Exception as exc:
+            typer.echo(f"[experimental-refresh] {code}: {type(exc).__name__}", err=True)
+            failed = True
+    if failed:
+        raise typer.Exit(code=1)
+
+
+@app.command("update-auxiliary")
+def update_auxiliary(competition: str = typer.Option(None)) -> None:
+    """v3.1 fase 2 -- refresca SOLO fixtures/resultados (nunca predicciones)
+    de las competiciones AUXILIARY (historico para el motor de fuerza
+    entre categorias). Pensado para un bucle propio, independiente y
+    mucho menos frecuente que el scheduler principal -- nunca genera
+    predicciones, nunca entra en el selector ni en los bots.
+
+    Reingiere solo la temporada EN CURSO de cada competicion (donde
+    pueden aparecer resultados nuevos); las temporadas ya cerradas,
+    ingeridas una vez en el despliegue inicial, no se repiten -- evita
+    descargas duplicadas y controla el consumo de API."""
+    from backend.app.normalization.competitions import AUXILIARY_COMPETITIONS
+    from backend.app.services.experimental_leagues import provider_budget
+
+    if competition and competition not in AUXILIARY_COMPETITIONS:
+        raise typer.BadParameter("Competición fuera del catálogo AUXILIARY")
+    init_db()
+    provider = ApiFootballMatchProvider()
+    season_label = season_label_from_date(dt.date.today())
+    codes = (competition,) if competition else AUXILIARY_COMPETITIONS
+    with session_scope() as db:
+        if not provider_budget(provider, len(codes) + 5):
+            typer.echo("[update-auxiliary] presupuesto de API/disco insuficiente, se aplaza")
+            return
+        for code in codes:
+            try:
+                n = ingest_matches(db, provider, code, season_label, operation="update_auxiliary")
+                typer.echo(f"[update-auxiliary] {code} {season_label}: {n} partidos actualizados")
+            except Exception as exc:  # noqa: BLE001
+                typer.echo(f"[update-auxiliary] {code} {season_label}: ERROR {exc}")
+                db.rollback()
+
+
+@app.command("cross-category-predict")
+def cross_category_predict(competition: str = typer.Option("copa_del_rey")) -> None:
+    """v3.1 -- genera predicciones experimentales (Elo-Poisson entre categorias,
+    cold start explicito) para una cup cruzada entre categorias. Nunca
+    promociona el modelo (is_active=False siempre, ver services/
+    cross_category_predictions.py)."""
+    from backend.app.services.cross_category_predictions import generate_cross_category_predictions
+
+    with session_scope() as db:
+        created = generate_cross_category_predictions(db, competition)
+    typer.echo(f"[cross-category-predict] {competition}: {len(created)} predicciones nuevas")
+
+
+@app.command("capture-experimental-strategies")
+def capture_experimental_strategies() -> None:
+    from backend.app.services.strategy_operations import run_strategy_scan
+
+    count = run_strategy_scan(experimental=True)
+    typer.echo(f"[capture-experimental-strategies] {count} cortes registrados")
+
+
+@app.command("capture-fixed-strategy-bots")
+def capture_fixed_strategy_bots() -> None:
+    """Scan both scopes for fixed-stake cuts during the five-hour window."""
+    from backend.app.services.strategy_shadow import capture_strategy_due
+
+    with session_scope() as db:
+        count = capture_strategy_due(db, fixed_bots=True)
+        count += capture_strategy_due(db, experimental=True, fixed_bots=True)
+    typer.echo(f"[capture-fixed-strategy-bots] {count} cortes registrados")
+
+
+@app.command("capture-capital-lab")
+def capture_capital_lab() -> None:
+    """Laboratorio de Capital: congela tickets de capital sobre las
+    selecciones ya archivadas por `capture-strategies` -- nunca genera
+    selecciones nuevas, solo decide cuanto arriesgar."""
+    from backend.app.services.capital_lab import capture_capital_lab_due
+
+    with session_scope() as db:
+        count = capture_capital_lab_due(db)
+    typer.echo(f"[capture-capital-lab] {count} tickets nuevos registrados")
+
+
+@app.command("settle-capital-lab")
+def settle_capital_lab() -> None:
+    """Laboratorio de Capital: liquida tickets de partidos ya finalizados/
+    anulados/aplazados, con la misma funcion de verdad que el resto del
+    sistema (`publication_service.selection_outcome`)."""
+    from backend.app.services.capital_lab import settle_capital_lab_due
+
+    with session_scope() as db:
+        count = settle_capital_lab_due(db)
+    typer.echo(f"[settle-capital-lab] {count} tickets liquidados")
+
+
+@app.command("capture-bot-center")
+def capture_bot_center() -> None:
+    """Centro de Bots: congela decisiones de los bots activos sobre las
+    selecciones ya archivadas por `capture-strategies` -- nunca genera
+    selecciones nuevas, solo evalua la configuracion de cada bot y aplica
+    su propia regla de capital compartida. Tambien sincroniza el catalogo
+    automatico (Fase 3): idempotente y barato tras la primera vez, nunca
+    activa un bot nuevo por si solo (ver `activate-bot-catalog`)."""
+    from backend.app.services.bot_center_constructor import ensure_catalog_bots
+    from backend.app.services.bot_center_engine import capture_bot_center_due, ensure_control_bots
+
+    started = time.monotonic()
+    with session_scope() as db:
+        ensure_control_bots(db)
+        new_catalog_bots = len(ensure_catalog_bots(db))
+        count = capture_bot_center_due(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[capture-bot-center] {count} decisiones nuevas registradas, "
+               f"{new_catalog_bots} bots de catalogo nuevos, {elapsed:.2f}s")
+
+
+@app.command("settle-bot-center")
+def settle_bot_center() -> None:
+    """Centro de Bots: liquida decisiones de partidos ya finalizados/
+    anulados/aplazados, con la misma funcion de verdad que el resto del
+    sistema (`publication_service.selection_outcome`)."""
+    from backend.app.services.bot_center_engine import settle_bot_center_due
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = settle_bot_center_due(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[settle-bot-center] {count} decisiones liquidadas, {elapsed:.2f}s")
+
+
+@app.command("refresh-bot-arena")
+def refresh_bot_arena() -> None:
+    """Centro de Bots: recalcula los snapshots materializados de la Arena
+    (Fase 3) -- nunca se recalculan en la peticion HTTP, solo aqui, solo
+    sobre decisiones ya liquidadas."""
+    from backend.app.services.bot_center_arena import refresh_arena_snapshots
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = refresh_arena_snapshots(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[refresh-bot-arena] {count} filas recalculadas, {elapsed:.2f}s")
+
+
+@app.command("compute-bot-milestones")
+def compute_bot_milestones() -> None:
+    """Centro de Bots (Fase 4): congela un informe por bot en cada hito
+    50/100/200/300/500/1000 la primera vez que lo alcanza -- nunca se
+    recalcula uno ya escrito."""
+    from backend.app.services.bot_center_supervisor import compute_due_milestones
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = compute_due_milestones(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[compute-bot-milestones] {count} hitos nuevos congelados, {elapsed:.2f}s")
+
+
+@app.command("run-bot-supervisor")
+def run_bot_supervisor() -> None:
+    """Centro de Bots (Fase 4): clasifica cada bot en uno de 7 estados
+    (nunca solo por beneficio bruto) y escribe una fila nueva de
+    `SupervisorReport` por bot -- serie temporal append-only. Corre
+    primero los hitos: la validacion fuera de muestra del estado `elite`
+    depende del hito de 500 ya congelado."""
+    from backend.app.services.bot_center_supervisor import compute_due_milestones, run_supervisor
+
+    started = time.monotonic()
+    with session_scope() as db:
+        new_milestones = compute_due_milestones(db)
+        evaluated = run_supervisor(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[run-bot-supervisor] {evaluated} bots evaluados, {new_milestones} hitos nuevos, {elapsed:.2f}s")
+
+
+@app.command("run-bot-champions")
+def run_bot_champions() -> None:
+    """Centro de Bots (Fase 5): evalua Campeon-Aspirante por categoria --
+    nunca sustituye un campeon por una sola jornada (solo mira el ultimo
+    estado del Supervisor, y exige que un aspirante sostenga su evidencia
+    durante `CHALLENGE_MIN_DAYS` antes de poder coronarse)."""
+    from backend.app.services.bot_center_champion import run_champion_evaluation
+
+    started = time.monotonic()
+    with session_scope() as db:
+        count = run_champion_evaluation(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[run-bot-champions] {count} categorias evaluadas, {elapsed:.2f}s")
+
+
+@app.command("propose-bot-evolution")
+def propose_bot_evolution() -> None:
+    """Centro de Bots (Fase 5): propone variantes experimentales de un
+    solo parametro a partir de bots elite/candidato_elite -- nunca muta el
+    bot padre, nunca busqueda combinatoria."""
+    from backend.app.services.bot_center_evolution import propose_evolution_variants
+
+    started = time.monotonic()
+    with session_scope() as db:
+        proposals = propose_evolution_variants(db)
+    elapsed = time.monotonic() - started
+    typer.echo(f"[propose-bot-evolution] {len(proposals)} propuestas nuevas, {elapsed:.2f}s")
+
+
+@app.command("activate-bot-catalog")
+def activate_bot_catalog(
+    strategy: str = typer.Option(None, help="Filtra por estrategia (p.ej. 'original')."),
+    band: str = typer.Option(None, help="Filtra por banda (p.ej. '1.35-1.50')."),
+    capital_method: str = typer.Option(None, help="Filtra por metodo de capital (p.ej. 'cai')."),
+    market_scope: str = typer.Option(None, help="Filtra por cohorte ('all'/'no_corners'/'corners_only')."),
+) -> None:
+    """Centro de Bots: arranca (activa) un subconjunto del catalogo
+    automatico -- accion explicita y reversible, nunca disparada sola por el
+    scheduler (ver docstring de `bot_center_constructor.activate_catalog_bots`).
+    Sin filtros, activa TODO el catalogo restante en `draft`."""
+    from backend.app.services.bot_center_constructor import activate_catalog_bots
+
+    with session_scope() as db:
+        activated = activate_catalog_bots(
+            db, strategy=strategy, band=band, capital_method=capital_method, market_scope=market_scope,
+        )
+    typer.echo(f"[activate-bot-catalog] {len(activated)} bots activados")
+
+
+@app.command("refresh-lab-odds")
+def refresh_lab_odds() -> None:
+    from backend.app.services.bot_bankroll import refresh_imminent_odds
+    from backend.app.services.strategy_shadow import STRATEGY_CAPTURE_LEAD
+
+    with session_scope() as db:
+        refreshed = refresh_imminent_odds(db, horizon=STRATEGY_CAPTURE_LEAD)
+    typer.echo(f"[refresh-lab-odds] {sum(refreshed.values())} partidos actualizados")
+
+
 @app.command("capture-strategies")
 def capture_strategies() -> None:
-    """Archive prospective selections for fixtures entering the final hour."""
+    """Archive prospective selections for fixtures entering the five-hour window."""
     from backend.app.services.strategy_operations import run_strategy_scan
 
     count = run_strategy_scan()
     typer.echo(f"[capture-strategies] {count} cortes registrados")
+
+
+@app.command("capture-selector-decisions")
+def capture_selector_decisions_cmd() -> None:
+    """Fase E (revision v2.8): congela el universo completo de candidatas/
+    excluidas de "Mejores oportunidades" para los partidos de las
+    proximas 48h -- ver services/selector_decision_service.py."""
+    from backend.app.services.selector_decision_service import capture_selector_decisions
+
+    with session_scope() as db:
+        count = capture_selector_decisions(db)
+    typer.echo(f"[capture-selector-decisions] {count} snapshots nuevos registrados")
+
+
+@app.command("selector-funnel-report")
+def selector_funnel_report_cmd(output: str | None = None) -> None:
+    """v2.8.2 (seccion 6 del pedido): embudo real de seleccion sobre el
+    snapshot mas reciente de cada partido ya capturado (ver
+    services/selector_decision_service.py::funnel_report) -- motivos
+    ACUMULADOS (la cascada real que vio el selector) vs INDIVIDUALES
+    (todos los que aplicarian a la vez). Puramente diagnostico, nunca
+    relaja ningun umbral."""
+    from backend.app.services.selector_decision_service import funnel_report
+
+    init_db()
+    with session_scope() as db:
+        report_data = funnel_report(db)
+
+    typer.echo(
+        f"[selector-funnel-report] {report_data['n_matches']} partidos, "
+        f"{report_data['n_candidates_total']} candidatas, "
+        f"{report_data['n_passed_all_checks']} pasan TODOS los requisitos"
+    )
+    typer.echo("  Motivo ACUMULADO (primero que bloquea cada candidata):")
+    for reason, n in sorted(report_data["accumulated_reasons"].items(), key=lambda kv: -kv[1]):
+        typer.echo(f"    {reason}: {n}")
+    typer.echo("  Motivo INDIVIDUAL (todos los que aplicarian, independientemente del orden):")
+    for reason, n in sorted(report_data["individual_reasons"].items(), key=lambda kv: -kv[1]):
+        typer.echo(f"    {reason}: {n}")
+
+    output_path = Path(output) if output else REPO_ROOT / "data" / "processed" / "selector_funnel_report.json"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(report_data, indent=2, default=str))
+    typer.echo(f"[selector-funnel-report] informe completo escrito en {output_path}")
 
 
 @app.command("bot-decision")
@@ -549,12 +934,63 @@ def bot_decision(
     early: bool = typer.Option(False, help="Fija la decisión de hoy antes de la ventana automática."),
     dry_run: bool = typer.Option(False, help="Consulta las opciones actuales sin registrar la decisión."),
     trial: bool = typer.Option(False, help="Usa una banca de prueba independiente de 300 euros."),
+    continuous: bool = typer.Option(False, help="Continúa la banca virtual de prueba con cada corte."),
+    refresh_odds: bool = typer.Option(False, help="Actualiza antes las cuotas de los partidos de la próxima hora."),
 ) -> None:
-    from backend.app.services.bot_bankroll import capture_bot_decision
+    from backend.app.services.bot_bankroll import capture_bot_decision, refresh_imminent_odds
+
+    if refresh_odds:
+        with session_scope() as db:
+            refreshed = refresh_imminent_odds(db)
+        if refreshed:
+            typer.echo(f"[bot-decision] cuotas actualizadas: {refreshed}", err=True)
+    with session_scope() as db:
+        decision = capture_bot_decision(db, early=early or dry_run, dry_run=dry_run, trial=trial, continuous=continuous)
+    typer.echo(json.dumps(decision, ensure_ascii=False))
+
+
+@app.command("archive-forecasts")
+def archive_forecasts() -> None:
+    """Guarda la previsión prepartido de los partidos de las próximas 3 horas (se congela al empezar)."""
+    from backend.app.services.forecast_archive import archive_pre_match_forecasts
+
+    init_db()
+    with session_scope() as db:
+        stored = archive_pre_match_forecasts(db)
+    typer.echo(f"[archive-forecasts] {stored} previsiones guardadas")
+
+
+@app.command("refresh-recent-results")
+def refresh_recent_results_command() -> None:
+    """Marca como terminados (con resultado) los partidos de las últimas 5 horas sin esperar al ciclo horario."""
+    from backend.app.services.recent_results import refresh_recent_results
 
     with session_scope() as db:
-        decision = capture_bot_decision(db, early=early or dry_run, dry_run=dry_run, trial=trial)
-    typer.echo(json.dumps(decision, ensure_ascii=False))
+        closed = refresh_recent_results(db)
+    typer.echo(f"[refresh-recent-results] {closed} partidos cerrados")
+
+
+@app.command("bot-manual-ticket")
+def bot_manual_ticket(
+    quote_id: int = typer.Option(..., help="Cuota prepartido archivada (match_odds_history.id)."),
+    stake_eur: float = typer.Option(..., min=0.01, help="Stake virtual en euros, sujeto a los límites de riesgo."),
+) -> None:
+    """Registra una apuesta virtual manual, separada de las decisiones automáticas."""
+    from backend.app.services.bot_bankroll import record_manual_ticket
+
+    with session_scope() as db:
+        payload = record_manual_ticket(db, quote_id, round(stake_eur * 100))
+    typer.echo(json.dumps(payload, ensure_ascii=False))
+
+
+@app.command("bot-simulate")
+def bot_simulate(
+    paths: int = typer.Option(2000, min=100), bets: int = typer.Option(150, min=10),
+) -> None:
+    """Simula los perfiles de riesgo del bot sobre oportunidades sintéticas, sin tocar ninguna banca."""
+    from backend.app.services.bot_capital import simulate_profiles
+
+    typer.echo(json.dumps(simulate_profiles(paths, bets), ensure_ascii=False, indent=2))
 
 
 @app.command("reconcile-published-corners", hidden=True)
@@ -588,6 +1024,7 @@ def reconcile_corners(
             MatchStatistics, MatchStatistics.match_id == Match.id
         ).filter(
             Match.status == "finished", Match.provider == "api_football", Match.kickoff_utc < now,
+            or_(Match.round_name.is_(None), Match.provider_status == "FT"),
             ~observed,
             or_(MatchStatistics.home_corners.is_(None), MatchStatistics.home_corners < 0,
                 MatchStatistics.away_corners.is_(None), MatchStatistics.away_corners < 0),
@@ -1115,6 +1552,45 @@ def ensemble_calibration_report_cmd(
     typer.echo(f"[ensemble-calibration-report] informe completo escrito en {output_path}")
 
 
+@app.command("calibration-audit-report")
+def calibration_audit_report_cmd(
+    competition: str | None = typer.Option(None),
+    market: str | None = typer.Option(None),
+    output: str | None = None,
+) -> None:
+    """Auditoria de sobreconfianza/infraconfianza (v2.8.2, seccion 2):
+    desglosa Brier/log loss/frecuencia real por rango de probabilidad
+    (50-60/60-70/70-80/80-90/90-100%), comparando probabilidad ORIGINAL
+    contra CALIBRADA por separado, usando SOLO predicciones genuinamente
+    pre-partido (mismo filtro que `/models/performance`, ver
+    `backtesting/calibration_audit.py`). Puramente diagnostico: no cambia
+    nada del pipeline de produccion."""
+    init_db()
+    with session_scope() as db:
+        report_data = calibration_audit_report_as_dict(db, competition_code=competition, market=market)
+
+    n_segments = len(report_data["segments"])
+    typer.echo(
+        f"[calibration-audit-report] {n_segments} segmentos, "
+        f"{report_data['n_predictions_considered']} predicciones pre-partido consideradas"
+    )
+    for segment in report_data["segments"]:
+        for bucket in segment["buckets"]:
+            if bucket["classification"] in ("sobreconfianza", "infraconfianza"):
+                typer.echo(
+                    f"  {segment['competition_code']}/{segment['market']} "
+                    f"[{bucket['probability_column']}] {bucket['probability_range']}: "
+                    f"{bucket['classification']} (predicho={bucket['mean_predicted_probability']:.3f}, "
+                    f"real={bucket['empirical_frequency']:.3f}, n={bucket['n']}, "
+                    f"violaciones_monotonicidad={bucket['n_with_monotonicity_violation']})"
+                )
+
+    output_path = Path(output) if output else REPO_ROOT / "data" / "processed" / "calibration_audit_report.json"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(report_data, indent=2, default=str))
+    typer.echo(f"[calibration-audit-report] informe completo escrito en {output_path}")
+
+
 @app.command()
 def detect_drift(
     competition: str, current_window: int = 50, output: str | None = None
@@ -1296,13 +1772,22 @@ def compare_ranking_strategies_walk_forward_cmd(
     historica real exigida) -- corre esto contra tu BD real para
     confirmar con datos de verdad que mejora ROI/win-rate/Brier frente a
     v2.
+
+    Incluye tambien `v4_contradiction_aware` (v2.8.2, seccion 4 del
+    pedido): mismo candidate pool que v3 MAS la exclusion de
+    contradiccion FUERTE (`prediction/anomaly.py::classify_contradiction`,
+    con evidencia real previa al partido, sin leakage). NUNCA activada en
+    produccion solo por esto -- esta comparacion es exactamente la
+    evidencia que decide si excluir FUERTE mejora algo fuera de muestra.
     """
     init_db()
     with session_scope() as db:
         settled = load_settled_predictions_with_kickoff(
             db, competition_code=competition, market=market
         )
-        report_data = compare_ranking_strategies_walk_forward(settled, min_train_n=min_train_n)
+        report_data = compare_ranking_strategies_walk_forward(
+            settled, min_train_n=min_train_n, db=db
+        )
 
     scope = f"{competition or 'todas las competiciones'}/{market or 'todos los mercados'}"
     if not report_data.slices:

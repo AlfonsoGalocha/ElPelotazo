@@ -45,10 +45,23 @@ def freshness_score(rest_days_home: float | None, rest_days_away: float | None) 
     return float(np.clip(1.0 - avg_days / MAX_STALE_DAYS, 0.0, 1.0))
 
 
-def compute_data_quality(row: pd.Series, key_features: list[str]) -> float:
+def compute_data_quality(
+    row: pd.Series,
+    key_features: list[str],
+    n_prior_columns: tuple[str, str] = ("home_goals_for_n_prior", "away_goals_for_n_prior"),
+) -> float:
+    """`n_prior_columns`: por defecto los de goles (comportamiento previo,
+    sin cambios para 1X2/goles/btts). Incidencia 2026-12-01 (partido 30243):
+    el mercado de corners llamaba a esta funcion con los de GOLES de todas
+    formas (hardcodeados, nunca parametrizados) -- asi que un
+    `data_quality=0.90` para corners no decia nada sobre cuantos partidos
+    con dato REAL de corners tenia esta prediccion detras (ahi es donde
+    realmente estaba la cobertura del 2/10 que reporto el usuario, nunca
+    visible en este numero). `predict_secondary_markets_for_table` ahora
+    pasa `("home_corners_for_n_prior", "away_corners_for_n_prior")`."""
     completeness = completeness_score(row, key_features)
     sample_size = sample_size_score(
-        row.get("home_goals_for_n_prior", np.nan), row.get("away_goals_for_n_prior", np.nan)
+        row.get(n_prior_columns[0], np.nan), row.get(n_prior_columns[1], np.nan)
     )
     freshness = freshness_score(row.get("home_rest_days"), row.get("away_rest_days"))
     return float(np.mean([completeness, sample_size, freshness]))

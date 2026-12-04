@@ -1,3 +1,4 @@
+import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { MARKET_DISPLAY_NAMES, type PerformanceSegment } from "@/types";
 
 export default function StatsOverview({ segments }: { segments: PerformanceSegment[] }) {
@@ -21,7 +22,7 @@ export default function StatsOverview({ segments }: { segments: PerformanceSegme
       <p className="my-3 text-sm text-slate-400">
         La simulación usa una unidad cuando la probabilidad del modelo supera la que implica la cuota guardada.
       </p>
-      {groups.size ? <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+      {groups.size ? <div className="overflow-x-auto"><ResponsiveTable className="w-full text-left text-sm">
         <thead className="text-slate-400"><tr>
           <th className="p-2">Mercado</th><th className="p-2">Con cuota</th><th className="p-2">Apuestas simuladas</th><th className="p-2">Rentabilidad simulada</th>
         </tr></thead>
@@ -31,7 +32,7 @@ export default function StatsOverview({ segments }: { segments: PerformanceSegme
             <td className="p-2">{row.stake > 0 ? `${(100 * row.pnl / row.stake).toFixed(1)} %` : "—"}</td>
           </tr>
         ))}</tbody>
-      </table></div> : <p className="text-sm text-slate-400">Todavía no hay selecciones históricas evaluadas con cuota.</p>}
+      </ResponsiveTable></div> : <p className="text-sm text-slate-400">Todavía no hay selecciones históricas evaluadas con cuota.</p>}
     </section>
   );
 }

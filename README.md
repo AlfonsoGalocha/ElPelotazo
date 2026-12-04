@@ -1,40 +1,33 @@
-# Football Edge Detector
+# ElPelotazo v4.0 — Football Intelligence & Autonomous Strategy Lab
 
-Plataforma de analisis estadistico y deteccion de edges en mercados de
-futbol. **No** predice "quien gana": estima probabilidades para mercados de
-goles (Over/Under, BTTS), las compara contra la probabilidad implicita en
-las cuotas de mercado (sin vig) y reporta el **edge estadistico** resultante
-— siempre junto a la confianza del modelo y la calidad de los datos usados,
-nunca como una certeza.
+ElPelotazo analiza fútbol con modelos probabilísticos, estrategias comparables y experimentos de capital exclusivamente virtual. Los resultados retrospectivos sirven para investigar. La evidencia prospectiva se acumula mediante decisiones congeladas y liquidaciones auditables.
 
-```
-DATA -> FEATURES -> MODELS -> CALIBRATION -> PROBABILITY -> MARKET -> EDGE -> BACKTEST -> EXPLANATION
-```
+## Componentes
 
-Ver `docs/architecture.md` para el detalle de cada capa.
+- **Jornada y modelos**. Calendario, cuotas, predicciones, calibración e históricos. Los modelos y sus versiones se mantienen separados de las reglas de selección y capital.
+- **Laboratorio de Estrategias**. Ocho estrategias predictivas, seis rangos de cuota y capturas previas al partido. Incluye comparativas, evolución, historial y exportación.
+- **Capital Lab**. Replay y seguimiento prospectivo con métodos de capital, CAI, estrés y clasificación multicriterio por periodo. Los modos independiente y acumulado tienen relojes de evaluación separados. Véase [índice y validación](docs/capital_lab_ranking.md).
+- **Centro de Bots**. Catálogo, bancas virtuales independientes, decisiones, Arena, Supervisor, Élite y propuestas de evolución. Champion-Challenger usa evidencia prospectiva y criterios de persistencia. El Top 3 retrospectivo no activa promociones. Véase [validación del Centro de Bots](docs/bot_center_release.md).
+- **Aprendizaje continuo**. Captura de evidencia y comparación de modelos. Los resultados experimentales y los escenarios sintéticos no acreditan rentabilidad futura.
 
-## Fase actual: MVP (Fase 1)
+## Instalación y acceso
 
-- **Competiciones**: La Liga, Premier League, Bundesliga, Serie A, Ligue 1.
-- **Mercados**: Over 1.5 / Over 2.5 / Under 2.5 / Over 3.5 goles, BTTS,
-  Over/Under tarjetas (3.5/4.5/5.5), Over/Under corners (8.5/9.5/10.5).
-- **Datos**: resultados **reales** de football-data.co.uk (via mirror de
-  GitHub) + **fixtures reales** de la temporada en curso (calendario
-  oficial, via openfootball/football.json) — ver "Datos reales" mas abajo.
-  Sin xG en el MVP (adapter de Understat preparado pero deshabilitado, ver
-  `docs/data_sources.md`).
-- **Modelos**: baseline (media de liga), Poisson por features, Dixon-Coles
-  (con correccion de correlacion en marcadores bajos), clasificador
-  logistico, ensemble con peso aprendido por validacion, y Poisson de total
-  de partido para tarjetas/corners.
-- **Calibracion**: Brier Score, Log Loss, ECE, curvas de fiabilidad,
-  Isotonic/Platt.
-- **Backtesting**: walk-forward (expanding window), separando calidad del
-  modelo de rendimiento hipotetico de estrategia de mercado.
-- **Dashboard**: partidos reales proximos (7 dias) agrupados por fecha,
-  buscador de equipos/partidos, Top 5 predicciones (mezclando goles,
-  tarjetas y corners), detalle de partido con pestanhas por familia de
-  mercado y explicacion de factores.
+Docker Compose ejecuta Next.js, FastAPI, PostgreSQL y el scheduler. Copia `.env.example` a `.env` y configura allí las credenciales locales. Usa `docker compose up -d --build` en una instalación nueva. El frontend y la API local se publican en loopback. PostgreSQL se queda en la red Docker. `FRONTEND_PORT=3001` selecciona el puerto usado en este despliegue.
+
+El acceso remoto utiliza un túnel con Cloudflare Access. Mantén protegidos el frontend, el manifiesto, el service worker y las rutas de API del mismo origen. Evita publicar puertos alternativos. La PWA usa la red para las páginas privadas y muestra una pantalla de desconexión cuando el servidor no está disponible.
+En producción, utiliza Docker Engine 28 o posterior o verifica el filtrado equivalente desde otra máquina de la red. Las versiones anteriores tienen limitaciones de aislamiento de puertos publicados en loopback.
+
+## Respaldo y rollback
+
+- Antes de actualizar, exporta PostgreSQL con `docker compose exec -T postgres pg_dump -U football -d football_edge -Fc > football_edge.dump`. Guarda también `models/`, los hashes de ambos archivos y los identificadores de imágenes activas en una ubicación privada.
+- Comprueba el catálogo con `pg_restore -l`, restaura en una instancia aislada y registra los conteos de las tablas relevantes. Los conteos de lectura pueden variar con el scheduler activo.
+- Ante una regresión de aplicación, vuelve a las imágenes registradas y recrea únicamente frontend, backend y scheduler según afecte el cambio. Conserva el volumen PostgreSQL y los directorios persistentes. Para una regresión de esquema, comprueba la compatibilidad con la aplicación anterior y valida la restauración en una instancia separada antes de sustituir ninguna base.
+
+## Límites de validación
+
+La muestra prospectiva condiciona la evidencia de Arena, Supervisor y Élite. Las pruebas publicadas cubren paginación con 10.000 bots y actividad sintética con aproximadamente 2.000 bots activos. Sigue pendiente medir actividad sostenida con 5.000 y 10.000 bots activos y validar mercados adicionales. En dispositivos físicos, instala desde una sesión autenticada del dominio.
+
+## Guía de desarrollo e historial
 
 ## Arrancar (SQLite, sin Docker)
 

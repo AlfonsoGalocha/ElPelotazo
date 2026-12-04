@@ -11,6 +11,23 @@ from backend.app.db.models.core import (  # noqa: F401
 )
 from backend.app.db.models.features import TeamMatchFeatures  # noqa: F401
 from backend.app.db.models.publication import FixturePublication  # noqa: F401
+from backend.app.db.models.capital_lab import (  # noqa: F401
+    CapitalLabLedger,
+    CapitalLabSettlement,
+    CapitalLabTicket,
+    CapitalMethodConfig,
+)
+from backend.app.db.models.standings import StandingsSnapshot  # noqa: F401
+from backend.app.db.models.bot_center import (  # noqa: F401
+    Bot,
+    BotCenterDecision,
+    BotConfig,
+    BotLedger,
+    BotMilestoneReport,
+    BotSettlement,
+    EvolutionProposal,
+    SupervisorReport,
+)
 from backend.app.db.models.matches import (  # noqa: F401
     Match,
     MatchOdds,
@@ -22,6 +39,8 @@ from backend.app.db.models.modeling import (  # noqa: F401
     ModelVersion,
     Prediction,
     PredictionResult,
+    SelectorDecisionCandidate,
+    SelectorDecisionSnapshot,
 )
 
 __all__ = [
@@ -41,4 +60,18 @@ __all__ = [
     "Prediction",
     "PredictionResult",
     "Backtest",
+    "SelectorDecisionSnapshot",
+    "SelectorDecisionCandidate",
+    "CapitalMethodConfig",
+    "CapitalLabLedger",
+    "CapitalLabTicket",
+    "CapitalLabSettlement",
+    "Bot",
+    "BotConfig",
+    "BotLedger",
+    "BotCenterDecision",
+    "BotSettlement",
+    "BotMilestoneReport",
+    "SupervisorReport",
+    "EvolutionProposal",
 ]

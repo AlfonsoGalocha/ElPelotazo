@@ -1,118 +1,105 @@
 import Link from "next/link";
-import { getShadowOperations, getShadowReport } from "@/lib/api";
+import { Activity, BarChart3, CalendarClock, ChartNoAxesCombined, Gauge, Layers3, ListChecks, ScrollText, Trophy } from "lucide-react";
+import { apiFetch, getCompetitions, getShadowOperations } from "@/lib/api";
 import { formatMatchDateTime } from "@/lib/dates";
-import { MARKET_DISPLAY_NAMES } from "@/types";
+import ConsensusResearch from "./ConsensusResearch";
+import NextMatches from "./NextMatches";
 import Operations from "./Operations";
+import Filters from "./Filters";
+import History from "./History";
+import StrategyRanking, {type RankingReport} from "./StrategyRanking";
+import ResultsOverview, {FootballHeader} from "./ResultsOverview";
+import "./lab.css";
+import { Equity, Reliability } from "./Charts";
+import { Comparison, MarketBreakdown, Metrics } from "./Breakdowns";
+import {active, chip, idle, labels, panel, rate, reportQuery, short, tabs, url, type Dashboard, type Search, type View} from "./dashboard";
 
-const pct = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 1 });
-const euros = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" });
-const labels: Record<string, string> = {
-  original: "Modelo original", corregida: "Calibración corregida", mercado: "Mercado independiente",
-  mixta_80_20: "Mezcla 80/20", mixta_65_35: "Mezcla 65/35", mixta_50_50: "Mezcla 50/50",
-  mixta_35_65: "Mezcla 35/65", mixta_20_80: "Mezcla 20/80",
-};
-const outcomes: Record<string, string> = {
-  won: "Acierto", lost: "Fallo", void: "Anulada", pending: "Pendiente", unverified: "Sin verificar",
-};
-const passes: Record<string, string> = { no_prediction: "Sin pronóstico", no_valid_quotes: "Sin cuota verificable",
-  no_independent_reference: "Sin referencia independiente", no_eligible_market: "Ningún mercado cumple los filtros" };
-const rate = (n: number | null) => n === null ? "—" : pct.format(n);
-const num = (n: number | null) => n === null ? "—" : n.toFixed(3);
-const money = (n: number) => euros.format(n / 100);
+const icons = {upcoming: CalendarClock, results: ListChecks, history: ScrollText, comparison: BarChart3, evolution: ChartNoAxesCombined, markets: Activity, calibration: Gauge, consensus: Layers3, ranking: Trophy};
 
-export default async function StrategiesPage({ searchParams }: { searchParams: { band?: string } }) {
-  const [report, operations] = await Promise.all([
-    getShadowReport(searchParams.band).catch(() => null),
-    getShadowOperations().catch(() => null),
+export default async function StrategiesPage({searchParams}: {searchParams: Search}) {
+  const view = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab! : "results";
+  const focus = [searchParams.strategy, searchParams.focus].find(key => key && Object.hasOwn(labels, key)) ?? "original";
+  const filters = view === "upcoming" && !searchParams.scope ? {...searchParams, scope: "all"} : searchParams;
+  const {query, period} = reportQuery(filters, view, focus);
+  const scope = filters.scope === "experimental" ? "experimental" : "primary";
+  const wantsOperations = view === "upcoming" || view === "history";
+  const [report, competitions, operations, experimentalOperations, ranking] = await Promise.all([
+    view === "ranking" ? Promise.resolve(null) : apiFetch<Dashboard>(`/publications/strategies?${query}`).catch(() => null),
+    getCompetitions().catch(() => []),
+    wantsOperations ? getShadowOperations(scope).catch(() => null) : null,
+    wantsOperations && filters.scope === "all" ? getShadowOperations("experimental").catch(() => null) : null,
+    view === "ranking" ? apiFetch<RankingReport>(`/publications/strategies?${query}`).catch(() => null) : null,
   ]);
-  return (
-    <main className="space-y-5">
-      <Link href="/opportunity-performance" className="text-sm text-accent">Volver a Rendimiento</Link>
-      <h1 className="text-2xl font-bold">Laboratorio de estrategias</h1>
-      <div className="text-sm text-slate-400">
-        <p>Simulación prospectiva · En evaluación · 10 € virtuales por selección.</p>
-        <p>La estrategia activa de la app funciona por separado.</p>
-        <p><Link className="text-accent underline" href="/opportunity-performance#acierto">Ver la jornada anterior y la simulación retrospectiva de 10 €</Link></p>
-      </div>
-      {operations ? <Operations report={operations} /> : <p className="text-sm text-slate-400">Estado operativo temporalmente no disponible.</p>}
-      {!report ? <p>No se pudo consultar la comparación.</p> : (
-        <>
-          <nav aria-label="Rango de cuotas experimental" className="flex flex-wrap gap-2">
-            {Object.keys(report.bands).map(band => (
-              <Link key={band} href={`?band=${encodeURIComponent(band)}`}
-                aria-current={report.band === band ? "page" : undefined}
-                className={`rounded border px-3 py-1 text-sm ${report.band === band ? "border-accent text-accent" : "border-surface-border text-slate-300"}`}>
-                {band === "principal" ? "Principal · 1,35–1,90" : band.replaceAll(".", ",").replace("-", "–")}
-              </Link>
-            ))}
-          </nav>
-          <p className="text-sm text-slate-400">
-            {report.fixtures ? `${report.fixtures} partidos con corte prepartido registrado.` : "El primer corte aparecerá en la hora previa al inicio de un partido cubierto."}
-          </p>
-          <section className="overflow-x-auto rounded-lg border border-surface-border bg-card p-4">
-            <h2 className="font-semibold">Resultados a cuota ejecutable</h2>
-            <table className="mt-2 w-full whitespace-nowrap text-left text-sm">
-              <thead><tr>{["Estrategia", "Selecciones", "Liquidadas", "A/F", "Acierto", "Neto", "ROI", "Caída máx.", "Cuota media", "Prob. media", "EV medio"].map(x => <th className="pr-3 py-2" key={x}>{x}</th>)}</tr></thead>
-              <tbody>{Object.entries(report.strategies).map(([name, row]) => (
-                <tr key={name} className="border-t border-surface-border">
-                  {[labels[name], row.selections, row.settled, `${row.wins}/${row.losses}`, rate(row.accuracy), row.settled ? money(row.profit_cents) : "—",
-                    rate(row.roi), row.settled ? money(row.drawdown_cents) : "—", num(row.mean_odds), rate(row.mean_probability), rate(row.mean_ev)]
-                    .map((value, i) => <td className="pr-3 py-2" key={i}>{value}</td>)}
-                </tr>
-              ))}</tbody>
-            </table>
-          </section>
-          <section className="rounded-lg border border-surface-border bg-card p-4">
-            <h2 className="font-semibold">Calidad probabilística en mercados comunes</h2>
-            <p className="text-sm text-slate-400">Mismas observaciones para las ocho estrategias. Este universo es independiente del rango experimental seleccionado.</p>
-            <table className="mt-2 w-full text-left text-sm">
-              <thead><tr><th>Estrategia</th><th>Mercados</th><th>Brier</th><th>Log Loss</th></tr></thead>
-              <tbody>{Object.entries(report.strategies).map(([name, { common_quality: q }]) => (
-                <tr key={name} className="border-t border-surface-border">
-                  <td className="py-2">{labels[name]}</td><td>{q.n}</td><td>{num(q.brier)}{q.brier_interval && ` [${q.brier_interval.map(num).join("–")}]`}</td><td>{num(q.log_loss)}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          </section>
-          {Object.entries(report.strategies).map(([name, row]) => row.selections > 0 && (
-            <details key={name} className="rounded-lg border border-surface-border p-3">
-              <summary className="cursor-pointer">{labels[name]} · Evolución y desgloses</summary>
-              {row.roi_interval && <p className="mt-2 text-sm">Intervalo descriptivo de ROI por bloques de fecha · {row.roi_interval.map(rate).join(" a ")}</p>}
-              <div className="mt-3 grid gap-4 md:grid-cols-2">
-                <div>
-                  <h3 className="text-sm font-semibold">Beneficio acumulado</h3>
-                  <ol className="max-h-56 overflow-auto text-sm text-slate-300">
-                    {row.curve.map((point) => <li key={point.at}>{formatMatchDateTime(point.at)} · {money(point.profit_cents)}</li>)}
-                  </ol>
-                </div>
-                {([["Por liga", row.by_league], ["Por mercado", row.by_market], ["Por cuota", row.by_odds]] as const).map(([title, groups]) => (
-                  <div key={title}>
-                    <h3 className="text-sm font-semibold">{title}</h3>
-                    <ul className="text-sm text-slate-300">
-                      {Object.entries(groups).map(([key, stats]) => (
-                        <li key={key}>{MARKET_DISPLAY_NAMES[key] ?? key} · {stats.settled} liquidadas · {money(stats.profit_cents)} · ROI {rate(stats.roi)}</li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            </details>
-          ))}
-          <section className="space-y-2">
-            <h2 className="font-semibold">Historial de decisiones prepartido</h2>
-            {report.history.map((fixture) => (
-              <details key={fixture.match_id} className="rounded-lg border border-surface-border p-3">
-                <summary className="cursor-pointer">{fixture.match} · {formatMatchDateTime(fixture.capture)}</summary>
-                <ul className="mt-2 space-y-1 text-sm text-slate-300">
-                  {Object.entries(fixture.decisions).map(([key, pick]) => (
-                    <li key={key}>{labels[key]} · {pick ? `${MARKET_DISPLAY_NAMES[pick.market] ?? pick.market} · ${rate(pick.probability)} · ${pick.price.toFixed(2)} · ${pick.bookmaker} · ${outcomes[pick.outcome]} ${key === "corregida" && pick.corrected_source.startsWith("original") ? "· Respaldo original" : ""}` : "Sin selección"}</li>
-                  ))}
-                </ul>
-              </details>
-            ))}
-          </section>
-        </>
-      )}
-    </main>
-  );
+  const search = {...filters, tab: view, focus};
+  const stats = report?.strategies[focus];
+  const band = report?.band ?? searchParams.band ?? "principal";
+  const {history_page, history_size, history_search, history_market, history_outcome, history_sort,
+    history_direction, compare_sort, compare_direction, upcoming_page, ...filterState} = search;
+  return <div className="lab-shell">
+    <FootballHeader/>
+    <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
+      band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1})}/>
+    {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
+      {Object.keys(labels).map((key, index) => <Link key={key} href={url({...search, focus: key,
+        strategy: search.strategy ? key : undefined, history_page: undefined, upcoming_page: undefined})} prefetch={false} scroll={false}
+        aria-current={focus === key ? "page" : undefined} title={labels[key]}>{short[index]}</Link>)}
+    </nav>}
+    <nav aria-label="Vistas del Laboratorio" className={`lab-secondary-nav ${view === "results" ? "lab-secondary-footer" : ""}`}>
+      {(Object.entries(tabs) as [View, string][]).map(([key, title]) => {
+        const Icon = icons[key];
+        return <Link key={key} href={url({...search, tab: key})} prefetch={false} scroll={false}
+          aria-current={view === key ? "page" : undefined}><Icon aria-hidden/>{title}</Link>;
+      })}
+    </nav>
+    {view === "ranking" ? <StrategyRanking report={ranking} search={search}/> : !report || !stats ? <section role="status" className={panel}>No se pudo consultar el Laboratorio. Revisa la conexión o vuelve a aplicar los filtros.</section> : <>
+      {view !== "results" && <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-lg font-semibold">{tabs[view]} {view !== "upcoming" && <span className="text-sm font-normal text-slate-400">· {labels[focus]}</span>}</h2>
+        <span className="text-sm text-slate-400">{report.period_summary ?
+          `${report.period_summary.captured} de ${report.period_summary.scheduled} partidos del calendario con corte` :
+          `${report.fixtures} partidos con corte prepartido`}</span>
+      </div>}
+      {view !== "results" && search.cohort === "baseline" && <p className="text-sm text-slate-400">Cortes anteriores al 30 de noviembre a las 00:00, hora de Madrid.</p>}
+      {view !== "results" && search.cohort === "prospective" && <p className="text-sm text-slate-400">Cortes desde el 30 de noviembre a las 00:00, hora de Madrid.</p>}
+      {view === "history" && report.period_summary?.missing.length ? <details className={panel + " text-sm text-slate-300"}>
+        <summary className="cursor-pointer">Partidos del periodo sin evaluación registrada · {report.period_summary.missing.length}</summary>
+        <p className="mt-2">El Laboratorio aún no tiene una evaluación prepartido guardada para estos encuentros.</p>
+        <ul className="mt-2 max-h-52 space-y-1 overflow-auto">{report.period_summary.missing.map(row =>
+          <li key={row.match_id}><Link className="hover:text-accent" href={`/matches/${row.match_id}`}>{row.match}</Link>
+            {" · "}{formatMatchDateTime(row.kickoff)}{row.status === "cancelled" ? " · Cancelado" : ""}</li>)}</ul>
+      </details> : null}
+      {view === "upcoming" && <div className="space-y-3">
+        <nav className="flex flex-wrap gap-2" aria-label="Accesos rápidos al calendario">
+          <Link className={`${chip} ${idle}`} href={url({...search, scope: "all", competition: undefined,
+            period: "season", cohort: undefined, upcoming_page: undefined})}>Todos los próximos</Link>
+          <Link className={`${chip} ${idle}`} href={url({...search, scope: "experimental", competition: "copa_del_rey",
+            period: "season", cohort: undefined, upcoming_page: undefined})}>Copa del Rey</Link>
+        </nav>
+        <NextMatches
+        operations={search.cohort === "baseline" || period === "round" || period === "weekend" ? [] : [operations, experimentalOperations]}
+        captured={report.upcoming ?? []} names={Object.fromEntries(competitions.map(row => [row.code, row.name]))}
+        search={{...search, date_from: period === "custom" ? search.date_from : undefined,
+          date_to: period === "custom" ? search.date_to : undefined}}
+        recentPeriod={search.cohort === "baseline" || period === "round" || period === "weekend"}/>
+      </div>}
+      {view === "results" && <ResultsOverview report={report} stats={stats} focus={focus} search={search} competitions={competitions}/>}
+      {view === "history" && <>
+        {report.selection_history && <History key={url(search)} page={report.selection_history} search={search}/>}
+        <details className={panel + " space-y-3"}>
+          <summary className="cursor-pointer font-semibold">Estado operativo</summary>
+          {operations ? <Operations report={operations} title={scope === "experimental" ? "Experimentales" : "Principales"}/> :
+            <p className="text-sm text-slate-400">Estado operativo temporalmente no disponible.</p>}
+          {experimentalOperations && <Operations report={experimentalOperations} title="Experimentales"/>}
+        </details>
+      </>}
+      {view === "consensus" && <ConsensusResearch search={search}/>}
+      {view === "comparison" && <Comparison report={report} search={search}/>}
+      {view === "evolution" && <><Equity key={focus} selected={focus} strategies={report.strategies} rounds={report.rounds ?? {}}/><Metrics stats={stats}/></>}
+      {view === "markets" && <>
+        <p className="text-sm text-slate-400">Principales · {stats.by_scope.primary.selections} selecciones · ROI {rate(stats.by_scope.primary.roi)}
+          {" / "}Experimentales · {stats.by_scope.experimental.selections} selecciones · ROI {rate(stats.by_scope.experimental.roi)}</p>
+        <MarketBreakdown stats={stats} names={Object.fromEntries(competitions.map(row => [row.code, row.name]))} search={search}/>
+      </>}
+      {view === "calibration" && report.selection_calibration && <Reliability calibration={report.selection_calibration} stats={stats}/>}
+    </>}
+  </div>;
 }

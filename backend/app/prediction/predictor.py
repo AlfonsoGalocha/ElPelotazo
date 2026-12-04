@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from backend.app.models.base import GoalsModel
+from backend.app.models.calibration.corners import correct_probability
 from backend.app.models.goals.ml_classifier import MarketClassifierModel
 from backend.app.prediction.confidence import ConfidenceInputs, confidence_score
 from backend.app.prediction.data_quality import compute_data_quality
@@ -43,6 +44,16 @@ KEY_FEATURES_FOR_QUALITY = [
     "home_attack_strength",
     "away_attack_strength",
 ]
+# Incidencia 2026-12-01 (partido 30243): usar las de arriba (goles) para
+# el mercado de CORNERS hacia que `data_quality`/`confidence` no dijeran
+# nada sobre cuantos partidos con dato real de corners respaldaban la
+# prediccion -- justo el 2/10 de cobertura real que reporto el usuario,
+# invisible en un data_quality=0.90 calculado sobre goles.
+KEY_FEATURES_FOR_CORNERS_QUALITY = [
+    "home_corners_for_avg_last5",
+    "away_corners_for_avg_last5",
+]
+CORNERS_N_PRIOR_COLUMNS = ("home_corners_for_n_prior", "away_corners_for_n_prior")
 
 
 @dataclass
@@ -90,6 +101,12 @@ def apply_coherent_calibration(outputs, config):
         )
         for market, (probability, source) in probabilities.items():
             row = rows[market]
+            if source == "validated_marginal" and market.startswith("corners_"):
+                # The coherent under inherits the method used for its over.
+                over_market = market.replace("corners_under_", "corners_over_", 1)
+                marginal = rows.get(over_market)
+                if marginal and marginal.calibration_source:
+                    source = marginal.calibration_source
             if source == "original_derived_1x2":
                 row.model_probability = probability
                 row.fair_odds = float(fair_odds(probability))
@@ -97,6 +114,34 @@ def apply_coherent_calibration(outputs, config):
                 row.expected_value = compute_expected_value(probability, row.market_odds)
             row.calibrated_probability = probability if not source.startswith("original") else None
             row.calibration_source = source
+    return outputs
+
+
+def apply_corner_survival_correction(outputs, artifact):
+    """Aplica `corner_survival` (auditoria v2.8.2) -- la UNICA correccion
+    monotona compartida por las 4 lineas de corners
+    (`models/calibration/corners.py`) -- SOLO a los mercados
+    `corners_over_*` cuya eleccion guardada en el artefacto
+    (`corner_calibration_choice`, decidida en `model_service.py`
+    comparando de verdad contra el calibrador isotonico generico, nunca
+    asumida) sea `"corner_survival"`. REEMPLAZA `calibrated_probability`
+    -- nunca la combina con el isotonico, porque ese mercado ya se retiro
+    de `calibrators` en `model_service.py` precisamente para que esto sea
+    un reemplazo, no una doble calibracion. `corners_under_9_5` se deja
+    intacto aqui a proposito: `apply_coherent_calibration` (llamada justo
+    despues en `_predict_fixture_markets`) ya lo recalcula como
+    `1 - corners_over_9_5` a partir del valor YA corregido, reusando la
+    coherencia over/under que ya existia (`coherent.py::COMPLEMENTS`) en
+    vez de duplicarla aqui."""
+    choice = artifact.get("corner_calibration_choice") or {}
+    params = artifact.get("corner_survival")
+    if not params:
+        return outputs
+    for row in outputs:
+        if choice.get(row.market) != "corner_survival":
+            continue
+        row.calibrated_probability = float(correct_probability(row.model_probability, params, under=False))
+        row.calibration_source = params.get("version", "corner_survival")
     return outputs
 
 
@@ -266,6 +311,11 @@ def predict_secondary_markets_for_table(
     outputs: list[MarketPredictionOutput] = []
     for model in (corners_model,):
         probs_by_market = model.predict_market_probabilities(table)
+        # Fijado por la MISMA llamada de arriba (incidencia 2026-12-01):
+        # que fila de `table` extrapolo mas alla de `lambda_cap_` -- ver
+        # secondary_markets.py::predict_market_probabilities. Alineado 1:1
+        # con las filas de `table` (nunca con `probs`, que es por mercado).
+        extrapolated_rows = getattr(model, "last_extrapolated_", None)
         for market_key, probs in probs_by_market.items():
             calibrator = (calibrators or {}).get(market_key)
             calibrated = calibrator.transform(np.asarray(probs)) if calibrator is not None else None
@@ -274,27 +324,41 @@ def predict_secondary_markets_for_table(
                 market_probability = quote["market_probability"] if quote else None
                 market_odds = quote["market_odds"] if quote else None
                 bookmakers_used = quote.get("bookmakers_used") if quote else None
+                is_extrapolated = bool(extrapolated_rows[i]) if extrapolated_rows is not None else False
 
-                data_quality = compute_data_quality(row, KEY_FEATURES_FOR_QUALITY)
+                data_quality = compute_data_quality(
+                    row, KEY_FEATURES_FOR_CORNERS_QUALITY, CORNERS_N_PRIOR_COLUMNS
+                )
                 n_prior_avg = np.nanmean(
-                    [
-                        row.get("home_goals_for_n_prior", np.nan),
-                        row.get("away_goals_for_n_prior", np.nan),
-                    ]
+                    [row.get(CORNERS_N_PRIOR_COLUMNS[0], np.nan), row.get(CORNERS_N_PRIOR_COLUMNS[1], np.nan)]
                 )
                 sample_size_score = float(np.clip((n_prior_avg or 0) / 10.0, 0.0, 1.0))
+                # Una lambda extrapolada (mas alla de lo que el propio
+                # entrenamiento respalda) se trata igual que la maxima
+                # discrepancia posible entre submodelos: nunca se sirve
+                # con la confianza normal ni con el intervalo de
+                # incertidumbre normal -- reutiliza EXACTAMENTE el mismo
+                # mecanismo de `model_agreement` que ya existia para
+                # cuando dos modelos no coinciden, en vez de un sistema
+                # de penalizacion aparte.
+                model_agreement = 0.0 if is_extrapolated else None
                 confidence = confidence_score(
                     ConfidenceInputs(
                         calibration_error=None,
                         sample_size_score=sample_size_score,
-                        model_agreement=None,
+                        model_agreement=model_agreement,
                         data_quality=data_quality,
                         bookmakers_used=bookmakers_used,
                     )
                 )
                 explanation = explain_logistic_pipeline(model.pipeline_, model.feature_cols_, row)
+                if is_extrapolated:
+                    explanation = [{
+                        "feature": "lambda_extrapolation", "display_name": "Extrapolación detectada",
+                        "contribution": None, "direction": "extrapolation_warning", "raw_value": None,
+                    }, *explanation]
                 uncertainty_low, uncertainty_high = compute_uncertainty_interval(
-                    float(probs[i]), n_prior_avg, model_agreement=None
+                    float(probs[i]), n_prior_avg, model_agreement=model_agreement
                 )
                 outputs.append(
                     MarketPredictionOutput(

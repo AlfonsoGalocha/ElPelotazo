@@ -57,6 +57,13 @@ class ExclusionReason(str, Enum):
     INSUFFICIENT_TRACK_RECORD = (
         "fiabilidad_historica_insuficiente"  # sin track record real para (competicion, mercado)
     )
+    # --- politica candidata consciente de contradicciones (v2.8.2, seccion
+    # 4 del pedido) -- NUNCA usado por `evaluate_quality_gate_v3`, solo por
+    # `candidate_policy.py::evaluate_quality_gate_candidate`. Contradiccion
+    # MODERADA/EVIDENCIA_INSUFICIENTE nunca excluyen por si solas (pedido
+    # explicito: no bloquear en bloque falta de evidencia ni contradiccion
+    # moderada) -- solo FUERTE.
+    STRONG_CONTRADICTION = "contradiccion_fuerte"
 
 
 @dataclass
@@ -79,10 +86,11 @@ class ExcludedSignal:
 
 
 def evaluate_quality_gate(
-    prediction: Prediction, settings: Settings | None = None
+    prediction: Prediction, settings: Settings | None = None, now: dt.datetime | None = None
 ) -> ExclusionReason | None:
     """Devuelve la razon de exclusion si la prediccion NO deberia entrar al
-    ranking de senhales, o `None` si pasa el filtro."""
+    ranking de senhales, o `None` si pasa el filtro. `now`: ver
+    `odds_age_minutes` -- por defecto el reloj real."""
     settings = settings or get_settings()
 
     if prediction.market_odds is None or prediction.market_probability is None:
@@ -106,21 +114,33 @@ def evaluate_quality_gate(
     if prediction.data_quality < settings.min_data_quality:
         return ExclusionReason.LOW_DATA_QUALITY
     if settings.max_odds_age_minutes is not None:
-        return _odds_freshness_exclusion(prediction, settings.max_odds_age_minutes)
+        return _odds_freshness_exclusion(prediction, settings.max_odds_age_minutes, now=now)
     return None
 
 
-def odds_age_minutes(prediction: Prediction) -> float | None:
-    """Age of the oldest provider timestamp used in this consensus, in UTC."""
+def odds_age_minutes(prediction: Prediction, now: dt.datetime | None = None) -> float | None:
+    """Age of the oldest provider timestamp used in this consensus, in UTC.
+
+    `now`: opcional, el instante contra el que se mide la frescura. Por
+    defecto `datetime.utcnow()` (comportamiento real de siempre, para
+    "Mejores oportunidades" EN VIVO: una cuota es fresca o no respecto a
+    AHORA). `backtesting/ranking_comparison.py` pasa aqui el `kickoff` del
+    punto evaluado -- BUG REAL corregido (auditoria v2.8): sin esto, CUALQUIER
+    prediccion ya liquidada (por definicion, de hace dias/semanas) fallaba
+    esta comprobacion SIEMPRE, sea cual sea su fiabilidad historica real --
+    v3 nunca podia aparecer en un walk-forward contra datos reales, no por
+    falta de evidencia, sino porque comparaba contra el reloj equivocado."""
     origin = prediction.odds_origin_at
-    now = dt.datetime.utcnow()
+    now = now if now is not None else dt.datetime.utcnow()
     if origin is None or prediction.created_at is None or origin > min(now, prediction.created_at):
         return None
     return (now - origin).total_seconds() / 60.0
 
 
-def _odds_freshness_exclusion(prediction: Prediction, max_minutes: int) -> ExclusionReason | None:
-    age = odds_age_minutes(prediction)
+def _odds_freshness_exclusion(
+    prediction: Prediction, max_minutes: int, now: dt.datetime | None = None
+) -> ExclusionReason | None:
+    age = odds_age_minutes(prediction, now=now)
     if age is None:
         return ExclusionReason.UNVERIFIED_ODDS_ORIGIN
     if age > max_minutes:
@@ -647,6 +667,7 @@ def evaluate_quality_gate_v3(
     prediction: Prediction,
     settings: Settings | None = None,
     market_track_record: float | None = None,
+    now: dt.datetime | None = None,
 ) -> ExclusionReason | None:
     """Filtro duro de "Mejores oportunidades" (v3) -- DELIBERADAMENTE
     INDEPENDIENTE de `evaluate_quality_gate` (v1/v2): reutilizar sus
@@ -657,7 +678,17 @@ def evaluate_quality_gate_v3(
     de 1.40 debe PASAR v3 (esta dentro de [1.35, 1.90]) aunque quede por
     debajo de `min_signal_odds` -- mezclar ambas comprobaciones
     rechazaria cuotas validas para esta estrategia por error.
-    """
+
+    `now`: opcional, ver `odds_age_minutes` -- por defecto el reloj real
+    (comportamiento de produccion EN VIVO, sin cambios). BUG REAL
+    corregido (auditoria v2.8): `backtesting/ranking_comparison.py`
+    evalua predicciones YA LIQUIDADAS (por definicion, de hace dias o
+    semanas); sin pasar aqui el `kickoff` del punto evaluado, la
+    comprobacion de frescura comparaba la cuota de un partido de hace
+    semanas contra el reloj de HOY y la descartaba SIEMPRE
+    (`UNVERIFIED_ODDS_ORIGIN`/`STALE_ODDS`), antes de llegar siquiera a
+    comprobar calibracion/EV/fiabilidad historica -- v3 no aparecia en el
+    walk-forward por este motivo, no por falta de evidencia real."""
     settings = settings or get_settings()
 
     if prediction.market_odds is None or prediction.market_probability is None:
@@ -674,7 +705,7 @@ def evaluate_quality_gate_v3(
     if prediction.data_quality < settings.min_data_quality:
         return ExclusionReason.LOW_DATA_QUALITY
     freshness = _odds_freshness_exclusion(
-        prediction, settings.max_odds_age_minutes or settings.opportunity_max_odds_age_minutes
+        prediction, settings.max_odds_age_minutes or settings.opportunity_max_odds_age_minutes, now=now
     )
     if freshness is not None:
         return freshness
@@ -697,6 +728,68 @@ def evaluate_quality_gate_v3(
         return ExclusionReason.INSUFFICIENT_TRACK_RECORD
 
     return None
+
+
+def evaluate_all_gate_reasons_v3(
+    prediction: Prediction,
+    settings: Settings | None = None,
+    market_track_record: float | None = None,
+    now: dt.datetime | None = None,
+) -> list[ExclusionReason]:
+    """Embudo real de seleccion (v2.8.2, seccion 6 del pedido): igual que
+    `evaluate_quality_gate_v3`, pero SIN cortar en el primer motivo que
+    falla -- devuelve TODOS los que aplicarian. Distincion explicita
+    pedida: el motivo ACUMULADO (lo que ya devuelve/guarda
+    `evaluate_quality_gate_v3`/`selector_decision_candidates`, "cascada":
+    el primero que bloquea) es siempre `reasons[0]` de esta lista (mismo
+    orden de comprobacion, nunca reordenado); el resto son motivos
+    INDIVIDUALES que tambien fallarian, independientemente de cual se
+    comprobara primero -- utiles para saber si, p.ej., "calibracion
+    ausente" domina un mercado entero incluso para las candidatas que YA
+    se excluyeron antes por otro motivo.
+
+    Lista vacia = la candidata pasa TODO (igual que `evaluate_quality_gate_v3`
+    devolviendo `None`)."""
+    settings = settings or get_settings()
+    reasons: list[ExclusionReason] = []
+
+    if prediction.market_odds is None or prediction.market_probability is None:
+        reasons.append(ExclusionReason.NO_MARKET)
+    elif (
+        prediction.market_odds < settings.min_opportunity_odds
+        or prediction.market_odds > settings.max_opportunity_odds
+    ):
+        reasons.append(ExclusionReason.ODDS_OUTSIDE_OPPORTUNITY_BAND)
+    if (prediction.bookmakers_used or 0) < settings.min_bookmakers:
+        reasons.append(ExclusionReason.INSUFFICIENT_BOOKMAKERS)
+    if prediction.data_quality < settings.min_data_quality:
+        reasons.append(ExclusionReason.LOW_DATA_QUALITY)
+    freshness = _odds_freshness_exclusion(
+        prediction, settings.max_odds_age_minutes or settings.opportunity_max_odds_age_minutes, now=now
+    )
+    if freshness is not None:
+        reasons.append(freshness)
+
+    if prediction.calibrated_probability is None:
+        reasons.append(ExclusionReason.NO_CALIBRATION)
+    if prediction.uncertainty_low is None or prediction.uncertainty_high is None:
+        reasons.append(ExclusionReason.NO_UNCERTAINTY)
+
+    if prediction.market_odds is not None:
+        calibrated = calibrated_probability_or_fallback(prediction)
+        ev_estimated = ev_with_probability(calibrated, prediction.market_odds)
+        if ev_estimated is None or ev_estimated <= 0.0:
+            reasons.append(ExclusionReason.NON_POSITIVE_ESTIMATED_EV)
+
+        conservative = conservative_probability(prediction)
+        ev_conservative = ev_with_probability(conservative, prediction.market_odds)
+        if ev_conservative is None or ev_conservative <= 0.0:
+            reasons.append(ExclusionReason.NON_POSITIVE_CONSERVATIVE_EV)
+
+    if market_track_record is None:
+        reasons.append(ExclusionReason.INSUFFICIENT_TRACK_RECORD)
+
+    return reasons
 
 
 def ranking_key_v3(prediction: Prediction, market_track_record: float) -> tuple[float, float, float, float, float, float]:

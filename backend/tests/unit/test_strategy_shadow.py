@@ -74,10 +74,11 @@ def test_chooses_one_with_positive_ev_and_fixed_band():
     assert choose([base], "original", "1.20-1.34", .65) is None
 
 
-def test_capture_and_settle_without_rewriting_snapshot(db_session):
+@pytest.mark.parametrize("competition", ["laliga", "champions_league"])
+def test_capture_and_settle_without_rewriting_snapshot(db_session, monkeypatch, competition):
     db = db_session
     now = datetime(2026, 11, 23, 18)
-    league = Competition(code="laliga", name="La Liga", country="Spain")
+    league = Competition(code=competition, name=competition, country="Spain")
     home, away = Team(canonical_name="Home"), Team(canonical_name="Away")
     db.add_all([league, home, away])
     db.flush()
@@ -104,7 +105,8 @@ def test_capture_and_settle_without_rewriting_snapshot(db_session):
     for house in ("Offer", "Other 1", "Other 2"):
         for side, price in (("home",1.5),("draw",4),("away",8)):
             data = dict(match_id=match.id, bookmaker=house, market="match_result", selection=side,
-                        price=price, snapshot_type="pre_match", provider_updated_at=now-timedelta(minutes=5),
+                        # Price unchanged for 8 h but downloaded 4 min ago: current under the confirmation rule.
+                        price=price, snapshot_type="pre_match", provider_updated_at=now-timedelta(hours=8),
                         fetched_at=now-timedelta(minutes=4), recorded_at=now-timedelta(minutes=3))
             archived = MatchOddsHistory(**data)
             db.add(archived)
@@ -114,13 +116,38 @@ def test_capture_and_settle_without_rewriting_snapshot(db_session):
     from backend.app.services.promotion_service import evaluate_and_promote
 
     assert evaluate_and_promote(db, league.code, version)["reason"] == "uncertified_training_cutoff"
+    if competition == "champions_league":
+        from backend.app.services import prediction_service
+
+        db.query(Prediction).filter(Prediction.match_id == match.id).delete()
+        rows = [SimpleNamespace(
+            match_id=match.id, market=market, model_probability=p, calibrated_probability=p,
+            data_quality=.8, confidence=.8, uncertainty_low=.6, uncertainty_high=.9, calibration_source="joint_temperature",
+        ) for market, p in zip(RESULT, (.80, .13, .07))]
+        monkeypatch.setattr(prediction_service, "score_champions_candidate", lambda *_: (version, rows, {}))
     assert capture_strategy_due(db, now) == 1
     capture = db.get(StrategyCapture, match.id)
     data = capture.payload
+    assert data["version"] == "shadow-v2-2"
     assert data["decisions"]["original:principal"]["probability"] == pytest.approx(.8)
-    assert data["decisions"]["corregida:principal"]["corrected_source"] == "original_simplex_fallback"
+    corrected = data["decisions"]["corregida:principal"]
+    if competition == "champions_league":
+        assert corrected["prediction_source"] == "champions_candidate"
+        assert corrected["prediction_id"] is None
+        assert corrected["corrected_source"] == "joint_temperature"
+        assert db.query(Prediction).filter_by(match_id=match.id).count() == 0
+    else:
+        assert corrected["corrected_source"] == "original_simplex_fallback"
     assert capture_strategy_due(db, now+timedelta(minutes=5)) == 0
     assert strategy_report(db)["strategies"]["original"]["settled"] == 0
+    assert strategy_report(db, cohort="baseline")["fixtures"] == 1
+    assert strategy_report(db, cohort="prospective")["fixtures"] == 0
+    from backend.app.services import strategy_shadow
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(strategy_shadow, "PROSPECTIVE_CUTOFF", now)
+        assert strategy_report(db, cohort="baseline")["fixtures"] == 0
+        assert strategy_report(db, cohort="prospective")["fixtures"] == 1
     match.status, match.home_goals, match.away_goals = "finished", 2, 0
     db.flush()
     report = strategy_report(db)
@@ -163,3 +190,113 @@ def test_retries_missing_inputs_until_final_part_of_window(db_session):
     assert len(capture.payload["decisions"]) == 48
     assert all(value is None for value in capture.payload["decisions"].values())
     assert capture_strategy_due(db_session, now+timedelta(minutes=31)) == 0
+
+
+@pytest.mark.parametrize("experimental,code", [(False, "laliga"), (True, "primeira_liga")])
+@pytest.mark.parametrize("lead_minutes", [300, 15])
+def test_fixed_bots_freeze_within_window_with_independent_stakes(db_session, experimental, code, lead_minutes):
+    from backend.app.db.models.publication import FixedStrategyCapture
+
+    db = db_session
+    now = datetime(2026, 12, 2, 18)
+    league = Competition(code=code, name="LaLiga", country="Spain")
+    home, away = Team(canonical_name="Home Early"), Team(canonical_name="Away Early")
+    db.add_all([league, home, away])
+    db.flush()
+    season = Season(competition_id=league.id, label="2026/27")
+    version = ModelVersion(name="test", version="early", market_family="goals", features=[],
+                           hyperparameters={}, metrics={}, dataset_version="test",
+                           training_end=now.date()-timedelta(days=1), created_at=now-timedelta(hours=1))
+    db.add_all([season, version])
+    db.flush()
+    fixture = Match(provider="test", provider_id="fixed-bots-early", competition_id=league.id,
+                    season_id=season.id, kickoff_utc=now+timedelta(minutes=lead_minutes), home_team_id=home.id,
+                    away_team_id=away.id, status="scheduled")
+    db.add(fixture)
+    db.flush()
+    db.add(Prediction(match_id=fixture.id, market="home_win", selection="home", model_version_id=version.id,
+                      created_at=now-timedelta(minutes=1), model_probability=.80, calibrated_probability=.70,
+                      fair_odds=1.25, confidence=.8, data_quality=.8, explanation={}, features_used={}))
+    quote = dict(match_id=fixture.id, bookmaker="Offer", market="match_result", selection="home", price=1.45,
+                 snapshot_type="pre_match", provider_updated_at=now-timedelta(minutes=5),
+                 fetched_at=now-timedelta(minutes=3), recorded_at=now-timedelta(minutes=2))
+    archived = MatchOddsHistory(**quote)
+    db.add(archived)
+    db.flush()
+    db.add(MatchOdds(**quote, history_quote_id=archived.id))
+    db.flush()
+
+    assert capture_strategy_due(db, fixture.kickoff_utc-timedelta(hours=5, minutes=1), experimental=experimental, fixed_bots=True) == 0
+    assert capture_strategy_due(db, fixture.kickoff_utc-timedelta(minutes=14), experimental=experimental, fixed_bots=True) == 0
+    assert capture_strategy_due(db, now, experimental=experimental, fixed_bots=True) == 1
+    assert capture_strategy_due(db, now+timedelta(minutes=5), experimental=experimental, fixed_bots=True) == 0
+    cut = db.get(FixedStrategyCapture, fixture.id)
+    assert fixture.kickoff_utc-cut.captured_at == timedelta(minutes=lead_minutes)
+    assert db.get(StrategyCapture, fixture.id) is None
+    assert set(cut.payload["decisions"]) == {"original:1.35-1.50", "corregida:1.35-1.50"}
+    assert capture_strategy_due(db, now+timedelta(minutes=12), experimental=experimental) == 1
+    fixture.status, fixture.home_goals, fixture.away_goals = "finished", 1, 0
+    db.flush()
+    report = strategy_report(db, "1.35-1.50", scope="all", fixed_bots=True)
+    assert report["stake_cents"] == 10000
+    assert report["strategies"]["original"]["profit_cents"] == 4500
+    assert report["strategies"]["corregida"]["profit_cents"] == 4500
+    assert strategy_report(db, scope="all")["strategies"]["original"]["profit_cents"] == 450
+    historical = strategy_report(db, "1.35-1.50", stake_cents=10000, scope="all")
+    assert historical["strategies"]["original"]["curve"][-1]["profit_cents"] == 4500
+    assert strategy_report(db)["stake_cents"] == 1000
+
+
+def test_period_uses_each_leagues_active_season_and_latest_closed_round(db_session):
+    from backend.app.services.strategy_shadow import _strategy_period_filter
+
+    db = db_session
+    home, away = Team(canonical_name="Period Home"), Team(canonical_name="Period Away")
+    db.add_all([home, away])
+    db.flush()
+    fixtures = {}
+    for code, labels in (("scope_period_split", ("2024/25", "2025/26")),
+                         ("scope_period_annual", ("2024", "2025"))):
+        league = Competition(code=code, name=code, country="Test")
+        db.add(league)
+        db.flush()
+        older, active = (Season(competition_id=league.id, label=label) for label in labels)
+        db.add_all([older, active])
+        db.flush()
+        for key, season, round_number, kickoff, status in (
+            ("older", older, 30, datetime(2024, 12, 1), "finished"),
+            ("previous", active, 4, datetime(2025, 9, 1), "finished"),
+            ("latest", active, 5, datetime(2025, 9, 7), "finished"),
+            ("partial", active, 6, datetime(2025, 9, 8), "finished"),
+            ("remaining", active, 6, datetime(2025, 9, 9), "scheduled"),
+        ):
+            fixture = Match(provider="test", provider_id=f"{code}:{key}", competition_id=league.id,
+                            season_id=season.id, matchday=round_number, kickoff_utc=kickoff,
+                            home_team_id=home.id, away_team_id=away.id, status=status,
+                            home_goals=1 if status == "finished" else None,
+                            away_goals=0 if status == "finished" else None)
+            db.add(fixture)
+            db.flush()
+            fixtures[code, key] = fixture.id
+
+    codes = {code for code, _ in fixtures}
+    base = db.query(Match.id)
+    assert {row.id for row in _strategy_period_filter(db, base, codes, "season")} == {
+        mid for (_, key), mid in fixtures.items() if key != "older"
+    }
+    assert {row.id for row in _strategy_period_filter(db, base, codes, "latest_round")} == {
+        mid for (_, key), mid in fixtures.items() if key == "latest"
+    }
+    assert {row.id for row in _strategy_period_filter(db, base, codes, "round", 6)} == {
+        mid for (_, key), mid in fixtures.items() if key in {"partial", "remaining"}
+    }
+
+
+def test_weekend_dates_use_madrid_and_include_monday():
+    from datetime import date, timezone
+
+    from backend.app.services.strategy_shadow import _weekend_dates
+
+    madrid, start, end = _weekend_dates(datetime(2026, 12, 1, 8, tzinfo=timezone.utc))
+    assert str(madrid) == "Europe/Madrid"
+    assert (start, end) == (date(2026, 11, 27), date(2026, 12, 1))

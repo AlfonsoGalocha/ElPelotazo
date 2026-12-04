@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated
 
-from pydantic import BaseModel, PlainSerializer
+from pydantic import BaseModel, PlainSerializer, computed_field
 
 
 def _serialize_as_utc(value: dt.datetime) -> str:
@@ -51,6 +51,15 @@ class CompetitionOut(BaseModel):
     enabled: bool | None = None
     priority: int | None = None
 
+    @computed_field
+    @property
+    def competition_scope(self) -> str:
+        from backend.app.normalization.competitions import EXPERIMENTAL_CATALOG, PRIMARY_COMPETITIONS
+
+        if self.code in EXPERIMENTAL_CATALOG:
+            return "experimental"
+        return "primary" if self.code in PRIMARY_COMPETITIONS else "other"
+
     model_config = {"from_attributes": True}
 
 
@@ -64,6 +73,9 @@ class MatchOut(BaseModel):
     home_goals: int | None
     away_goals: int | None
     matchday: int | None = None
+    round_name: str | None = None
+
+    has_pre_match_odds: bool | None = None
 
     model_config = {"from_attributes": True}
 
@@ -139,6 +151,7 @@ class RoundOut(BaseModel):
     """Jornada actual de una competicion (ver services/round_service.py)."""
 
     competition_code: str
+    round_name: str | None = None
     round: int | None
     round_start: UtcDatetime | None
     round_end: UtcDatetime | None
