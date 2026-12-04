@@ -276,6 +276,14 @@ class HistoricalInputs:
             self.predictions.update({key: found.get(key) for key in missing})
 
 
+def _historical_pick(row, strategy, market_scope):
+    cohorts = row.get("cohort_decisions")
+    if cohorts:
+        cohort = {"no_corners": "no_corners", "corners_only": "only_corners"}.get(market_scope, "all")
+        return cohorts[cohort].get(strategy)
+    return row["decisions"].get(strategy)
+
+
 def replay_historical(db, *, strategy, method, params, band="principal", market_scope="all",
                        initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CENTS, scope="primary", market=None,
                        competition=None, period=None, round_number=None, cohort="all", date_from=None, date_to=None,
@@ -285,9 +293,9 @@ def replay_historical(db, *, strategy, method, params, band="principal", market_
         band=band, competition=competition, scope=scope, market=market, date_from=date_from,
         date_to=date_to, cohort=cohort, period=period, round_number=round_number,
     )))
-    selected = [(row, row["decisions"][strategy]) for row in rows
-                if row["decisions"].get(strategy)
-                and _market_scope_matches(row["decisions"][strategy]["market"], market_scope)]
+    selected = [(row, decision) for row in rows
+                if (decision := _historical_pick(row, strategy, market_scope))
+                and _market_scope_matches(decision["market"], market_scope)]
 
     if method == "cai":
         missing = {decision["prediction_id"] for _, decision in selected
@@ -539,7 +547,7 @@ def _strategy_price_outcome_pairs(db, *, strategy, band="principal", market_scop
     for row in rows:
         if as_of_iso and row["capture"] > as_of_iso:
             continue
-        decision = row["decisions"].get(strategy)
+        decision = _historical_pick(row, strategy, market_scope)
         if not decision or not _market_scope_matches(decision["market"], market_scope):
             continue
         outcome = decision["outcome"]
@@ -736,6 +744,16 @@ def _get_or_create_ledger(db, insert, *, mode, bankroll_mode, strategy, band, ma
     ).one()
 
 
+def _capture_scopes(capture, strategy, band):
+    from backend.app.services.prematch import capture_choice
+
+    for scope in MARKET_SCOPES:
+        decision = capture_choice(capture.payload, strategy, band,
+                                  "only_corners" if scope == "corners_only" else scope)
+        if decision and _market_scope_matches(decision["market"], scope):
+            yield scope, decision
+
+
 def _capture_adaptive(db, insert, cutoff, due, already, *, realtime):
     for seed in cai.SEEDS + cai.V2_SEEDS:
         db.execute(insert(CapitalMethodConfig).values(
@@ -744,13 +762,10 @@ def _capture_adaptive(db, insert, cutoff, due, already, *, realtime):
     configs = db.query(CapitalMethodConfig).filter_by(method="cai", is_reference=True, retired_at=None).all()
     grouped = defaultdict(list)
     for capture, match in due:
-        for key, decision in capture.payload["decisions"].items():
-            if not decision:
-                continue
+        for key in capture.payload["decisions"]:
             strategy, band = key.split(":", 1)
-            for scope in MARKET_SCOPES:
-                if _market_scope_matches(decision["market"], scope):
-                    grouped[strategy, band, scope].append((capture, match, decision))
+            for scope, decision in _capture_scopes(capture, strategy, band):
+                grouped[strategy, band, scope].append((capture, match, decision))
     created = 0
     for (strategy, band, scope), rows in grouped.items():
         for config in configs:
@@ -788,7 +803,7 @@ def _capture_adaptive(db, insert, cutoff, due, already, *, realtime):
                 stake = sizes[match.id]
                 inserted = db.execute(insert(CapitalLabTicket).values(
                     mode="prospective", bankroll_mode="cumulative", strategy=strategy, band=band, market_scope=scope,
-                    strategy_schema_version=capture.payload.get("version", strategy_shadow.SCHEMA_VERSION),
+                    strategy_schema_version=capture.payload.get("selection_policy_version", strategy_shadow.SCHEMA_VERSION),
                     method_config_id=config.id, ledger_id=ledger.id, match_id=match.id,
                     strategy_capture_match_id=match.id, market=decision["market"], probability=decision["probability"],
                     price=decision["price"], bookmaker=decision.get("bookmaker"), decision_at=cutoff,
@@ -839,11 +854,7 @@ def capture_capital_lab_due(db, now=None, *, bankroll_modes=BANKROLL_MODES):
     for capture, match in due:
         for strategy in strategy_shadow.WEIGHTS:
             for band in strategy_shadow.BANDS:
-                decision = capture.payload["decisions"].get(f"{strategy}:{band}")
-                if not decision:
-                    continue
-                applicable_scopes = [s for s in MARKET_SCOPES if _market_scope_matches(decision["market"], s)]
-                for scope in applicable_scopes:
+                for scope, decision in _capture_scopes(capture, strategy, band):
                     for config in list(configs.values()) + custom_configs:
                         for bankroll_mode in bankroll_modes:
                             if config.is_reference and bankroll_mode == "cumulative":
@@ -873,7 +884,7 @@ def capture_capital_lab_due(db, now=None, *, bankroll_modes=BANKROLL_MODES):
                                             reliability_cache=reliability_cache)
                             db.execute(insert(CapitalLabTicket).values(
                                 mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy,
-                                strategy_schema_version=strategy_shadow.SCHEMA_VERSION, band=band,
+                                strategy_schema_version=capture.payload.get("selection_policy_version", strategy_shadow.SCHEMA_VERSION), band=band,
                                 market_scope=scope, method_config_id=config.id, ledger_id=ledger.id,
                                 match_id=match.id, strategy_capture_match_id=match.id, market=decision["market"],
                                 probability=decision["probability"], price=decision["price"],

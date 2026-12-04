@@ -139,8 +139,7 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
   return <main className="lab-shell capital-shell">
     <header className="lab-hero"><Link href="/opportunity-performance/strategies" className="lab-breadcrumb">Laboratorio de estrategias ↗</Link>
       <div className="lab-heading"><span className="lab-flask"><PiggyBank aria-hidden/></span><div>
-        <h1>Laboratorio de capital</h1><p>Simulación y evolución del capital virtual.</p>
-        <Link className="lab-breadcrumb" href="/pre-match">Simular protocolos prepartido ↗</Link></div></div></header>
+        <h1>Laboratorio de capital</h1><p>Simulación y evolución del capital virtual.</p></div></div></header>
     <nav className="capital-main-nav" aria-label="Vistas de Capital">
       <Link href={url({...search,tab:undefined})} prefetch={false} aria-current={overview && !rankingOnly ? "page" : undefined}><BarChart3 size={17} aria-hidden/> Comparativa</Link>
       <Link href={url({...search,tab:undefined})+"&tab=ranking"} prefetch={false} aria-current={rankingOnly ? "page" : undefined}>Clasificación</Link>

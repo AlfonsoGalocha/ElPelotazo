@@ -38,7 +38,6 @@ export const MARKET_SCOPE_LABELS: Record<string, string> = {
 };
 
 export type BotConfig = {
-  temporal_protocol?: string; temporal_version?: string | null;
   id: number; version: number; name: string; description: string | null; family: string; strategy: string;
   band: string; capital_method: string; capital_method_params: Record<string, unknown>;
   initial_capital_cents: number; competition_scope: string; competition_codes: string[] | null;
@@ -83,7 +82,6 @@ export const ARENA_SORT_LABELS: Record<string, string> = {
   simulated_loss_probability: "Probabilidad simulada de pérdida", consistency: "Consistencia entre jornadas",
 };
 export type ArenaRow = {
-  temporal_protocol?: string; temporal_version?: string | null;
   bot_id: number; name: string; strategy: string; band: string; capital_method: string; market_scope: string;
   competition_scope: string; experimental_group: string | null; status: string; period: string;
   period_start: string; settled_count: number; net_profit_cents: number; final_capital_cents: number;
@@ -111,7 +109,6 @@ export const SUPERVISOR_STATE_TONE: Record<string, string> = {
   archivado: "text-slate-500",
 };
 export type SupervisorRow = {
-  temporal_protocol?: string; temporal_version?: string | null;
   bot_id: number; name: string; strategy: string; band: string; capital_method: string; market_scope: string;
   status: string; run_at: string; state: string; n: number | null; z_full: number | null;
   z_out_of_sample: number | null; z_required_candidate?: number; z_required_elite?: number;

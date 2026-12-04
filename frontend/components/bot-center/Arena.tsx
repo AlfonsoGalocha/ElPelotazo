@@ -1,6 +1,5 @@
 "use client";
 
-import {protocols} from "@/app/pre-match/states";
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {useEffect,useState} from "react";
@@ -47,7 +46,7 @@ function ComparisonPanel({result}:{result:Comparison}) {
       </label>
       <dl aria-live="polite">
         {result.rows.map(row => <div key={row.bot_id}><dt><Link href={botUrl(row.bot_id)} prefetch={false}>
-          #{row.bot_id} · {row.name}</Link>{row.temporal_protocol && <small className="block text-slate-400">{protocols[row.temporal_protocol]}</small>}</dt><dd>{metric[1](row)}</dd></div>)}
+          #{row.bot_id} · {row.name}</Link></dt><dd>{metric[1](row)}</dd></div>)}
       </dl>
     </div>
     <div className="bot-comparison-desktop overflow-x-auto"><ResponsiveTable mode="matrix" className="w-full text-sm"><thead><tr>
@@ -114,7 +113,7 @@ export default function Arena({page, query, catalog}: {page:ArenaPage|null; quer
             <td><label className="mr-2 inline-flex items-center gap-1">
               <input aria-label={"Comparar "+row.name} type="checkbox" checked={picked.some(p=>p.id===row.bot_id)}
                 disabled={picked.length>=4 && !picked.some(p=>p.id===row.bot_id)} onChange={()=>toggle(row)}/>
-            </label><Link className="font-medium text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link>{row.temporal_protocol && <small className="block text-slate-400">{protocols[row.temporal_protocol]}</small>}</td>
+            </label><Link className="font-medium text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link></td>
             <td data-label="Estrategia y rango">{STRATEGY_LABELS[row.strategy] ?? row.strategy}<br/>{BAND_LABELS[row.band] ?? row.band}</td>
             <td data-label="Método" className="!whitespace-normal">{capitalLabel(row.capital_method,row.capital_params,catalog)}</td>
             <td data-label="Aciertos / fallos">{row.wins} / {row.losses}</td>

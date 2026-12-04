@@ -121,7 +121,7 @@ def choose(candidates, strategy, band, minimum):
 
 
 def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, fixed_bots=False, preview_decisions=False,
-                         preview_candidates=False, origin_max_age_minutes=None):
+                         preview_candidates=False):
     from backend.app.services.model_service import load_model_artifact
     from backend.app.services.prediction_service import (
         ALL_MARKET_TO_ODDS_LOOKUP as lookup, _market_line_and_selection, score_api_candidate, score_champions_candidate, shadow_result_forecasts,
@@ -234,9 +234,7 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         } if candidate_only else corrected_forecasts(correction_input, marginals, t))
         quotes = [q for q in match.odds if q.snapshot_type == "pre_match" and not is_excluded_bookmaker(q.bookmaker)
                   and math.isfinite(q.price) and q.price > 1
-                  and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age
-                  and (origin_max_age_minutes is None or
-                       cutoff - q.provider_updated_at <= dt.timedelta(minutes=origin_max_age_minutes))]
+                  and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age]
         candidates = []
         # Capa de control de calidad (incidencia 2026-12-01, partido 30243):
         # antes de este punto, esta captura NUNCA consultaba `anomaly.py`
@@ -288,7 +286,10 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                                          "calibration_source": getattr(p, "calibration_source", None)},
                 })
         if preview_candidates and not preview_decisions:
-            previews[match.id] = {"candidate_rows": candidates}
+            previews[match.id] = {"candidate_rows": candidates, "predictions": len(predictions),
+                                  "blocked_markets": sorted(blocked_markets),
+                                  "reason": "no_prediction" if not predictions else
+                                  "no_valid_quotes" if not candidates else "no_eligible_market"}
             continue
         common = {}
         for row in sorted(candidates, key=lambda r: (-r["price"], r["quote_id"])):
@@ -473,6 +474,8 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
                     strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False):
+    from backend.app.services.prematch import capture_choice, cohort_key, policy, upcoming_provisionals
+
     capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
     stake_cents = stake_cents if stake_cents is not None else FIXED_STAKE_CENTS if fixed_bots else 1000
     query = db.query(capture_model, Match, observed_corner_total()).join(
@@ -574,14 +577,23 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             fixture.update(season=seasons.get(match.season_id), round=match.round_name or match.matchday)
         tickets = {}
         for name in strategies:
-            row = capture.payload["decisions"].get(f"{name}:{band}")
+            row = capture_choice(capture.payload, name, band, market)
             if row and not market_in_variant(row["market"], market):
                 row = None
             tickets[name] = {**fixture, **row, "outcome": outcome(row["market"])} if row else None
             if row:
                 decisions[name].append(tickets[name])
+        if capital_history and capture.payload.get("cohort_decisions"):
+            fixture["cohort_decisions"] = {}
+            for variant in ("all", "no_corners", "only_corners"):
+                fixture["cohort_decisions"][variant] = {}
+                for name in strategies:
+                    pick = capture_choice(capture.payload, name, band, variant)
+                    if pick and market_in_variant(pick["market"], market):
+                        fixture["cohort_decisions"][variant][name] = {**pick, "outcome": outcome(pick["market"])}
         history.append({**fixture, "decisions": tickets, "decision_reasons": {
-            name: capture.payload.get("decision_reasons", {}).get(f"{name}:{band}") for name in strategies
+            name: (capture.payload.get("cohort_reasons", {}).get(f"{name}:{band}:{cohort_key(market)}")
+                   or capture.payload.get("decision_reasons", {}).get(f"{name}:{band}")) for name in strategies
         }, "bot_observation": capture.payload.get("bot_observation")})
         for row in (() if view in ("export", "home", "consensus", "capital_history") else capture.payload["common"]):
             if not market_in_variant(row["market"], market):
@@ -634,6 +646,25 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
 
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     upcoming = [row for row in history if dt.datetime.fromisoformat(row["kickoff"].rstrip("Z")) > now]
+    if view in ("results", "upcoming") and not fixed_bots and cohort != "baseline":
+        config = policy()
+        future = db.query(Match).join(Competition).options(joinedload(Match.home_team), joinedload(Match.away_team),
+             joinedload(Match.competition)).filter(Competition.code.in_(visible), Match.status == "scheduled",
+             Match.kickoff_utc > now, Match.kickoff_utc <= now + dt.timedelta(minutes=config["open_minutes"]),
+             ~Match.id.in_(db.query(StrategyCapture.match_id)))
+        if date_from:
+            future = future.filter(Match.kickoff_utc >= date_from)
+        if date_to:
+            future = future.filter(Match.kickoff_utc < date_to + dt.timedelta(days=1))
+        if period in ("season", "latest_round", "round", "weekend", "last_7_days", "last_30_days"):
+            future = _strategy_period_filter(db, future, visible, period, round_number)
+        matches = future.all()
+        live = upcoming_provisionals(db, matches, band, market, strategies, now)
+        for match in matches:
+            if match.id in live:
+                upcoming.append({**live[match.id], "match_id": match.id,
+                     "match": f"{match.home_team.canonical_name} – {match.away_team.canonical_name}",
+                     "kickoff": match.kickoff_utc.isoformat() + "Z", "league": match.competition.code})
     period_summary = None
     if period_fixtures is not None:
         stored = {match.id for _, match, _ in captures}

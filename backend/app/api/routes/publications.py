@@ -284,7 +284,7 @@ def strategies(
     round_number: int | None = Query(None, ge=1, le=150),
     market: str | None = None, strategy: str | None = None,
     date_from: date | None = None, date_to: date | None = None,
-    view: Literal["results", "comparison", "evolution", "markets", "calibration", "ranking", "export"] | None = None,
+    view: Literal["results", "upcoming", "comparison", "evolution", "markets", "calibration", "ranking", "export"] | None = None,
     focus: str | None = None,
     history_search: str = Query("", max_length=120),
     history_market: str | None = Query(None, max_length=100),

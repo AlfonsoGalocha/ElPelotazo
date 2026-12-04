@@ -125,7 +125,7 @@ def _scenario_inputs(inputs, by_band, start, cutoff, market_scope, accumulated):
         for strategy in shadow.WEIGHTS:
             selected = []
             for row in rows:
-                d = row["decisions"].get(strategy)
+                d = lab._historical_pick(row, strategy, market_scope)
                 capture = _stamp(row["capture"])
                 if not d or capture >= cutoff or not lab._market_scope_matches(d["market"], market_scope):
                     continue

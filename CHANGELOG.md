@@ -2,10 +2,9 @@
 
 ## En desarrollo — v4.1
 
-- Evaluación prepartido de 12 h a 3 h 30 min, conservación de cuotas y registro inmutable por estrategia, rango y cohorte.
-- Protocolos separados de control, captura anticipada, selección dinámica y mejor cuota histórica teórica. Replays, piloto virtual y evolución en Hoy.
-- [Política temporal, operación y rollback](docs/PREMATCH-V41.md).
-
+- Evaluación provisional desde doce horas antes y confirmación cinco horas antes del inicio. Hoy muestra una sola tarjeta con el consenso de las ocho estrategias.
+- Conservación de la mejor cuota observada y uso de la cuota vigente para las decisiones definitivas.
+- [Política temporal y operación](docs/PREMATCH-V41.md).
 
 ## v4.0.0
 

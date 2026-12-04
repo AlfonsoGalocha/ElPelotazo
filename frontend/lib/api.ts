@@ -726,7 +726,7 @@ export type ShadowReport = {
   upcoming?: ShadowReport["history"];
   stake_cents?: number;
   history: {
-    match_id: number; match: string; capture: string; kickoff?: string; league?: string;
+    match_id: number; match: string; capture: string; kickoff?: string; league?: string; provisional?: boolean;
     decision_reasons: Record<string, string | null>;
     decisions: Record<string, {
       market: string; price: number; bookmaker: string; probability: number;

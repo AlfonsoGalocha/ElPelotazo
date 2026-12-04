@@ -61,7 +61,7 @@ export function reportQuery(search: Search, view: View | "export", focus: string
     history_search: search.history_search, history_market: search.history_market, history_outcome: search.history_outcome,
     history_sort: search.history_sort, history_direction: search.history_direction,
     history_page: search.history_page, history_size: search.history_size, history_preview: view === "results" ? "true" : undefined,
-    focus, view: view === "upcoming" || view === "consensus" ? "comparison" : view === "history" ? "results" : view};
+    focus, view: view === "consensus" ? "comparison" : view === "history" ? "results" : view};
   return {query: new URLSearchParams(Object.entries(values).filter((entry): entry is [string, string] =>
     typeof entry[1] === "string" && entry[1] !== "")), period};
 }

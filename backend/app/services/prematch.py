@@ -1,18 +1,22 @@
-"""Shared prospective observations. Temporal protocols never rewrite legacy captures."""
+"""Provisional pre-match observations and the definitive strategy capture."""
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import product
 import json
 
-from sqlalchemy import and_, exists, func, or_, select, text, tuple_
+from sqlalchemy import func, select, text, tuple_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from backend.app.config.settings import get_settings
-from backend.app.db.models.matches import Match, MatchOdds
-from backend.app.db.models.publication import PrematchEvent
+from backend.app.db.models.core import Competition
+from backend.app.db.models.matches import Match
+from backend.app.db.models.publication import PrematchEvent, StrategyCapture
+from backend.app.normalization.competitions import competition_scope_codes
 from backend.app.services.strategy_consensus import market_in_variant
-from backend.app.services.strategy_shadow import BANDS, WEIGHTS, capture_strategy_due, choose
+from backend.app.services.strategy_shadow import BANDS, SCHEMA_VERSION, WEIGHTS, capture_strategy_due, choose, in_band
 
-PROTOCOLS = ("original_5h", "early_12h", "dynamic_12h_3h30", "historical_best")
 COHORTS = ("all", "no_corners", "only_corners")
 
 
@@ -23,14 +27,16 @@ def utcnow():
 def policy(settings=None):
     settings = settings or get_settings()
     values = dict(open_minutes=settings.prematch_open_minutes, close_minutes=settings.prematch_close_minutes,
-                  origin_minutes=settings.prematch_origin_minutes, freshness_minutes=settings.prematch_close_fresh_minutes,
+                  freshness_minutes=settings.prematch_close_fresh_minutes,
                   margin=settings.prematch_switch_margin, cooldown_minutes=settings.prematch_switch_cooldown_minutes,
                   minimum=settings.shadow_min_probability,
                   confirmation_minutes=settings.max_odds_age_minutes or settings.opportunity_max_odds_age_minutes)
     if values["open_minutes"] <= values["close_minutes"]:
         raise ValueError("La apertura prepartido debe ser anterior al cierre")
+    if values["freshness_minutes"] >= values["close_minutes"]:
+        raise ValueError("El margen del scheduler debe terminar antes del inicio")
     version = sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
-    return {**values, "version": f"prematch-v1-{version}"}
+    return {**values, "version": f"prematch-one-{version}"}
 
 
 def bounds(kickoff, config):
@@ -126,25 +132,6 @@ def evaluate(rows, previous, now, config):
     return result
 
 
-def freeze(states, last_observed, deadline, config, *, recorded=None, live_ids=None):
-    result = {}
-    fresh = last_observed and timedelta(0) <= deadline - last_observed <= timedelta(minutes=config["freshness_minutes"])
-    recorded = recorded or deadline
-    fresh = fresh and deadline <= recorded <= deadline + timedelta(minutes=config["freshness_minutes"])
-    for key, state in states.items():
-        current = state["preferred"]
-        valid = fresh and current and (live_ids is None or current["quote_id"] in live_ids) and all(
-            timedelta(0) <= deadline - datetime.fromisoformat(current[field]) <= timedelta(minutes=config[limit])
-            for field, limit in (("origin_at", "origin_minutes"), ("fetched_at", "confirmation_minutes"))
-        )
-        execution = {**current, "effective_at": deadline.isoformat(),
-                     "observed_at": last_observed.isoformat(), "recorded_at_execution": recorded.isoformat()} if valid else None
-        result[key] = {**state, "state": "frozen" if execution else "no_selection",
-                       "reason": "closed" if execution else "no_verifiable_quote_at_close",
-                       "execution": execution}
-    return result
-
-
 def latest_events(db, epochs, config):
     if not epochs:
         return {}
@@ -160,90 +147,123 @@ def latest_events(db, epochs, config):
     return {(event.match_id, event.scheduled_kickoff): event for event in events}
 
 
-def run(db, now=None):
+def _pick(state, rows):
+    if not state or not state["preferred"]:
+        return None
+    return {**rows[state["candidate"]], **state["preferred"], "best_observed_quote": state["best"]}
+
+
+def _capture_payload(match, config, states, rows, preview):
+    picks = {key: _pick(state, rows) for key, state in states.items()}
+    legacy = {key.removesuffix(":all"): pick for key, pick in picks.items() if key.endswith(":all")}
+    reasons = {key: "selected" if pick else preview["reason"] if preview["reason"] != "captured"
+               else "no_eligible_market" for key, pick in picks.items()}
+    common = {}
+    for row in sorted(rows, key=lambda row: (-row["price"], row["quote_id"])):
+        if row["reference"] and in_band(row["price"], "principal"):
+            common.setdefault(row["market"], row)
+    return {"version": SCHEMA_VERSION, "selection_policy_version": config["version"],
+            "scheduled_kickoff": match.kickoff_utc.isoformat(), "bands": BANDS,
+            "minimum": config["minimum"], "max_age_minutes": config["confirmation_minutes"],
+            "universe": preview["predictions"], "candidate_count": len(rows),
+            "reason": "captured" if any(picks.values()) else preview["reason"],
+            "blocked_by_quality_gate": preview["blocked_markets"], "common": list(common.values()),
+            "decisions": legacy, "cohort_decisions": picks, "cohort_reasons": reasons,
+            "decision_reasons": {key.removesuffix(":all"): reason for key, reason in reasons.items()
+                                 if key.endswith(":all")}}
+
+
+def run(db, now=None, *, experimental=False):
+    """Update provisional observations and write only timely confirmations to StrategyCapture."""
     config = policy()
-    production = now is None
+    supplied_time = now
     now = now or utcnow()
-    if db.get_bind().dialect.name == "postgresql":
-        if not db.scalar(text("SELECT pg_try_advisory_xact_lock(42104, 1)")):
-            return 0
+    postgres = db.get_bind().dialect.name == "postgresql"
+    if postgres and not db.scalar(text("SELECT pg_try_advisory_xact_lock(42104, 1)")):
+        return 0
     open_lead = timedelta(minutes=config["open_minutes"])
     close_lead = timedelta(minutes=config["close_minutes"])
-    previous_evaluation = exists(select(PrematchEvent.match_id).where(
-        PrematchEvent.match_id == Match.id, PrematchEvent.scheduled_kickoff == Match.kickoff_utc,
-        PrematchEvent.version == config["version"], PrematchEvent.kind == "evaluation",
-    ))
-    matches = db.execute(select(Match.id, Match.kickoff_utc, Match.status).where(
-        Match.kickoff_utc <= now + open_lead,
-        or_(and_(Match.kickoff_utc > now, Match.status == "scheduled"),
-            and_(Match.kickoff_utc > now - timedelta(days=2), previous_evaluation)),
-    )).all()
-    rescheduled = db.execute(select(PrematchEvent.match_id, PrematchEvent.scheduled_kickoff).join(
-        Match, Match.id == PrematchEvent.match_id,
-    ).where(PrematchEvent.version == config["version"], PrematchEvent.kind == "evaluation",
-            PrematchEvent.scheduled_kickoff != Match.kickoff_utc,
-            PrematchEvent.scheduled_kickoff >= now - timedelta(days=2)).distinct()).all()
-    latest = latest_events(db, [(match.id, match.kickoff_utc) for match in matches] + rescheduled, config)
-    ids = []
-    eligible = []
-    for match in matches:
-        previous = latest.get((match.id, match.kickoff_utc))
-        if previous and (previous.kind != "evaluation" or previous.observed_at >= now):
-            continue
-        if match.status != "scheduled" and not previous:
-            continue
-        if match.status == "scheduled" and now <= match.kickoff_utc - close_lead:
-            ids.append(match.id)
-        eligible.append((match, previous))
-    candidates = {}
-    if ids:
-        for experimental in (False, True):
-            candidates.update(capture_strategy_due(db, now, experimental=experimental,
-                preview_match_ids=ids, preview_candidates=True, origin_max_age_minutes=config["origin_minutes"]))
-    recorded = utcnow() if production else now
-    closing_ids = [match.id for match, previous in eligible if previous and recorded >= match.kickoff_utc - close_lead]
-    current_ids = set(db.scalars(select(MatchOdds.history_quote_id).where(
-        MatchOdds.match_id.in_(closing_ids), MatchOdds.snapshot_type == "pre_match"))) if closing_ids else set()
+    grace = timedelta(minutes=config["freshness_minutes"])
+    matches = db.execute(select(Match.id, Match.kickoff_utc).join(Competition).where(
+        Competition.code.in_(competition_scope_codes("experimental" if experimental else "primary")),
+        Match.status == "scheduled", Match.kickoff_utc.between(now + close_lead - grace, now + open_lead),
+        ~Match.id.in_(select(StrategyCapture.match_id)))).all()
+    latest = latest_events(db, [(match.id, match.kickoff_utc) for match in matches], config)
+    due = [match for match in matches if (match.id, match.kickoff_utc) not in latest or
+           latest[match.id, match.kickoff_utc].observed_at < now]
+    if not due:
+        return 0
+    cutoffs = {match.id: min(now, bounds(match.kickoff_utc, config)[1]) for match in due}
+    groups = defaultdict(list)
+    for match_id, cutoff in cutoffs.items():
+        groups[cutoff].append(match_id)
+    previews = {}
+    for cutoff, match_ids in groups.items():
+        previews.update(capture_strategy_due(db, cutoff, experimental=experimental,
+                                            preview_match_ids=match_ids, preview_candidates=True))
+    recorded = supplied_time or utcnow()
     count = 0
-    for match, previous in eligible:
-        if match.id not in candidates and not previous:
+    for match in due:
+        preview = previews.get(match.id)
+        if preview is None:
             continue
-        deadline = match.kickoff_utc - close_lead
-        history = previous.payload["states"] if previous else {}
-        rows = candidates.get(match.id, {}).get("candidate_rows", [])
-        kind = "evaluation"
-        if match.status in ("cancelled", "postponed"):
-            states = {}
-            rows = []
-            kind = "cancelled"
-        elif recorded >= deadline:
-            kind = "close"
-            if recorded == deadline and match.id in candidates:
-                history = evaluate(rows, history, now, config)
-                states = freeze(history, now, deadline, config)
-            else:
-                rows = []
-                states = freeze(history, previous.observed_at if previous else None, deadline, config, recorded=recorded, live_ids=current_ids)
-        else:
-            if not rows and previous and not previous.payload["candidates"]:
+        _, deadline = bounds(match.kickoff_utc, config)
+        if recorded > deadline + grace:
+            continue
+        previous = latest.get((match.id, match.kickoff_utc))
+        rows = preview["candidate_rows"]
+        final = now >= deadline
+        if not final and previous and not rows and not previous.payload["candidates"]:
+            continue
+        evaluated_at = cutoffs[match.id]
+        states = evaluate(rows, previous.payload["states"] if previous else {}, evaluated_at, config)
+        if final:
+            payload = _capture_payload(match, config, states, rows, preview)
+            insert = pg_insert if postgres else sqlite_insert
+            written = db.scalar(insert(StrategyCapture).values(match_id=match.id, captured_at=recorded,
+                payload=payload).on_conflict_do_nothing(index_elements=["match_id"]).returning(StrategyCapture.match_id))
+            if written is None:
                 continue
-            states = evaluate(rows, history, now, config)
-        if previous and previous.observed_at >= recorded:
-            continue
+            count += 1
         db.add(PrematchEvent(match_id=match.id, scheduled_kickoff=match.kickoff_utc,
-                             version=config["version"], observed_at=recorded, kind=kind,
+                             version=config["version"], observed_at=recorded, kind="close" if final else "evaluation",
                              payload={"config": config, "states": states, "candidates": rows,
-                                      "evaluated_at": now.isoformat(), "deadline": deadline.isoformat()}))
-        count += 1
-    for match_id, kickoff in rescheduled:
-        previous = latest[match_id, kickoff]
-        if previous.kind != "evaluation" or previous.observed_at >= recorded:
-            continue
-        db.add(PrematchEvent(match_id=match_id, scheduled_kickoff=kickoff, version=config["version"],
-                             observed_at=recorded, kind="cancelled",
-                             payload={"config": config, "states": {}, "candidates": [],
-                                      "evaluated_at": now.isoformat(),
-                                      "deadline": bounds(kickoff, config)[1].isoformat(),
-                                      "reason": "kickoff_changed"}))
-        count += 1
+                                      "evaluated_at": evaluated_at.isoformat(), "deadline": deadline.isoformat(),
+                                      "reason": preview["reason"]}))
     return count
+
+
+def cohort_key(market):
+    return market if market in COHORTS else "all"
+
+
+def capture_choice(payload, strategy, band, market=None):
+    key = f"{strategy}:{band}"
+    if "cohort_decisions" in payload:
+        return payload["cohort_decisions"].get(f"{key}:{cohort_key(market)}")
+    return payload["decisions"].get(key)
+
+
+def upcoming_provisionals(db, matches, band, market, strategies, now):
+    config = policy()
+    scheduled = [match for match in matches if match.status == "scheduled"
+                 and bounds(match.kickoff_utc, config)[0] <= now < bounds(match.kickoff_utc, config)[1]]
+    events = latest_events(db, [(match.id, match.kickoff_utc) for match in scheduled], config)
+    result = {}
+    for match in scheduled:
+        event = events.get((match.id, match.kickoff_utc))
+        if not event or event.kind != "evaluation":
+            continue
+        picks = {}
+        for strategy in strategies:
+            state = event.payload["states"].get(f"{strategy}:{band}:{cohort_key(market)}")
+            pick = _pick(state, event.payload["candidates"])
+            if pick and market_in_variant(pick["market"], None if market == "all" else market):
+                age = now - datetime.fromisoformat(pick["fetched_at"])
+                if age <= timedelta(minutes=config["confirmation_minutes"]):
+                    picks[strategy] = pick
+        result[match.id] = dict(decisions=picks, decision_reasons={
+            strategy: "selected" if strategy in picks else event.payload["reason"]
+            for strategy in strategies
+        }, capture=event.observed_at.isoformat() + "Z", provisional=True)
+    return result

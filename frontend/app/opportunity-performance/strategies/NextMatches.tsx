@@ -1,3 +1,5 @@
+import PrematchStatus from "@/components/PrematchStatus";
+import PrematchRefresh from "@/components/PrematchRefresh";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import type {ShadowOperations, ShadowReport} from "@/lib/api";
@@ -27,22 +29,23 @@ export default function NextMatches({operations, captured, names, search, recent
     belongs(row.league) && Date.parse(row.kickoff) > now &&
     (!search.date_from || row.kickoff.slice(0, 10) >= search.date_from) &&
     (!search.date_to || row.kickoff.slice(0, 10) <= search.date_to));
-  type Row = {id: number; match: string; kickoff: string; league: string; opens: string; cut?: ShadowReport["history"][number]};
+  type Row = {id: number; match: string; kickoff: string; league: string; opens?: string; cut?: ShadowReport["history"][number]};
   const rows = new Map<number, Row>(scopeRows.map(row => [row.match_id, {
     id: row.match_id, match: row.match, kickoff: row.kickoff, league: row.league, opens: row.window_opens,
   }]));
   for (const row of captured) {
     if (!row.kickoff || Date.parse(row.kickoff) <= now) continue;
     rows.set(row.match_id, {id: row.match_id, match: row.match, kickoff: row.kickoff, league: row.league ?? "",
-      opens: new Date(Date.parse(row.kickoff) - 5 * 3600000).toISOString(), cut: row});
+      opens: rows.get(row.match_id)?.opens, cut: row});
   }
   const matches = [...rows.values()].sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff) || a.id - b.id);
   const size = 10;
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(pages, Math.max(1, Number.parseInt(search.upcoming_page ?? "1", 10) || 1));
   return <section className={panel} aria-labelledby="next-lab-matches">
+    {matches.some(row => !row.cut || row.cut.provisional) && <PrematchRefresh/>}
     <h3 id="next-lab-matches" className="font-semibold">Decisiones prepartido por estrategia</h3>
-    <p className="my-2 text-sm text-slate-400">La ventana abre 5 horas antes del inicio. Pulsa una selección confirmada para ver los datos de su corte. Horas de Madrid.</p>
+    <p className="my-2 text-sm text-slate-400">Las selecciones provisionales se actualizan hasta su confirmación. Horas de Madrid.</p>
     {matches.length ? <>
       <div className="max-h-[520px] overflow-auto rounded-lg border border-surface-border" tabIndex={0} role="region" aria-label="Calendario de decisiones">
         <ResponsiveTable className="w-full min-w-[1100px] text-left text-xs">
@@ -54,8 +57,8 @@ export default function NextMatches({operations, captured, names, search, recent
             <th scope="row" className="px-3 py-2 font-normal">
               <Link href={`/matches/${row.id}`} prefetch={false} className="font-medium hover:text-accent">{row.match}</Link>
               <div className="text-slate-400">{names[row.league] ?? row.league}</div>
-              <div>Inicio {formatMatchDateTime(row.kickoff)}</div><div>Abre {formatMatchDateTime(row.opens)}</div>
-              {row.cut && <div className="text-slate-400">Corte {formatMatchDateTime(row.cut.capture)}</div>}
+              <div>Inicio {formatMatchDateTime(row.kickoff)}</div>{row.opens && <div>Abre {formatMatchDateTime(row.opens)}</div>}
+              {row.cut && <div className="text-slate-400">{row.cut.provisional ? "Evaluación" : "Corte"} {formatMatchDateTime(row.cut.capture)}</div>}
             </th>
             {row.cut ? Object.keys(labels).map(key => {
               const pick = row.cut?.decisions[key];
@@ -63,8 +66,8 @@ export default function NextMatches({operations, captured, names, search, recent
               const mix = key.split("_").slice(1);
               return <td key={key} className="px-2 py-2">
                 <details>
-                  <summary className="cursor-pointer font-medium text-emerald-400">
-                    {MARKET_DISPLAY_NAMES[pick.market] ?? pick.market} · {number(pick.price, 2)}
+                  <summary className="cursor-pointer font-medium">
+                    {MARKET_DISPLAY_NAMES[pick.market] ?? pick.market} · {number(pick.price, 2)} <PrematchStatus provisional={!!row.cut?.provisional}/>
                   </summary>
                   <div className="mt-2 space-y-1 text-slate-300">
                     <p>{pick.bookmaker} · Prob. {rate(pick.probability)} · EV {rate(pick.ev)}</p>
@@ -74,7 +77,7 @@ export default function NextMatches({operations, captured, names, search, recent
                   </div>
                 </details>
               </td>;
-            }) : <td colSpan={8} className="px-2 py-2 text-amber-300">{Date.parse(row.opens) <= now ? "Ventana abierta · esperando corte para las ocho estrategias" : "Ventana por abrir"}</td>}
+            }) : <td colSpan={8} className="px-2 py-2 text-amber-300">{row.opens && Date.parse(row.opens) <= now ? "Ventana abierta · en evaluación" : "Ventana por abrir"}</td>}
           </tr>)}</tbody>
         </ResponsiveTable>
       </div>

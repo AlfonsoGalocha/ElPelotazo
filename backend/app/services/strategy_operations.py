@@ -10,8 +10,9 @@ from backend.app.db.models.matches import Match, MatchOdds
 from backend.app.db.models.modeling import ModelVersion, Prediction
 from backend.app.db.models.publication import StrategyCapture, StrategyScan
 from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS
+from backend.app.services.prematch import bounds, policy, run
 from backend.app.services.strategy_shadow import (
-    STRATEGY_CAPTURE_LEAD, LEAGUES, capture_strategy_due, strategy_report,
+    LEAGUES, strategy_report,
 )
 
 # First observed deployment with the capture job, from the Docker start record.
@@ -28,7 +29,7 @@ def run_strategy_scan(*, experimental=False):
     started = utc_now()
     try:
         with session_scope() as db:
-            count = capture_strategy_due(db, experimental=True) if experimental else capture_strategy_due(db)
+            count = run(db, experimental=experimental)
             db.add(StrategyScan(started_at=started, finished_at=utc_now(), ok=True, captures=count, competition_scope=scope))
         return count
     except Exception as exc:
@@ -88,13 +89,14 @@ def operations_report(db, now=None, *, scope="primary"):
         ))).scalar()
         fixture_since = max(since, first_model or now)
 
+    config = policy()
     future, missed, captured = [], [], []
     for match, capture in db.query(Match, StrategyCapture).join(Competition).outerjoin(
         StrategyCapture, StrategyCapture.match_id == Match.id,
     ).filter(Competition.code.in_(leagues), Match.status.in_(("scheduled", "finished")),
              Match.kickoff_utc >= fixture_since, Match.kickoff_utc <= now + dt.timedelta(days=7)).order_by(
                  Match.kickoff_utc, Match.id):
-        window = match.kickoff_utc - STRATEGY_CAPTURE_LEAD
+        window, _ = bounds(match.kickoff_utc, config)
         row = dict(match_id=match.id, match=f"{match.home_team.canonical_name} – {match.away_team.canonical_name}",
                    league=match.competition.code, kickoff=_iso(match.kickoff_utc), window_opens=_iso(window))
         if capture:

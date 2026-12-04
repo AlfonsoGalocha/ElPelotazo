@@ -1,3 +1,5 @@
+import PrematchStatus from "@/components/PrematchStatus";
+import PrematchRefresh from "@/components/PrematchRefresh";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Coins, Flag, Flame, FlaskConical, Layers3, Target, TrendingUp} from "lucide-react";
@@ -82,6 +84,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
     <Summary stats={stats} focus={focus}/>
     <div className="lab-panels">
       <section className="lab-panel">
+        <PrematchRefresh/>
         <h2><CalendarDays aria-hidden/>Próximas selecciones ({upcoming.length})</h2>
         {picks.length ? <ul className="lab-picks">{picks.map(row => {
           const pick = row.decisions[focus]!;
@@ -91,12 +94,12 @@ export default async function ResultsOverview({report, stats, focus, search, com
             <div className="lab-league"><CompetitionBadge name={competition?.name ?? row.league ?? ""} country={competition?.country}/>
               <time dateTime={row.kickoff}>{shortDate(row.kickoff!)}</time></div>
             <div className="lab-match"><Crests teams={teamsFor(match)}/><div><strong>{row.match}</strong>
-              <span>{market(pick.market)}</span><small>{match?.status === "live" ? "En directo · corte guardado" : "Corte confirmado"}</small></div></div>
+              <span>{market(pick.market)} <PrematchStatus provisional={!!row.provisional}/></span></div></div>
             <dl className="lab-pick-prices"><div><dt>Prob.</dt><dd>{rate(pick.probability)}</dd></div><div><dt>Cuota</dt><dd>{number(pick.price, 2)}</dd></div></dl>
           </Link></li>;
-        })}</ul> : <div className="lab-empty"><CalendarDays aria-hidden/><p>Sin próximas selecciones confirmadas</p>
+        })}</ul> : <div className="lab-empty"><CalendarDays aria-hidden/><p>Sin próximas selecciones</p>
           <span>Por ahora, esta estrategia no tiene selecciones capturadas para los filtros activos.</span></div>}
-        <footer>{!upcoming.length && <span>Ventana desde 5 h antes del inicio</span>}
+        <footer>{!upcoming.length && <span>Pendiente de evaluación prepartido</span>}
           <PanelPages page={upcomingPage} size={upcomingSize} total={upcoming.length} search={search} parameter="upcoming_page"/>
           <Link href={upcomingUrl} prefetch={false}>Ver próximos partidos <ArrowRight aria-hidden/></Link></footer>
       </section>
