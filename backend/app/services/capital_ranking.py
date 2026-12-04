@@ -427,7 +427,7 @@ def _prospective(db, conf, scope, competition, capital):
         BotConfig.initial_capital_cents == capital, BotConfig.decision_timestamp_offset_minutes == 0,
     )
     for config, report in eligible:
-        if config.allowed_markets or config.exposure_rules:
+        if config.allowed_markets or config.exposure_rules or (config.adaptive_policy or {}).get("temporal_protocol", "original_5h") != "original_5h":
             continue
         if competition and config.competition_codes != [competition]:
             continue

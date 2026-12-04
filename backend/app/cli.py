@@ -869,11 +869,24 @@ def activate_bot_catalog(
 @app.command("refresh-lab-odds")
 def refresh_lab_odds() -> None:
     from backend.app.services.bot_bankroll import refresh_imminent_odds
+    from datetime import timedelta
+
+    from backend.app.services.prematch import policy
     from backend.app.services.strategy_shadow import STRATEGY_CAPTURE_LEAD
 
+    horizon = max(STRATEGY_CAPTURE_LEAD, timedelta(minutes=policy()["open_minutes"]))
     with session_scope() as db:
-        refreshed = refresh_imminent_odds(db, horizon=STRATEGY_CAPTURE_LEAD)
+        refreshed = refresh_imminent_odds(db, horizon=horizon, restrict_known_fixtures=True)
     typer.echo(f"[refresh-lab-odds] {sum(refreshed.values())} partidos actualizados")
+
+
+@app.command("evaluate-dynamic-prematch")
+def evaluate_dynamic_prematch() -> None:
+    from backend.app.services.prematch import run
+
+    with session_scope() as db:
+        count = run(db)
+    typer.echo(f"[evaluate-dynamic-prematch] {count} eventos registrados")
 
 
 @app.command("capture-strategies")
@@ -1834,6 +1847,34 @@ def compare_ranking_strategies_walk_forward_cmd(
         )
     )
     typer.echo(f"[compare-ranking-strategies-walk-forward] informe escrito en {output_path}")
+
+
+@app.command("prepare-prematch-pilot")
+def prepare_prematch_pilot() -> None:
+    """Create three equivalent virtual ledgers in draft, without activating them."""
+    from sqlalchemy import text
+    from backend.app.db.models.bot_center import BotConfig
+    from backend.app.services.bot_center_engine import create_bot
+    from backend.app.services.prematch import PROTOCOLS, policy
+
+    version = policy()["version"]
+    with session_scope() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(42104, 2)"))
+        for protocol, label in zip(PROTOCOLS[:3], ("Control 5 h", "Captura anticipada", "Selección dinámica")):
+            name = f"Piloto prepartido · {label} · {version}"
+            existing = db.query(BotConfig.bot_id).filter_by(name=name, experimental_group="prematch_pilot", version=1).scalar()
+            if existing is not None:
+                typer.echo(f"{label}: bot {existing} ya preparado")
+                continue
+            bot, _, _ = create_bot(
+                db, name=name, family="static", strategy="mixta_80_20", band="1.20-1.90",
+                capital_method="fixed", capital_method_params={"stake_cents": 1000}, initial_capital_cents=30000,
+                competition_scope="all", market_scope="no_corners", experimental_group="prematch_pilot",
+                adaptive_policy={"temporal_protocol": protocol,
+                                 "temporal_version": version if protocol != PROTOCOLS[0] else None},
+            )
+            typer.echo(f"{label}: bot {bot.id} en borrador")
 
 
 if __name__ == "__main__":

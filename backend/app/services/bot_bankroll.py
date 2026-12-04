@@ -733,7 +733,8 @@ def record_manual_ticket(db, quote_id, stake_cents):
     return payload
 
 
-def refresh_imminent_odds(db, now=None, horizon=dt.timedelta(minutes=70), stale_after=dt.timedelta(minutes=30)):
+def refresh_imminent_odds(db, now=None, horizon=dt.timedelta(minutes=70), stale_after=dt.timedelta(minutes=30),
+                          *, restrict_known_fixtures=False):
     """Refresh API-Football odds for fixtures about to be decided, so no stale price is frozen."""
     from sqlalchemy import func
 
@@ -762,8 +763,20 @@ def refresh_imminent_odds(db, now=None, horizon=dt.timedelta(minutes=70), stale_
     for competition, matches in stale.items():
         dates = [m.kickoff_utc.date() for m in matches]
         try:
+            fixture_ids = {int(m.provider_id.removeprefix("api-football-")) for m in matches
+                           if m.provider_id.startswith("api-football-")
+                           and m.provider_id.removeprefix("api-football-").isdigit()}
+            options = {"fixture_ids": fixture_ids} if restrict_known_fixtures and len(fixture_ids) == len(matches) else {}
+            before = len(provider.last_raw_responses)
             snapshots = provider.fetch_odds_for_window(
-                competition.code, int(season_label(min(dates)).split("/")[0]), min(dates), max(dates))
+                competition.code, int(season_label(min(dates)).split("/")[0]), min(dates), max(dates), **options)
+            if restrict_known_fixtures:
+                pages = provider.last_raw_responses[before:]
+                logger.info("prematch.odds competition=%s due=%d beyond_legacy=%d odds_pages=%d fixture_pages=%d",
+                            competition.code, len(matches),
+                            sum(m.kickoff_utc > now + dt.timedelta(hours=5) for m in matches),
+                            sum(page["path"] == "/odds" for page in pages),
+                            sum(page["path"] == "/fixtures" for page in pages))
             result = _attach_odds_snapshots(db, snapshots, provider.name, competition.id, "bot.refresh_odds")
             refreshed[competition.code] = result.matched
         except Exception as exc:  # noqa: BLE001 - a failed refresh leaves the freshness gate in charge

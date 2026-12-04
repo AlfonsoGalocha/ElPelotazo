@@ -27,18 +27,19 @@ Estrategias, prohibido).
 from __future__ import annotations
 
 import datetime as dt
+from types import SimpleNamespace
 
-from sqlalchemy import func, literal, text
+from sqlalchemy import and_, func, literal, or_, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import joinedload, load_only
 
 from backend.app.db.models.bot_center import Bot, BotCenterDecision, BotConfig, BotLedger, BotSettlement
-from backend.app.db.models.matches import Match
-from backend.app.db.models.publication import StrategyCapture
+from backend.app.db.models.matches import Match, MatchOdds
+from backend.app.db.models.publication import PrematchEvent, StrategyCapture
 from backend.app.normalization.competitions import competition_scope_codes
 from backend.app.prediction.eligibility import observed_corner_total
-from backend.app.services import strategy_shadow
+from backend.app.services import prematch, strategy_shadow
 from backend.app.services.capital_lab import _kelly_inputs, _market_scope_matches
 from backend.app.services import adaptive_capital as cai
 from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS, StakeDecision, build_stake_decision
@@ -127,6 +128,15 @@ def create_bot(db, *, name, description=None, family, strategy, band, capital_me
         strategy=strategy, band=band, capital_method=capital_method, capital_method_params=capital_method_params,
         competition_scope=competition_scope, competition_codes=competition_codes, market_scope=market_scope,
     )
+    protocol = (adaptive_policy or {}).get("temporal_protocol", "original_5h")
+    if protocol not in prematch.PROTOCOLS[:3]:
+        raise BotCenterError("Protocolo temporal no ejecutable")
+    if protocol != "original_5h" and (
+        (adaptive_policy or {}).get("temporal_version") != prematch.policy()["version"]
+        or decision_timestamp_offset_minutes != 0
+        or market_scope not in MARKET_SCOPES
+    ):
+        raise BotCenterError("El protocolo necesita una versión activa, una cohorte y un corte sin desplazamiento")
     now = _now(now)
     bot = Bot(current_config_id=None, status="draft", status_changed_at=now, created_at=now)
     db.add(bot)
@@ -182,6 +192,13 @@ def create_bot_version(db, bot_id, *, change_reason, created_by=None, now=None, 
         created_at=now, created_by=created_by, change_reason=change_reason,
     )
     fields.update(changes)
+    old_temporal = {key: (current.adaptive_policy or {}).get(key) for key in ("temporal_protocol", "temporal_version")}
+    new_temporal = {key: (fields["adaptive_policy"] or {}).get(key) for key in old_temporal}
+    if old_temporal != new_temporal or (
+        temporal_protocol(current) != "original_5h" and
+        (fields["decision_timestamp_offset_minutes"] != 0 or fields["market_scope"] not in MARKET_SCOPES)
+    ):
+        raise BotCenterError("El protocolo temporal y su versión pertenecen a la identidad del experimento")
     _validate_config_fields(
         strategy=fields["strategy"], band=fields["band"], capital_method=fields["capital_method"],
         capital_method_params=fields["capital_method_params"], competition_scope=fields["competition_scope"],
@@ -361,6 +378,59 @@ def _flush_rows(db, model, fields, rows):
     rows.clear()
 
 
+def temporal_protocol(config):
+    return (config.adaptive_policy or {}).get("temporal_protocol", "original_5h")
+
+
+def _temporal_bot_captures(db, active, cutoff):
+    configurations = [(bot, config) for bot, config in active if temporal_protocol(config) != "original_5h"]
+    if not configurations:
+        return {}
+    policy = prematch.policy()
+    since = cutoff - dt.timedelta(minutes=policy["freshness_minutes"])
+    events = db.query(PrematchEvent, Match).join(Match, Match.id == PrematchEvent.match_id).filter(
+        PrematchEvent.version == policy["version"], PrematchEvent.observed_at.between(since, cutoff),
+        PrematchEvent.scheduled_kickoff == Match.kickoff_utc,
+        Match.kickoff_utc > cutoff, Match.status == "scheduled",
+        PrematchEvent.kind.in_(("evaluation", "close")),
+    ).options(joinedload(Match.competition)).order_by(PrematchEvent.observed_at, Match.id).all()
+    live = set(db.scalars(db.query(MatchOdds.history_quote_id).filter(
+        MatchOdds.match_id.in_({match.id for _, match in events}),
+        MatchOdds.snapshot_type == "pre_match").statement)) if events else set()
+
+    result = {}
+    for bot, config in configurations:
+        protocol = temporal_protocol(config)
+        version = (config.adaptive_policy or {}).get("temporal_version")
+        cohort = "only_corners" if config.market_scope == "corners_only" else config.market_scope
+        if version != policy["version"] or cohort not in prematch.COHORTS:
+            continue
+        key = f"{config.strategy}:{config.band}"
+        cutoff_start = max(config.created_at, bot.status_changed_at, since)
+        matches = {}
+        for event, match in events:
+            if event.observed_at < cutoff_start or match.id in matches:
+                continue
+            if protocol == "early_12h" and event.kind == "evaluation":
+                if cutoff >= prematch.bounds(match.kickoff_utc, policy)[1]:
+                    continue
+                pick = event.payload["states"].get(f"{key}:{cohort}", {}).get("initial")
+                if not pick or pick["observed_at"] != event.payload["evaluated_at"]:
+                    continue
+            elif protocol == "dynamic_12h_3h30" and event.kind == "close":
+                pick = event.payload["states"].get(f"{key}:{cohort}", {}).get("execution")
+            else:
+                continue
+            if pick is None or pick["quote_id"] not in live:
+                continue
+            if cutoff - dt.datetime.fromisoformat(pick["origin_at"]) > dt.timedelta(minutes=policy["origin_minutes"]):
+                continue
+            matches[match.id] = (SimpleNamespace(captured_at=event.observed_at, temporal_event=event,
+                                                payload={"decisions": {key: pick}}), match)
+        result[bot.id] = list(matches.values())
+    return result
+
+
 def capture_bot_center_due(db, now=None):
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": BOT_CENTER_CAPTURE_LOCK_ID})
@@ -383,14 +453,20 @@ def capture_bot_center_due(db, now=None):
         .filter(StrategyCapture.captured_at <= cutoff, Match.kickoff_utc > cutoff, Match.status == "scheduled")
         .options(joinedload(Match.competition)).order_by(Match.kickoff_utc, Match.id).all()
     )
-    if not due:
+    temporal = _temporal_bot_captures(db, active, cutoff)
+    active = [(bot, config) for bot, config in active
+              if (temporal_protocol(config) == "original_5h" and due) or temporal.get(bot.id)]
+    if not active:
         return 0
+    all_fixture_ids = {match.id for _, match in due}
+    all_fixture_ids.update(match.id for items in temporal.values() for _, match in items)
     ledgers = _locked_ledgers(db, [bot.id for bot, _ in active])
     already = set(db.query(BotCenterDecision.bot_id, BotCenterDecision.match_id, BotCenterDecision.market).filter(
-        BotCenterDecision.match_id.in_([match.id for _, match in due]),
+        BotCenterDecision.match_id.in_(all_fixture_ids),
         BotCenterDecision.bot_id.in_(ledgers),
     ).all())
 
+    already_temporal = {(bot_id, match_id) for bot_id, match_id, _ in already if bot_id in temporal}
     created = 0
     batched = db.get_bind().dialect.name == "postgresql"
     pending_writes = []
@@ -399,6 +475,11 @@ def capture_bot_center_due(db, now=None):
                for capture, match in due}
     reliability_cache: dict = {}
     for bot, config in active:
+        own_due = temporal.get(bot.id, due)
+        if temporal_protocol(config) == "original_5h" and (config.adaptive_policy or {}).get("temporal_protocol"):
+            activated_at = max(config.created_at, bot.status_changed_at)
+            own_due = [(capture, match) for capture, match in own_due if capture.captured_at >= activated_at]
+        is_temporal = bot.id in temporal
         ledger = ledgers[bot.id]
 
         rules = config.exposure_rules or {}
@@ -423,7 +504,9 @@ def capture_bot_center_due(db, now=None):
         sizes = {}
         if config.capital_method == "cai":
             candidate_rows = []
-            for capture, match in due:
+            for capture, match in own_due:
+                if is_temporal and (bot.id, match.id) in already_temporal:
+                    continue
                 candidate = (capture.payload.get("decisions") or {}).get(f"{config.strategy}:{config.band}")
                 if not candidate or (bot.id, match.id, candidate["market"]) in already:
                     continue
@@ -465,10 +548,14 @@ def capture_bot_center_due(db, now=None):
                     initial_capital_cents=ledger.initial_capital_cents,
                 ), candidate_rows, observations, pending, cutoff)
 
-        for capture, match in due:
+        for capture, match in own_due:
+            if is_temporal and (bot.id, match.id) in already_temporal:
+                continue
             decision_at = capture.captured_at + dt.timedelta(minutes=config.decision_timestamp_offset_minutes)
             if decision_at > cutoff or decision_at >= match.kickoff_utc:
                 continue
+            if is_temporal:
+                decision_at = cutoff
             decisions = capture.payload.get("decisions") or {}
             own_key = f"{config.strategy}:{config.band}"
             decision = decisions.get(own_key)
@@ -525,17 +612,23 @@ def capture_bot_center_due(db, now=None):
                     **details, "allocated_after_rules_cents": outcome.stake_cents,
                     "fraction_applied": outcome.stake_cents / max(1, details["equity_cents"]),
                 }}
-            alternative_key = match.id, own_key
+            temporal_event = capture.temporal_event if is_temporal else None
+            if is_temporal:
+                snapshot = {**snapshot, "temporal_protocol": temporal_protocol(config), "quote_id": decision["quote_id"]}
+            alternative_key = match.id, own_key, temporal_protocol(config), config.market_scope if is_temporal else None
             if alternative_key not in alternatives:
                 alternatives[alternative_key] = _other_decisions(decisions, own_key)
             values = dict(
-                bot_id=bot.id, bot_config_id=config.id, match_id=match.id, strategy_capture_match_id=match.id,
+                bot_id=bot.id, bot_config_id=config.id, match_id=match.id,
+                strategy_capture_match_id=None if temporal_event else match.id,
+                prematch_observed_at=temporal_event.observed_at if temporal_event else None,
+                prematch_version=temporal_event.version if temporal_event else None,
                 strategy=config.strategy, strategy_schema_version=strategy_shadow.SCHEMA_VERSION, band=config.band,
                 market_scope=config.market_scope, decision_at=decision_at, kickoff_utc=match.kickoff_utc,
                 odds_price=decision.get("price") if decision else None,
                 odds_bookmaker=decision.get("bookmaker") if decision else None, odds_age_minutes=odds_age_minutes,
                 probability=decision.get("probability") if decision else None, market=market,
-                predictions_available={"markets_with_decision": markets[match.id]},
+                predictions_available={"markets_with_decision": [market] if is_temporal else markets[match.id]},
                 alternatives_discarded=alternatives[alternative_key],
                 capital_available_before_cents=ledger.available_cents,
                 capital_committed_before_cents=ledger.committed_cents, stake_cents=outcome.stake_cents,
@@ -581,7 +674,9 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
                       BotCenterDecision.kickoff_utc, BotCenterDecision.odds_price, BotCenterDecision.market,
                       BotCenterDecision.stake_cents),
         ).filter(~BotCenterDecision.id.in_(already), BotCenterDecision.decision == "selected",
-               Match.status.in_(("finished", "cancelled", "postponed")))
+               or_(Match.status.in_(("finished", "cancelled", "postponed")),
+                   and_(BotCenterDecision.prematch_observed_at.is_not(None),
+                        BotCenterDecision.kickoff_utc != Match.kickoff_utc)))
         .order_by(Match.kickoff_utc, Match.id)
     )
     if adaptive_v2_only:
@@ -594,10 +689,13 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
     corners = {}
     pending_writes = []
     for decision, match in due:
-        if match.status == "postponed" or ((decision.capital_config_snapshot or {}).get("adaptive")
-                                            and match.status == "finished" and cutoff <= decision.kickoff_utc):
+        snapshot = decision.capital_config_snapshot or {}
+        temporal_void = snapshot.get("temporal_protocol") and (
+            match.status == "postponed" or match.kickoff_utc != decision.kickoff_utc)
+        if not temporal_void and (match.status == "postponed" or (snapshot.get("adaptive")
+                                            and match.status == "finished" and cutoff <= decision.kickoff_utc)):
             continue
-        if match.status == "cancelled":
+        if match.status == "cancelled" or temporal_void:
             status, profit = "void", 0
         else:
             if match.id not in corners:

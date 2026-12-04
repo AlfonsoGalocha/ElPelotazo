@@ -1,3 +1,4 @@
+import {protocols} from "@/app/pre-match/states";
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
 import {
@@ -28,7 +29,7 @@ export default function Supervisor({page}: {page: SupervisorPage|null}) {
           </tr>
         </thead>
         <tbody>{page.rows.map(row => <ResponsiveRow key={row.bot_id} className="border-t border-surface-border/60">
-          <td className="py-2 pr-3"><Link className="text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link></td>
+          <td className="py-2 pr-3"><Link className="text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link>{row.temporal_protocol && <small className="block text-slate-400">{protocols[row.temporal_protocol]}</small>}</td>
           <td className="py-2 pr-3">{STRATEGY_LABELS[row.strategy] ?? row.strategy} · {BAND_LABELS[row.band] ?? row.band}</td>
           <td className="py-2 pr-3">{METHOD_LABELS[row.capital_method] ?? row.capital_method}</td>
           <td className={`py-2 pr-3 font-medium ${SUPERVISOR_STATE_TONE[row.state] ?? ""}`}>

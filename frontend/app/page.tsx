@@ -1,3 +1,4 @@
+import {states as temporalStates} from "./pre-match/states";
 import MobileFilters from "@/components/MobileFilters";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {Suspense} from "react";
@@ -14,6 +15,8 @@ import "./home.css";
 
 type PickRow = {market: string; price: number; bookmaker: string; probability: number; ev?: number; outcome?: string;
   corrected_source?: string; model_version_id?: number; research_quality?: {data_quality?: number | null; quote_confirmation_age_minutes?:number|null}; reference?: {houses: number} | null};
+type Temporal = {state:string; open:string; close:string; updated:string|null; preferred:PickRow|null;
+  best:PickRow|null; execution:PickRow|null; changes:number; has_history:boolean};
 type HomeRow = {match: Match; capture: string | null; preview_at?: string | null; quality_gate_blocked?: string[] | null; window_opens: string; capture_state: string;
   decisions: Record<string, PickRow | null>; reasons: Record<string, string | null>;
   agreement: {market: string; strategies: string[]}[]};
@@ -38,7 +41,7 @@ function hasPick(row: HomeRow, mode: string) {
   return mode === "consensus" ? row.agreement.length > 0 : Boolean(row.decisions[mode]);
 }
 
-function MatchCard({row, mode}: {row:HomeRow;mode:string}) {
+function MatchCard({row, mode, temporal, historyUrl}: {row:HomeRow;mode:string;temporal?:Temporal;historyUrl:string}) {
   const match = row.match;
   const displayStatus = match.status === "scheduled" && Date.parse(match.kickoff_utc) <= Date.now()
     ? "Inicio sin confirmar" : statuses[match.status] ?? match.status;
@@ -48,6 +51,8 @@ function MatchCard({row, mode}: {row:HomeRow;mode:string}) {
   const unavailable = row.capture || row.preview_at ? Object.values(row.reasons).filter(reason =>
     reason === "no_prediction" || reason === "no_valid_quotes" || reason === "no_independent_reference").length : 0;
   const totalVotes = row.agreement.reduce((n, item) => n + item.strategies.length, 0);
+  const closeMinutes = temporal ? Math.max(0, Math.ceil((Date.parse(temporal.close)-Date.now())/60000)) : 0;
+  const countdown = closeMinutes >= 60 ? `${Math.floor(closeMinutes/60)} h ${closeMinutes%60} min` : `${closeMinutes} min`;
   return <article className="home-match">
     <div className="home-match-meta">
       <span>{match.competition.name}{match.round_name ? ` · ${match.round_name}` : match.matchday ? ` · J${match.matchday}` : ""}</span>
@@ -58,7 +63,21 @@ function MatchCard({row, mode}: {row:HomeRow;mode:string}) {
       <span>{match.home_goals != null && match.away_goals != null ? `${match.home_goals} – ${match.away_goals}` : "VS"}</span>
       <div><TeamLogo name={match.away_team.canonical_name} logoUrl={match.away_team.logo_url}/><strong>{match.away_team.canonical_name}</strong></div>
     </Link>
+    {temporal && (temporal.has_history || match.status === "scheduled" && Date.parse(match.kickoff_utc) > Date.now()) &&
+      <div className="home-pick">
+        <strong>{temporal.preferred ? marketName(temporal.preferred.market) : "Selección dinámica"}</strong>
+        <span>{temporal.preferred ? "Selección dinámica · " : ""}{temporalStates[temporal.state] ?? "Sin selección válida"}</span>
+        {temporal.preferred && <span>Prob. {rate(temporal.preferred.probability)} · {temporal.execution ? "Ejecutada" : "Actual"} {number(temporal.preferred.price,2)}
+          {" · "}Mejor observada {number(temporal.best?.price,2)} · VE {rate(temporal.preferred.ev)}</span>}
+        {!temporal.preferred && temporal.best && <span>Mejor cuota observada {number(temporal.best.price,2)}</span>}
+        <small>Cierre {formatMatchTimeOnly(temporal.close,{hour:"2-digit",minute:"2-digit"})}
+          {closeMinutes > 0 ? ` · En ${countdown}` : ""}
+          {" · "}Cambios {temporal.changes}{temporal.updated ? ` · Actualizada ${formatMatchTimeOnly(temporal.updated,{hour:"2-digit",minute:"2-digit"})}` : ""}</small>
+        <Link href={historyUrl} prefetch={false}>Evolución prepartido ↗</Link>
+      </div>}
     <div className="home-pick">
+      {temporal && (temporal.has_history || match.status === "scheduled" && Date.parse(match.kickoff_utc) > Date.now()) &&
+        <small>Control de cinco horas</small>}
       {pick ? <>
         <strong>{marketName(pick.market)}</strong><span>Prob. {rate(pick.probability)} · Cuota {number(pick.price,2)}</span>
         {mode === "corregida" && pick.corrected_source?.includes("fallback") && <small className="text-amber-300">Se usó la probabilidad original</small>}
@@ -126,8 +145,21 @@ async function TodayContent({searchParams}: {searchParams: TodaySearch}) {
     apiFetch<{rows:HomeRow[];bands:Record<string,[number,number]>}>(`/publications/strategies/home?${query}`).catch(() => null),
     getCompetitions().catch(() => []),
   ]);
-  const rows = (report?.rows ?? []).filter(row => (!filters.state || row.match.status === filters.state)
-    && (!filters.picks || hasPick(row,mode) === (filters.picks === "yes")));
+  const fixtures = (report?.rows ?? []).filter(row => !filters.state || row.match.status === filters.state);
+  const strategy = mode === "consensus" ? "mixta_80_20" : mode;
+  const cohort = ["no_corners","only_corners"].includes(filters.market ?? "") ? filters.market! : "all";
+  const temporalQuery = new URLSearchParams({strategy,band,cohort});
+  const batches = Array.from({length:Math.ceil(fixtures.length/160)},(_,i) => fixtures.slice(i*160,(i+1)*160));
+  const results = await Promise.all(batches.map(batch => apiFetch<Record<string,Temporal>>(
+    `/prematch/summary?${temporalQuery}&match_ids=${batch.map(row => row.match.id).join(",")}`).catch(() => ({}))));
+  const temporalById = Object.assign({},...results) as Record<string,Temporal>;
+  const activeTemporal = (row:HomeRow) => {
+    const temporal = temporalById[row.match.id];
+    const market = filters.market;
+    return !market || market === cohort || temporal?.preferred?.market === market ? temporal : undefined;
+  };
+  const visiblePick = (row:HomeRow) => Boolean(activeTemporal(row)?.preferred) || hasPick(row,mode);
+  const rows = fixtures.filter(row => !filters.picks || visiblePick(row) === (filters.picks === "yes"));
   const grouped = new Map<string,HomeRow[]>();
   for (const row of rows) {
     const key=row.match.competition.code;
@@ -135,7 +167,7 @@ async function TodayContent({searchParams}: {searchParams: TodaySearch}) {
     group.push(row);
     grouped.set(key,group);
   }
-  const selected = rows.filter(row => hasPick(row,mode)).length;
+  const selected = rows.filter(visiblePick).length;
   return <div className="lab-shell home-v32">
     <header className="lab-hero">
       <Link className="lab-breadcrumb" href="/opportunity-performance/strategies">Laboratorio de estrategias ↗</Link>
@@ -172,11 +204,11 @@ async function TodayContent({searchParams}: {searchParams: TodaySearch}) {
           ["Pendientes de captura",rows.filter(row => row.capture_state==="outside" || row.capture_state==="waiting").length]].map(([name,value]) =>
           <div key={name}><span>{name}</span><strong>{value}</strong></div>)}
       </section>
-      {mode === "consensus" && <p className="home-consensus-note"><Layers3 aria-hidden/>Consenso experimental. «Con selección» significa que al menos una estrategia tiene una selección visible. Las coincidencias no son probabilidades.</p>}
+      {mode === "consensus" && <p className="home-consensus-note"><Layers3 aria-hidden/>Consenso experimental. «Con selección» significa que al menos una estrategia tiene una selección visible. La tarjeta dinámica de Consenso usa Mixta 80/20.</p>}
       {!rows.length && <p className="home-empty">No hay partidos para esta fecha y filtros.</p>}
       {[...grouped].map(([key,group]) => <details className="home-group" key={key} open>
-        <summary><CompetitionBadge name={group[0].match.competition.name} country={group[0].match.competition.country}/><span>{group.length} partidos · {group.filter(row => hasPick(row,mode)).length} con selección</span><ChevronDown aria-hidden/></summary>
-        <div className="home-match-grid">{group.map(row => <MatchCard key={row.match.id} row={row} mode={mode}/>)}</div>
+        <summary><CompetitionBadge name={group[0].match.competition.name} country={group[0].match.competition.country}/><span>{group.length} partidos · {group.filter(visiblePick).length} con selección</span><ChevronDown aria-hidden/></summary>
+        <div className="home-match-grid">{group.map(row => <MatchCard key={row.match.id} row={row} mode={mode} temporal={activeTemporal(row)} historyUrl={`/pre-match?match=${row.match.id}&${temporalQuery}`}/>)}</div>
       </details>)}
     </>}
     <Link className="lab-breadcrumb" href="/hoy-anterior">Consultar selector anterior</Link>

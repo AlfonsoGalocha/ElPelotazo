@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from backend.app.config.settings import get_settings
 from backend.app.db.models.core import Competition
@@ -120,7 +120,8 @@ def choose(candidates, strategy, band, minimum):
     return {**record, "probability": probability, "ev": ev_plus_one-1, "score": score}
 
 
-def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, fixed_bots=False, preview_decisions=False):
+def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, fixed_bots=False, preview_decisions=False,
+                         preview_candidates=False, origin_max_age_minutes=None):
     from backend.app.services.model_service import load_model_artifact
     from backend.app.services.prediction_service import (
         ALL_MARKET_TO_ODDS_LOOKUP as lookup, _market_line_and_selection, score_api_candidate, score_champions_candidate, shadow_result_forecasts,
@@ -166,6 +167,8 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                          ~Match.id.in_(db.query(StrategyCapture.match_id)))
     else:
         due = due.filter(Match.id.in_(preview_match_ids))
+    if preview_candidates:
+        due = due.options(joinedload(Match.competition), selectinload(Match.odds).joinedload(MatchOdds.archived_quote))
     due = due.all()
     previews = {}
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
@@ -190,13 +193,20 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                 data_quality=row.data_quality, confidence=row.confidence, uncertainty_low=row.uncertainty_low,
                 uncertainty_high=row.uncertainty_high, calibration_source=row.calibration_source,
             )
+    def prediction_query():
+        return db.query(Prediction).filter(Prediction.created_at <= cutoff).options(
+            joinedload(Prediction.model_version)).order_by(Prediction.created_at, Prediction.id)
+
+    predictions_by_match = defaultdict(dict)
+    if preview_candidates and due:
+        for prediction in prediction_query().filter(Prediction.match_id.in_([match.id for match in due])):
+            if prediction.market in lookup and valid_probability(prediction.model_probability):
+                predictions_by_match[prediction.match_id][prediction.market] = prediction
     for match in due:
-        predictions = {}
-        for p in db.query(Prediction).filter(
-            Prediction.match_id == match.id, Prediction.created_at <= cutoff,
-        ).options(joinedload(Prediction.model_version)).order_by(Prediction.created_at, Prediction.id):
-            if p.market in lookup and valid_probability(p.model_probability):
-                predictions[p.market] = p
+        predictions = predictions_by_match[match.id] if preview_candidates else {
+            prediction.market: prediction for prediction in prediction_query().filter(Prediction.match_id == match.id)
+            if prediction.market in lookup and valid_probability(prediction.model_probability)
+        }
         candidate_only = not predictions and bool(candidate_rows[match.id])
         if candidate_only:
             predictions = candidate_rows[match.id]
@@ -224,7 +234,9 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         } if candidate_only else corrected_forecasts(correction_input, marginals, t))
         quotes = [q for q in match.odds if q.snapshot_type == "pre_match" and not is_excluded_bookmaker(q.bookmaker)
                   and math.isfinite(q.price) and q.price > 1
-                  and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age]
+                  and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age
+                  and (origin_max_age_minutes is None or
+                       cutoff - q.provider_updated_at <= dt.timedelta(minutes=origin_max_age_minutes))]
         candidates = []
         # Capa de control de calidad (incidencia 2026-12-01, partido 30243):
         # antes de este punto, esta captura NUNCA consultaba `anomaly.py`
@@ -275,6 +287,9 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                                          "quote_confirmation_age_minutes": age,
                                          "calibration_source": getattr(p, "calibration_source", None)},
                 })
+        if preview_candidates and not preview_decisions:
+            previews[match.id] = {"candidate_rows": candidates}
+            continue
         common = {}
         for row in sorted(candidates, key=lambda r: (-r["price"], r["quote_id"])):
             if row["reference"] and in_band(row["price"], "principal"):
@@ -296,6 +311,8 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                 "predictions": len(predictions), "verified_quotes": len(quotes),
                 "candidates": len(candidates), "reason": reason, "decision_reasons": passes,
             }
+            if preview_candidates:
+                previews[match.id]["candidate_rows"] = candidates
             if preview_decisions:
                 previews[match.id]["decisions"] = decisions
             continue

@@ -120,3 +120,16 @@ class PreMatchForecast(Base):
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
     captured_at = mapped_column(DateTime, nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class PrematchEvent(Base):
+    """Versioned observations for a single scheduled kickoff."""
+
+    __tablename__ = "prematch_events"
+
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    scheduled_kickoff = mapped_column(DateTime, primary_key=True)
+    version: Mapped[str] = mapped_column(String(40), primary_key=True)
+    observed_at = mapped_column(DateTime, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict] = mapped_column(JSON)

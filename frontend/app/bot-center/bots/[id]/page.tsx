@@ -1,3 +1,4 @@
+import {protocols} from "@/app/pre-match/states";
 import Link from "next/link";
 import {notFound} from "next/navigation";
 import {apiFetch} from "@/lib/api";
@@ -55,7 +56,8 @@ export default async function BotDetail({params,searchParams}:{params:{id:string
       <h1 className="lab-heading">{config.name}</h1>
       <p className="text-sm text-slate-300">#{id} · v{config.version} · {STATUS_LABELS[bot.status] ?? bot.status}
         {" · "}{STRATEGY_LABELS[config.strategy] ?? config.strategy} · {BAND_LABELS[config.band] ?? config.band}
-        {" · "}{METHOD_LABELS[config.capital_method] ?? config.capital_method}</p>
+        {" · "}{METHOD_LABELS[config.capital_method] ?? config.capital_method}
+        {config.temporal_protocol && ` · ${protocols[config.temporal_protocol]}`}</p>
     </header>
     <nav className="lab-secondary-nav" aria-label="Ficha del bot">{Object.entries(tabs).map(([key,title])=>
       <Link key={key} href={root+"?tab="+key} aria-current={tab===key?"page":undefined} prefetch={false}>{title}</Link>)}</nav>

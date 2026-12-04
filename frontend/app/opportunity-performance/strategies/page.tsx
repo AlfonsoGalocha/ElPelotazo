@@ -37,6 +37,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
     history_direction, compare_sort, compare_direction, upcoming_page, ...filterState} = search;
   return <div className="lab-shell">
     <FootballHeader/>
+    <Link className="lab-breadcrumb" href="/pre-match">Comparar protocolos prepartido ↗</Link>
     <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
       band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1})}/>
     {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">

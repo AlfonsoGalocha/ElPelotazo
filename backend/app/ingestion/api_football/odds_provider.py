@@ -151,7 +151,8 @@ class ApiFootballOddsProvider(ApiFootballClient):
         )
 
     def fetch_odds_for_window(
-        self, competition_code: str, season_year: int, date_from: dt.date, date_to: dt.date
+        self, competition_code: str, season_year: int, date_from: dt.date, date_to: dt.date,
+        *, fixture_ids: set[int] | None = None,
     ) -> list[FixtureOddsSnapshot]:
         """Cuotas (todos los mercados) de los partidos de una liga entre
         `date_from` y `date_to`. Un unico fetch de `/odds` por partido --
@@ -182,6 +183,7 @@ class ApiFootballOddsProvider(ApiFootballClient):
         scheduled = [
             row for row in ordered
             if row["fixture"].get("status", {}).get("short") in {None, "NS"}
+            and (fixture_ids is None or row["fixture"]["id"] in fixture_ids)
         ]
         for i, fixture_payload in enumerate(scheduled):
             if i > 0:

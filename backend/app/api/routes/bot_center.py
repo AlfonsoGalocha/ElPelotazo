@@ -52,6 +52,12 @@ def catalog(db: Session = Depends(get_db)):
     }
 
 
+def _temporal_metadata(config):
+    policy = config.adaptive_policy or {}
+    return {"temporal_protocol": policy.get("temporal_protocol", "original_5h"),
+            "temporal_version": policy.get("temporal_version")}
+
+
 def _bot_payload(bot: Bot, config: BotConfig, ledger: BotLedger | None = None):
     payload = {
         "id": bot.id, "status": bot.status, "status_changed_at": bot.status_changed_at.isoformat() + "Z",
@@ -67,6 +73,7 @@ def _bot_payload(bot: Bot, config: BotConfig, ledger: BotLedger | None = None):
             "decision_timestamp_offset_minutes": config.decision_timestamp_offset_minutes,
             "exposure_rules": config.exposure_rules, "experimental_group": config.experimental_group,
             "adaptive_policy": config.adaptive_policy, "parent_bot_id": config.parent_bot_id,
+            **_temporal_metadata(config),
             "generation": config.generation, "change_reason": config.change_reason,
             "created_at": config.created_at.isoformat() + "Z",
         },
@@ -403,6 +410,7 @@ def _arena_row(snapshot: BotArenaSnapshot, bot: Bot, config: BotConfig, report=N
         "bot_id": bot.id, "name": config.name, "strategy": config.strategy, "band": config.band,
         "capital_method": config.capital_method, "market_scope": config.market_scope,
         "competition_scope": config.competition_scope, "experimental_group": config.experimental_group,
+        **_temporal_metadata(config),
         "status": bot.status, "period": snapshot.period,
         "period_start": snapshot.period_start.isoformat() + "Z", "settled_count": snapshot.settled_count,
         "net_profit_cents": snapshot.net_profit_cents, "final_capital_cents": snapshot.final_capital_cents,
@@ -518,6 +526,8 @@ def arena_compare(bot_ids: str = Query(..., max_length=80),
     limitations = []
     if len(payload) < len(ids):
         limitations.append("Algún bot carece de datos para el periodo común más reciente.")
+    if len({tuple(_temporal_metadata(config).values()) for _, _, config, _ in rows}) > 1:
+        limitations.append("Los bots usan protocolos temporales o versiones diferentes.")
     if len(set(initial.values())) > 1:
         limitations.append("Capitales iniciales diferentes.")
     if opening != initial and len(set(opening.values())) > 1:
@@ -585,7 +595,7 @@ def _supervisor_row(report, bot: Bot, config: BotConfig):
     return {
         "bot_id": bot.id, "name": config.name, "strategy": config.strategy, "band": config.band,
         "capital_method": config.capital_method, "market_scope": config.market_scope, "status": bot.status,
-        "run_at": report.run_at.isoformat() + "Z", **payload,
+        "run_at": report.run_at.isoformat() + "Z", **payload, **_temporal_metadata(config),
     }
 
 

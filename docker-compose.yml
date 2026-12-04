@@ -192,6 +192,10 @@ services:
           sleep 600;
         done) &
         (while true; do
+          timeout 120 football-edge evaluate-dynamic-prematch || echo "[scheduler] fallo o tiempo agotado: evaluación prepartido dinámica";
+          sleep 300;
+        done) &
+        (while true; do
           timeout 120 football-edge capture-fixed-strategy-bots || echo "[scheduler] fallo captura de los dos bots";
           sleep 300;
         done) &

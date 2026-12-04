@@ -120,6 +120,12 @@ class Settings(BaseSettings):
     # que lee la preferencia guardada y cae aqui solo si no hay ninguna.
     api_football_odds_window_days: int = Field(default=15, ge=1, le=15)
     shadow_min_probability: float = Field(default=.65, ge=0, le=1)
+    prematch_open_minutes: int = Field(default=720, gt=0)
+    prematch_close_minutes: int = Field(default=210, gt=0)
+    prematch_origin_minutes: int = Field(default=180, gt=0)
+    prematch_close_fresh_minutes: int = Field(default=15, gt=0)
+    prematch_switch_margin: float = Field(default=.015, ge=0, le=1)
+    prematch_switch_cooldown_minutes: int = Field(default=20, ge=0)
     # Valor original de v3 (1.35), bajado a 1.30 sin tocar este comentario
     # ni los tests el 2026-11-23 (commit 7f8b7c9). Restaurado en la
     # auditoria v2.8 (2026-11-25) tras confirmarlo explicitamente con el

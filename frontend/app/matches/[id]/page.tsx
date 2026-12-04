@@ -176,6 +176,7 @@ export default async function MatchDetailPage({ params }: { params: { id: string
   const status = ({ finished: "Finalizado", live: "En juego", postponed: "Aplazado", cancelled: "Cancelado" } as Record<string, string>)[match.status] ?? "Programado";
   const predictionTab = (
     <div className="flex flex-col gap-6">
+      <a className="text-sm text-violet-300 underline" href={`/pre-match?match=${match.id}`}>Historial de evolución prepartido</a>
       {preMatch && <PreMatchSection forecast={preMatch} />}
 
       {!preview && !preMatch && ["champions_league", "liga_f", "afc_champions_league"].includes(match.competition.code) && predictions.length === 0 && (
