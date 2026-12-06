@@ -24,12 +24,17 @@ type ControlEvaluation = {session_id:number; bot_id:number; controls:Record<stri
   {bot_id:number; result:{net:number;matches:number;decisions:number}|null}|null>};
 const arms:Record<string,string> = {arena:"Arena", supervisor:"Supervisor", senate:"Senado",
   senate_with_risk_filter:"Senado con filtro de riesgo", random:"Control aleatorio"};
+type Segment = {segment:string; matches:number; days:number; brier_delta:number};
+type Debate = {comparison_id:string; defender:string; challenger:string; matches:number; days:number; status:string;
+  competitions:Segment[]; policies:Segment[]; opposite_competitions:string[];
+  interventions:{phase:number; kind:string; bot_id:number; strategy:string; text:string;
+    effect?:number; day_removed?:string; remaining_effect?:number|null}[]};
 type Session = SessionItem & {payload:{
   version:string; effective_matches:number; effective_events:number; delegations:Delegation[]; limitations:string[];
   comparison_count?:number; hypotheses?:Hypothesis[]; hypothesis_evaluations?:Evaluation[];
   nominations?:Nomination[]; control_evaluations?:ControlEvaluation[];
   representatives?:Record<string,{bot_id:number; method:string; role:string}[]>;
-  reputation?:{bot_id:number; supported:number; refuted:number; inconclusive:number}[];
+  reputation?:{bot_id:number; supported:number; refuted:number; inconclusive:number; score?:number}[]; debates?:Debate[];
 }};
 const path = "/bot-center/senado";
 const api = "/bot-center/senate/sessions";
@@ -70,7 +75,8 @@ export default async function Senate({searchParams}: {searchParams:{page?:string
         <p className="text-sm text-slate-300">Corte {date(session.cutoff)} · {session.payload.effective_matches} partidos · {session.payload.effective_events} eventos · {session.payload.version}</p>
         <nav className="mt-3 flex flex-wrap gap-3 text-sm text-violet-300" aria-label="Fases de la sesión">
           <a href="#delegaciones">Investigación y debate interno</a>
-          {pairs && <a href="#contrastes">Gran Senado y réplica</a>}
+          {pairs && <a href="#contrastes">Contrastes</a>}
+          {!!session.payload.debates?.length && <a href="#debate">Sala de debate</a>}
           <a href="#hipotesis">Hipótesis</a><a href="#candidatos">Nominaciones y Supervisor</a>
           <a href="#seguimiento">Controles prospectivos</a>
         </nav>
@@ -90,6 +96,24 @@ export default async function Senate({searchParams}: {searchParams:{page?:string
           <span>Página {contrast} · {pairs.total} contrastes</span>
           {contrast*15<pairs.total && <Link href={contrastUrl(contrast+1)}>Siguiente</Link>}
         </nav>
+      </section>}
+      {!!session.payload.debates?.length && <section className={panel} id="debate">
+        <h2 className="font-semibold">Sala de debate</h2>
+        <p className="text-sm text-slate-400">Primera sesión plenaria, investigación de la crítica y réplica. Cada hilo usa un contraste emparejado como evidencia.</p>
+        <div className="mt-2 space-y-2">{session.payload.debates.map(thread=><details key={thread.comparison_id} className="rounded border border-surface-border p-3">
+          <summary className="cursor-pointer text-sm">{STRATEGY_LABELS[thread.defender]} frente a {STRATEGY_LABELS[thread.challenger]} · {thread.matches} partidos · {thread.status}</summary>
+          <ol className="mt-2 space-y-2">{thread.interventions.map(entry=><li key={entry.kind} className="rounded bg-violet-950/50 p-2 text-sm">
+            <Link className="text-violet-300 underline" href={`/bot-center/bots/${entry.bot_id}`}>Bot #{entry.bot_id}</Link>
+            {" · "}{entry.kind} · fase {entry.phase}
+            <p>{entry.text}{entry.effect != null ? ` Diferencia a favor: ${entry.effect.toFixed(5)}.` : ""}
+              {entry.day_removed ? ` Día excluido: ${entry.day_removed}. Diferencia restante: ${entry.remaining_effect?.toFixed(5) ?? "no evaluable"}.` : ""}</p>
+          </li>)}</ol>
+          <p className="mt-2 break-all text-xs text-slate-400">Contraste {thread.comparison_id}. Un Δ Brier negativo favorece a la primera estrategia en el identificador.</p>
+          {([["Por competición",thread.competitions],["Por política temporal",thread.policies]] as const).map(([label,segments])=>
+            <details className="mt-2 text-sm" key={label}><summary className="cursor-pointer">{label}</summary>
+              <ul>{segments.map(segment=><li key={segment.segment}>{segment.segment} · {segment.matches} partidos · Δ Brier {segment.brier_delta.toFixed(5)}</li>)}</ul>
+            </details>)}
+        </details>)}</div>
       </section>}
       <section className={panel} id="hipotesis">
         <h2 className="font-semibold">Hipótesis y seguimiento</h2>
@@ -129,7 +153,7 @@ export default async function Senate({searchParams}: {searchParams:{page?:string
       <section className={panel}>
         <h2 className="font-semibold">Historial de investigación</h2>
         {!session.payload.reputation?.length && <p className="text-sm text-slate-400">Reputación neutral hasta que existan seguimientos concluyentes.</p>}
-        {session.payload.reputation?.map(agent=><p className="text-sm" key={agent.bot_id}>Bot #{agent.bot_id} · {agent.supported} hipótesis respaldadas · {agent.refuted} refutadas · {agent.inconclusive} inconclusas.</p>)}
+        {session.payload.reputation?.map(agent=><p className="text-sm" key={agent.bot_id}>Bot #{agent.bot_id} · {agent.supported} hipótesis respaldadas · {agent.refuted} refutadas · {agent.inconclusive} inconclusas.{agent.score != null ? ` Reputación descriptiva: ${agent.score.toFixed(2)}.` : ""}</p>)}
       </section>
       <div className="grid gap-3 lg:grid-cols-2" id="delegaciones">
         {session.payload.delegations.map(delegation=><section className={panel} key={delegation.strategy}>

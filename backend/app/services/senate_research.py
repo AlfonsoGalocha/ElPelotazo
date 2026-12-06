@@ -23,6 +23,7 @@ def paired_comparisons(groups):
                 if a is None or b is None or a[3] != b[3] or a[4:] != b[4:]:
                     continue
                 rows.append(dict(match=match, market=canonical_market, day=a[4], a=a[0], b=b[0],
+                                 competition=a[6], policy=a[7],
                                  brier_delta=(a[1]-a[3])**2-(b[1]-b[3])**2,
                                  loss_delta=_log_loss(a[1], a[3])-_log_loss(b[1], b[3])))
             if not rows:

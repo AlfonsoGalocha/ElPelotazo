@@ -28,4 +28,10 @@ Las nominaciones requieren al menos 100 liquidaciones, 20 días y pares de méto
 
 Los representantes se eligen por días y liquidaciones, con un representante por método. Cada delegación puede aportar un voto o abstención a cada candidatura; la delegación del candidato se abstiene. El voto analiza el drawdown frente a su propio grupo y sirve para priorizar candidaturas, sin peso estadístico. El brazo filtrado exige también un estado compatible en el informe independiente del Supervisor. El Senado no escribe informes ni estados operativos del Supervisor.
 
-El historial de investigación muestra hipótesis respaldadas provisionalmente, refutadas o inconclusas por representante. El recuento no incrementa su peso de voto. Pendientes: evaluación temporal de reputación y nominaciones, comparaciones por liga y por versión temporal, métricas inferenciales de utilidad entre controles, y ampliación de las rondas y de los roles.
+El historial de investigación muestra hipótesis respaldadas provisionalmente, refutadas o inconclusas por representante. El recuento no incrementa su peso de voto. Pendientes: métricas inferenciales de utilidad entre controles, revisión temporal de la calidad de las nominaciones y ampliación de los roles.
+
+## Sala de debate
+
+La primera ronda contrapone un dato verificable y una objeción de otra delegación. La investigación posterior recalcula el contraste sin el día de mayor contribución y agrupa los pares por liga y versión temporal de la captura. La réplica registra si la ventaja se conserva, se reduce a menos de la mitad, cambia de signo o presenta una competición con efecto contrario. Se abre un hilo por pareja de delegaciones, hasta 16 por sesión. La etiqueta «sin identificar» preserva la falta de procedencia histórica.
+
+El marcador descriptivo de reputación usa un peso con semivida de 180 días y una contracción neutral equivalente a cuatro observaciones. Una hipótesis inconclusa se cuenta en el historial pero aporta cero al marcador. El peso no interviene en la evaluación del Supervisor.

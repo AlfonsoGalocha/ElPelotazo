@@ -101,3 +101,46 @@ def test_nomination_requires_comparable_peers_and_independent_risk_filter():
     assert candidate["bot_id"] == 1
     assert candidate["controls"]["supervisor"] == 2
     assert candidate["controls"]["senate_with_risk_filter"] is None
+
+
+def test_debate_investigates_competitions_and_policy_after_critique():
+    from backend.app.services.senate_debate import debate
+
+    evidence = []
+    for day, competition in ((1, "laliga"), (2, "bundesliga")):
+        for index in range(3):
+            match = day * 10 + index
+            original = event(match * 10, match, day, "won", probability=.8 if day == 1 else .68)
+            corrected = event(match * 10 + 1, match, day, "won", probability=.6 if day == 1 else .72)
+            corrected.strategy = "corregida"
+            for row in (original, corrected):
+                row.competition = competition
+                row.policy = f"version-{day}"
+            evidence.extend((original, corrected))
+    payload = deliberate(evidence)
+    (thread,) = debate(payload["comparisons"], {"original": [{"bot_id": 1}], "corregida": [{"bot_id": 2}]})
+    assert [entry["phase"] for entry in thread["interventions"]] == [3, 3, 4, 5]
+    assert thread["opposite_competitions"] == ["bundesliga"]
+    assert {row["segment"] for row in thread["policies"]} == {"version-1", "version-2"}
+    assert thread["status"] == "crítica respaldada"
+
+
+def test_reputation_shrinks_old_results_and_keeps_inconclusive_neutral():
+    from datetime import timedelta
+
+    from backend.app.services.senate import reputation
+
+    start = datetime(2026, 1, 1)
+    prior = [{"id": 1, "cutoff": start, "payload": {"hypotheses": [
+        {"id": "test", "author_bot_id": 42}, {"id": "other", "author_bot_id": 43},
+    ]}}]
+    evidence = [
+        {"session_id": 1, "hypothesis": "test", "state": "respaldada provisionalmente", "checkpoint": 100, "matches": 100},
+        {"session_id": 1, "hypothesis": "other", "state": "inconclusa", "checkpoint": 100, "matches": 100},
+    ]
+    first = reputation(prior, evidence, start)
+    later = reputation(prior, evidence, start + timedelta(days=180))
+    assert first[0]["weighted_positive"] == 1
+    assert later[0]["weighted_positive"] == .5
+    assert later[0]["score"] < first[0]["score"]
+    assert later[1]["score"] == 0
