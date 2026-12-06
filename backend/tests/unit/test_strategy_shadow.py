@@ -11,8 +11,15 @@ from backend.app.db.models.publication import StrategyCapture
 from backend.app.models.calibration.coherent import RESULT, corrected_forecasts, fit_temperature
 from backend.app.prediction.opportunities import quote_age
 from backend.app.services.strategy_shadow import (
-    _consensus_filtered, capture_strategy_due, choose, independent_reference, strategy_report,
+    _consensus_filtered, capture_strategy_due, choose, in_band, independent_reference, strategy_report,
 )
+
+
+@pytest.mark.parametrize(("price", "expected"), [
+    (1.29, False), (1.30, True), (1.50, True), (1.70, True), (1.71, False),
+])
+def test_130_to_170_band_includes_both_limits(price, expected):
+    assert in_band(price, "1.30-1.70") is expected
 
 
 def test_coherent_calibration_with_legacy_fallback():
@@ -220,7 +227,7 @@ def test_retries_missing_inputs_until_final_part_of_window(db_session):
     assert capture_strategy_due(db_session, now+timedelta(minutes=20)) == 1
     capture = db_session.get(StrategyCapture, match.id)
     assert capture.payload["reason"] == "no_prediction"
-    assert len(capture.payload["decisions"]) == 48
+    assert len(capture.payload["decisions"]) == 56
     assert all(value is None for value in capture.payload["decisions"].values())
     assert capture_strategy_due(db_session, now+timedelta(minutes=31)) == 0
 
@@ -333,3 +340,38 @@ def test_weekend_dates_use_madrid_and_include_monday():
     madrid, start, end = _weekend_dates(datetime(2026, 12, 1, 8, tzinfo=timezone.utc))
     assert str(madrid) == "Europe/Madrid"
     assert (start, end) == (date(2026, 11, 27), date(2026, 12, 1))
+
+
+def test_ranking_counts_only_current_run_of_settled_wins(db_session):
+    league = Competition(code="laliga", name="La Liga", country="Spain")
+    home, away = Team(canonical_name="Home"), Team(canonical_name="Away")
+    db_session.add_all([league, home, away])
+    db_session.flush()
+    season = Season(competition_id=league.id, label="2026/27")
+    db_session.add(season)
+    db_session.flush()
+    start = datetime(2026, 12, 1, 18)
+    fixtures = [("finished", 2), ("finished", 1), ("finished", 0), ("finished", 3),
+                ("scheduled", None), ("cancelled", None)]
+    for index, (status, home_goals) in reversed(list(enumerate(fixtures))):
+        kickoff = start + timedelta(days=index)
+        match = Match(provider="test", provider_id=f"streak-{index}", competition_id=league.id,
+                      season_id=season.id, kickoff_utc=kickoff, home_team_id=home.id,
+                      away_team_id=away.id, status=status, home_goals=home_goals, away_goals=0)
+        db_session.add(match)
+        db_session.flush()
+        db_session.add(StrategyCapture(
+            match_id=match.id, captured_at=kickoff - timedelta(hours=5),
+            payload={"decisions": {"original:principal": {"market": "home_win", "price": 1.6}}},
+        ))
+    db_session.flush()
+
+    ranking = strategy_report(db_session, dashboard={"view": "ranking", "focus": "original"})
+    rows = {row["variant"]: row for row in ranking["ranking"]}
+    assert set(rows) == {"all", "no_corners"}
+    for row in rows.values():
+        assert (row["wins"], row["losses"], row["current_win_streak"]) == (3, 1, 1)
+
+    ranking = strategy_report(db_session, date_to=start.replace(hour=0) + timedelta(days=2),
+                              dashboard={"view": "ranking", "focus": "original"})
+    assert all(row["current_win_streak"] == 0 for row in ranking["ranking"])

@@ -14,8 +14,16 @@ const sorting = {
 const columns = ["Partido y mercado", "Importe", "Estado", "Neto", "Capital"];
 
 export default function History({page, search}: {page: CapitalHistoryPage; search: Search}) {
-  const {history_search, history_status, history_sort, history_direction, history_size, history_page, ...base} = search;
+  const {history_search, history_status, history_sort, history_direction, history_size, history_page,
+    history_batch, ...base} = search;
   const pages = Math.max(1, Math.ceil(page.total / page.page_size));
+  const batches = new Map<string,typeof page.rows>();
+  for (const row of page.rows) {
+    if (!row.batch_id || (row.batch_size ?? 0)<2) continue;
+    const batch = batches.get(row.batch_id) ?? [];
+    batch.push(row);
+    batches.set(row.batch_id,batch);
+  }
   return <section className="lab-panel capital-history" id="historial" aria-labelledby="capital-history-title">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border">
       <div>
@@ -57,6 +65,31 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
       <button className={input + " border-accent/60 bg-accent/15"}>Aplicar al historial</button>
     </form></MobileFilters>
     </details>
+    {history_batch && <p className="px-4 py-2 text-sm text-slate-300">
+      Mostrando solo el lote seleccionado ({page.total} operaciones).{" "}
+      <Link className="text-violet-300 underline" href={url({...search, history_batch: undefined})} scroll={false}>
+        Volver al historial paginado
+      </Link>
+    </p>}
+    {!!batches.size && <div className="space-y-2 px-4 py-2">
+      <h3 className="text-sm font-semibold">{history_batch ? "Lote" : "Lotes simultáneos de esta página"}</h3>
+      {[...batches].map(([id,rows])=><details key={id} className="rounded border border-surface-border p-2 text-sm" open={!!history_batch}>
+        <summary className="cursor-pointer">{formatMatchDateTime(rows[0].decision_at)} · {rows[0].batch_size} selecciones en el lote
+          {" · "}banca {money(rows[0].capital_before_cents)} · efectivo disponible {money(rows[0].capital_available_before_cents)}</summary>
+        {!history_batch && rows.length < (rows[0].batch_size ?? 0) && <p className="mt-1 text-xs text-slate-400">
+          {rows.length} de {rows[0].batch_size} operaciones de este lote en esta página.{" "}
+          <Link className="text-violet-300 underline" href={url({...search, history_batch: id, history_page: undefined})} scroll={false}>
+            Ver el lote completo
+          </Link>
+        </p>}
+        <ul className="mt-2 space-y-2">{rows.map(row=><li key={row.match_id}>
+          <Link className="text-violet-300 underline" href={`/matches/${row.match_id}`}>{row.match}</Link>
+          {" · "}{row.market ? MARKET_DISPLAY_NAMES[row.market] ?? row.market : "—"} · {rate(row.probability)} · {row.price?.toFixed(2) ?? "—"}
+          {" · "}{money(row.stake_cents)} asignados{row.allocation ? ` de ${money(row.allocation.requested_cents)} solicitados` : ""}
+          {row.allocation && <CapitalAllocation allocation={row.allocation}/>}
+        </li>)}</ul>
+      </details>)}
+    </div>}
     {page.rows.length ? <div className="lab-history-preview"
       tabIndex={0} role="region" aria-label="Tabla de operaciones con desplazamiento">
       <ResponsiveTable mode="cards" primary="0,1,4,5" className="min-w-[420px]">
@@ -70,8 +103,8 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
               <details className="mt-1 text-slate-300"><summary className="cursor-pointer text-xs">{row.market ? MARKET_DISPLAY_NAMES[row.market]??row.market : "Sin mercado"}</summary>
                 <p>{row.competition} · {formatMatchDateTime(row.kickoff)}</p>
                 <p>Prob. {rate(row.probability)} · Cuota {row.price?.toFixed(2)??"—"} · {row.bookmaker??"—"}</p>
-                <p>Capital al decidir {money(row.capital_before_cents)} · Posterior {money(row.capital_after_cents)}</p>
-                {row.settled_at && <p>Liquidada {formatMatchDateTime(row.settled_at)}</p>}
+                <p>Banca al decidir {money(row.capital_before_cents)} · Efectivo disponible {money(row.capital_available_before_cents)} · Posterior {money(row.capital_after_cents)}</p>
+                {row.settled_at && <p>Liquidación {row.settlement_clock==="estimated" ? "estimada" : "registrada"} · {formatMatchDateTime(row.settled_at)}</p>}
                 {row.allocation && <CapitalAllocation allocation={row.allocation}/>}
                 {row.adaptive ? <>
                   <p>CAI v{row.adaptive.version ?? 1} {row.adaptive.profile} · {rate(row.adaptive.fraction)} de exposición · {money(row.stake_cents)}</p>

@@ -82,6 +82,9 @@ def report(
     history_direction: Literal["asc", "desc"] = "desc",
     history_page: int = Query(1, ge=1),
     history_size: int = Query(25),
+    # Spec 8: pedir un lote completo por su identificador, al margen de la
+    # pagina/orden/filtro de historial activos (ver `capital_lab_history`).
+    history_batch: str | None = Query(None, max_length=160),
     compact: bool = False,
     include_curves: bool = False,
     part: Literal["summary"] | None = None,
@@ -102,7 +105,7 @@ def report(
             competition=competition, period=period, round_number=round_number, cohort=cohort, date_from=date_from,
             date_to=date_to, compare_by=compare_by, seed=seed, n_paths=n_paths, history_search=history_search,
             history_status=history_status, history_sort=history_sort, history_direction=history_direction,
-            history_page=history_page, history_size=history_size, compact=compact,
+            history_page=history_page, history_size=history_size, history_batch=history_batch, compact=compact,
             include_curves=include_curves and view == "comparison" and compare_by == "strategy", part=part,
         )
     except ValueError as exc:

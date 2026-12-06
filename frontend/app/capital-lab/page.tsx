@@ -125,7 +125,13 @@ export default async function CapitalLabPage({searchParams}: {searchParams: Sear
   const rankingOnly = (searchParams.tab as string | undefined) === "ranking";
   const overview = !searchParams.tab || rankingOnly;
   const view = legacyView ?? "simulator";
-  const search: Search = {...searchParams, tab:view, mode: searchParams.mode ?? (view==="live" ? "prospective" : undefined)};
+  const search: Search = {
+    ...searchParams,
+    scope: searchParams.scope ?? "all",
+    market_scope: searchParams.market_scope ?? "no_corners",
+    tab: view,
+    mode: searchParams.mode ?? (view === "live" ? "prospective" : undefined),
+  };
   const query = reportQuery(search, view).toString();
   const [report, competitions, customMethods] = await Promise.all([
     overview ? null : apiFetch<CapitalReport>(`/capital-lab/report?${query}&part=summary`).catch(() => null),

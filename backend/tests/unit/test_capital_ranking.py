@@ -62,7 +62,7 @@ def test_top_evaluates_full_catalog_and_excludes_retrospective_fit(db_session):
     db_session.flush()
     args = dict(period="all", now=datetime(2026, 12, 2, 8))
     report = rank.ranking(db_session, family="kelly", **args)
-    assert report["evaluated"] == 8 * 6 * 15
+    assert report["evaluated"] == 8 * 7 * 15
     assert report["top"] and {row["family"] for row in report["rows"]} == {"kelly"}
     assert all(not row["retrospective_fit"] for row in report["top"])
     assert report["top"][0]["confidence"]["sample"] == 1

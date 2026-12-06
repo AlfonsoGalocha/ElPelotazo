@@ -83,7 +83,10 @@ export default function Arena({page, query, catalog}: {page:ArenaPage|null; quer
   }
 
   return <div className="space-y-3">
-    <Filters tab="arena" query={query}>
+    <details className={panel} open={Boolean(query.q || query.strategy || query.band || query.market_scope ||
+      query.period || query.capital_method || query.capital_family || query.sort_by || query.order)}>
+      <summary className="cursor-pointer">Filtros y orden</summary>
+      <Filters tab="arena" query={query}>
       <SelectField title="Periodo" name="period" options={PERIOD_LABELS} value={query.period ?? "cumulative"}/>
       <SelectField title="Estrategia" name="strategy" options={options(catalog.strategies,STRATEGY_LABELS)} value={query.strategy}/>
       <SelectField title="Rango" name="band" options={options(catalog.bands,BAND_LABELS)} value={query.band}/>
@@ -91,9 +94,16 @@ export default function Arena({page, query, catalog}: {page:ArenaPage|null; quer
       <SelectField title="Mercado" name="market_scope" options={options(catalog.market_scopes,MARKET_SCOPE_LABELS)} value={query.market_scope}/>
       <SelectField title="Ordenar por" name="sort_by" options={ARENA_SORT_LABELS} value={query.sort_by}/>
       <SelectField title="Orden" name="order" options={{desc:"Descendente",asc:"Ascendente"}} value={query.order}/>
-    </Filters>
+      </Filters>
+    </details>
     <section className={panel}>
-      <h2 className="mb-2 font-semibold">Clasificación · {PERIOD_LABELS[page?.period ?? query.period ?? "cumulative"]}</h2>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="mb-1 font-semibold">Clasificación general · {PERIOD_LABELS[page?.period ?? query.period ?? "cumulative"]}</h2>
+          <p className="text-sm text-slate-400">Resultado liquidado · banca virtual. Cada bot compite con su propio historial y nivel de riesgo.</p>
+        </div>
+        <Link className="text-sm text-violet-300 underline" href="/bot-center/coliseo?view=3d">Coliseo 3D y Supervisor</Link>
+      </div>
       {!page?.has_evidence && <p className="mb-2 text-sm text-amber-300" role="status">
         Todavía no hay resultados liquidados suficientes para establecer una clasificación significativa.</p>}
     <div className="my-2" aria-label="Selección del comparador">
@@ -107,18 +117,21 @@ export default function Arena({page, query, catalog}: {page:ArenaPage|null; quer
     </div>
       <div className="overflow-x-auto">
         <ResponsiveTable mode="cards" primary="0,3,4,5,6,9" className="bot-arena-table text-left">
-          <thead className="text-xs text-slate-400"><tr>{["Bot","Estrategia y rango","Método","A/F","Acierto","Beneficio","ROI","Drawdown","Puntuación","Evidencia"]
+          <thead className="text-xs text-slate-400"><tr>{["Bot","Estrategia y rango","Método","A/F","Acierto","Resultado neto","ROI","Drawdown","Puntuación","Evidencia"]
             .map(label=><th scope="col" key={label}>{label}</th>)}</tr></thead>
-          <tbody>{page?.rows.map(row=><ResponsiveRow key={row.bot_id} className="border-t border-surface-border/60">
+          <tbody>{page?.rows.map((row,index)=><ResponsiveRow key={row.bot_id} className="border-t border-surface-border/60">
             <td><label className="mr-2 inline-flex items-center gap-1">
               <input aria-label={"Comparar "+row.name} type="checkbox" checked={picked.some(p=>p.id===row.bot_id)}
                 disabled={picked.length>=4 && !picked.some(p=>p.id===row.bot_id)} onChange={()=>toggle(row)}/>
-            </label><Link className="font-medium text-purple-200 hover:underline" href={botUrl(row.bot_id)}>{row.name}</Link></td>
+            </label><Link className="font-medium text-purple-200 hover:underline"
+              href={botUrl(row.bot_id)+"?tab=operations&decision=selected"}>
+              {row.settled_count > 0 && `${(page.page-1)*page.page_size+index+1}. `}Bot #{row.bot_id}
+            </Link>{!row.name.startsWith("Catálogo") && <span className="block text-xs text-slate-400">{row.name}</span>}</td>
             <td data-label="Estrategia y rango">{STRATEGY_LABELS[row.strategy] ?? row.strategy}<br/>{BAND_LABELS[row.band] ?? row.band}</td>
             <td data-label="Método" className="!whitespace-normal">{capitalLabel(row.capital_method,row.capital_params,catalog)}</td>
             <td data-label="Aciertos / fallos">{row.wins} / {row.losses}</td>
             <td data-label="Acierto">{rate(row.hit_rate)}</td>
-            <td data-label="Beneficio" className={tone(row.net_profit_cents)}>{money(row.net_profit_cents)}</td>
+            <td data-label="Resultado neto" className={row.settled_count ? tone(row.net_profit_cents) : "text-slate-400"}>{row.settled_count ? money(row.net_profit_cents) : "Sin liquidar"}</td>
             <td data-label="ROI">{rate(row.roi)}</td>
             <td data-label="Drawdown">{money(row.max_drawdown_cents)}</td>
             <td data-label="Puntuación" title={row.quality ? `Cobertura ${row.quality.coverage} %; escala 0–100` : "Componentes no evaluables"}>

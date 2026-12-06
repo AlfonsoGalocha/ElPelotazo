@@ -35,7 +35,10 @@ from backend.app.normalization.competitions import (
 WEIGHTS = {"original": 1., "corregida": None, "mixta_80_20": .8, "mixta_65_35": .65,
            "mixta_50_50": .5, "mixta_35_65": .35, "mixta_20_80": .2, "mercado": 0.}
 BANDS = {"principal": (1.35, 1.90), "1.20-1.34": (1.20, 1.35), "1.35-1.50": (1.35, 1.51),
-         "1.51-1.70": (1.51, 1.71), "1.71-1.90": (1.71, 1.90), "1.20-1.90": (1.20, 1.90)}
+         "1.51-1.70": (1.51, 1.71), "1.71-1.90": (1.71, 1.90), "1.20-1.90": (1.20, 1.90),
+         "1.30-1.70": (1.30, 1.70)}
+ODDS_BREAKDOWN_BANDS = ("1.20-1.34", "1.35-1.50", "1.51-1.70", "1.71-1.90")
+INCLUSIVE_UPPER_BANDS = {"principal", "1.71-1.90", "1.20-1.90", "1.30-1.70"}
 LEAGUES = PRIMARY_COMPETITIONS
 # v2-2: quote currency follows the last confirmed download (as in the ranking), not the origin stamp.
 SCHEMA_VERSION = "shadow-v2-2"
@@ -94,7 +97,7 @@ def _consensus_filtered(quotes):
 
 def in_band(price, name):
     lo, hi = BANDS[name]
-    return lo <= price <= hi if hi == 1.90 else lo <= price < hi
+    return lo <= price <= hi if name in INCLUSIVE_UPPER_BANDS else lo <= price < hi
 
 
 def independent_reference(rows, market, lookup, quote):
@@ -517,7 +520,7 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False):
+                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False, kickoff_before=None):
     from backend.app.services.prematch import capture_choice, cohort_key, policy, upcoming_provisionals
 
     capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
@@ -542,6 +545,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         schedule = db.query(Match).join(Competition).filter(Competition.code.in_(visible))
         period_fixtures = _strategy_period_filter(db, schedule, visible, period, round_number)
         period_fixtures = period_fixtures.order_by(Match.kickoff_utc, Match.id).all()
+    if kickoff_before is not None:
+        query = query.filter(Match.kickoff_utc < kickoff_before)
     if date_from:
         query = query.filter(Match.kickoff_utc >= date_from)
     if date_to:
@@ -565,7 +570,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     history = []
     fixture_counts = defaultdict(int)
     if view == "ranking":
-        configurations = {(name, key, variant): {"wins": 0, "losses": 0, "profit_cents": 0}
+        configurations = {(name, key, variant): {"wins": 0, "losses": 0, "profit_cents": 0, "current_win_streak": 0}
                           for name in strategies for key in BANDS for variant in ("all", "no_corners", "only_corners")}
 
     for capture, match, corners in captures:
@@ -589,18 +594,18 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                 continue
             for name in strategies:
                 for key in BANDS:
-                    row = capture.payload["decisions"].get(f"{name}:{key}")
-                    if not row:
-                        continue
-                    result = outcome(row["market"])
-                    if result not in ("won", "lost"):
-                        continue
-                    profit = ticket_profit({**row, "outcome": result}, stake_cents)
-                    variant = "only_corners" if market_in_variant(row["market"], "only_corners") else "no_corners"
-                    for group in ("all", variant):
-                        counts = configurations[name, key, group]
+                    for variant in ("all", "no_corners", "only_corners"):
+                        row = capture_choice(capture.payload, name, key, variant)
+                        if not row or not market_in_variant(row["market"], None if variant == "all" else variant):
+                            continue
+                        result = outcome(row["market"])
+                        if result not in ("won", "lost"):
+                            continue
+                        profit = ticket_profit({**row, "outcome": result}, stake_cents)
+                        counts = configurations[name, key, variant]
                         counts["wins" if result == "won" else "losses"] += 1
                         counts["profit_cents"] += profit
+                        counts["current_win_streak"] = counts["current_win_streak"] + 1 if result == "won" else 0
             continue
 
         label = f"{match.home_team.canonical_name} – {match.away_team.canonical_name}"
@@ -616,7 +621,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             fixture["teams"] = [{"name": team.canonical_name, "logo_url": team.logo_url}
                                 for team in (match.home_team, match.away_team)]
         if capital_history:
-            fixture["capital_round_key"] = (match.competition_id, match.round_name or match.matchday)
+            fixture["capital_round_key"] = (match.competition_id, match.season_id, match.round_name or match.matchday)
         if view == "evolution":
             fixture.update(season=seasons.get(match.season_id), round=match.round_name or match.matchday)
         tickets = {}
@@ -745,7 +750,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                                  for code, count in fixture_counts.items()},
                    "by_market": breakdown(decisions[name], lambda r: r["market"]),
                    "by_odds": breakdown(decisions[name], lambda r: next(
-                       (b for b in list(BANDS)[1:-1] if in_band(r["price"], b)), "other"))}
+                       (b for b in ODDS_BREAKDOWN_BANDS if in_band(r["price"], b)), "other"))}
             for name in strategies
         },
         "history": [] if dashboard else history[::-1] if history_limit is None else history[-history_limit:][::-1],

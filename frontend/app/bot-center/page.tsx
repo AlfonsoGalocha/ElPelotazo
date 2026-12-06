@@ -44,6 +44,7 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
   if(view==="builder") botQuery.set("experimental_group","catalog");
   const historyQuery = request(query,[...pageKeys,"decision","result","market","bot_id","sort_by"]);
   const arenaQuery = request(query,[...pageKeys,...botKeys,"period"]);
+  arenaQuery.set("status","active");
   const supervisorQuery = request(query,[...pageKeys,"strategy","band","capital_family","capital_method","state","sort_by"]);
   const evolutionQuery = request(query,[...pageKeys,"status"]);
   const championQuery = new URLSearchParams({

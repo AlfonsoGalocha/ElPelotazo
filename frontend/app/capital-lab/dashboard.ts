@@ -39,7 +39,7 @@ export const STRESS_TEST_METHODS = new Set(["pct_alta_5"]);
 export const OPTIMAL_RETROSPECTIVE_METHOD_NAME = "optima_retrospectiva";
 export const HYPOTHETICAL_ACCURACY_RATES = [0.60, 0.65, 0.70, 0.72, 0.73, 0.735, 0.74, 0.75, 0.77, 0.80];
 
-export const CAPITAL_BANDS = ["principal", "1.20-1.34", "1.35-1.50", "1.51-1.70", "1.71-1.90", "1.20-1.90"];
+export const CAPITAL_BANDS = ["principal", "1.20-1.34", "1.35-1.50", "1.51-1.70", "1.71-1.90", "1.20-1.90", "1.30-1.70"];
 export const bandLabel = (band: string) => band === "principal" ? "Principal · 1,35–1,90" :
   (band === "1.20-1.90" ? "Amplio · " : "") + band.replaceAll(".", ",").replace("-", "–");
 
@@ -52,7 +52,7 @@ export type View = keyof typeof tabs;
 export type Search = CapitalFilters & {
   tab?: View; compare_by?: "method" | "strategy";
   history_search?: string; history_status?: string; history_sort?: string; history_direction?: string;
-  history_page?: string; history_size?: string;
+  history_page?: string; history_size?: string; history_batch?: string;
 };
 
 export type CapitalSummary = {
@@ -65,12 +65,14 @@ export type CapitalTicket = {
   match_id: number; match: string; league: string; competition: string; kickoff: string; decision_at: string;
   market: string | null; probability: number | null; price: number | null; bookmaker: string | null;
   allocation?: import("@/components/CapitalAllocation").AllocationAudit | null;
+  batch_id?:string|null; batch_size?:number|null; settlement_clock?:"observed"|"estimated"|null;
   adaptive?: {profile:string; version?:number; equity_cents?:number; realized_net_cents?:number;
     effective_reserve_cents?:number; spendable_cents?:number; p_prediction:number; p_adapted:number; p_robust:number; fraction:number;
     uncertainty_width:number; posterior_sigma:number; batch_size:number; throttle:number;
     available_cents:number; committed_cents:number; cash_buffer_cents:number;
     history:{n:number; accuracy:number|null; roi:number|null}; recent:Record<string,{n:number;accuracy:number|null;roi:number|null}>};
   stake_cents: number; status: string; profit_cents: number | null; capital_before_cents: number;
+  capital_available_before_cents?: number | null;
   capital_after_cents: number; reason: string; settled_at?: string | null; teams?: {name:string;logo_url:string|null}[];
 };
 export type CapitalHistoryPage = {rows: CapitalTicket[]; total: number; page: number; page_size: number};
@@ -96,11 +98,15 @@ export type OptimalCapitalizationAnalysis = {
     median_worst_losing_streak: number; median_volume_cents: number; median_single_bet_commitment_cents: number;
   }>;
 };
+type CapitalChartPoint = EquityPoint & {before_cents:number;kind:string;count?:number;match?:string|null;round?:string|null;
+  available_cents?:number;committed_cents?:number;reserve_cents?:number;drawdown_cents?:number};
+
 export type CapitalReport = {
   mode: string; bankroll_mode: string; strategy: string; method: string; band: string; market_scope: string;
   method_family: string; is_stress_test: boolean; summary: CapitalSummary;
   history?: CapitalHistoryPage; equity_curve?: EquityPoint[];
-  chart_curve?: (EquityPoint & {before_cents:number;kind:string;count?:number;match?:string|null;round?:string|null})[];
+  chart_curve?: CapitalChartPoint[];
+  capital_timeline?: CapitalChartPoint[]; engine_version?:string;
   adaptive?: {max_committed_cents:number; milestones:{target:number;reached:boolean}[];
     timeline?:{at:string; kind:string; equity_cents:number; net_cents:number; committed_cents:number; available_cents:number; reserve_cents:number}[];
     initial_capital_cents?:number;
@@ -149,7 +155,7 @@ export function reportQuery(search: Search, view: View | "export") {
     date_from: search.date_from, date_to: search.period === "date" ? search.date_from : search.date_to, compare_by: search.compare_by,
     history_search: search.history_search, history_status: search.history_status,
     history_sort: search.history_sort, history_direction: search.history_direction,
-    history_page: search.history_page, history_size: search.history_size,
+    history_page: search.history_page, history_size: search.history_size, history_batch: search.history_batch,
     view: view === "export" ? "export" : view,
   };
   return new URLSearchParams(Object.entries(values).filter((entry): entry is [string, string] =>

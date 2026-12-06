@@ -5,7 +5,7 @@ inventa estrategias, bandas ni configuraciones de capital -- genera un `Bot`
 real (identidad + version + banca propia, via `bot_center_engine.create_bot`)
 por cada combinacion de:
 
-- Las 8 estrategias (`strategy_shadow.WEIGHTS`) y 6 bandas
+- Las 8 estrategias (`strategy_shadow.WEIGHTS`) y las bandas
   (`strategy_shadow.BANDS`) ya existentes.
 - Las 3 cohortes de mercado (`bot_center_engine.MARKET_SCOPES`).
 - Las configuraciones de capital YA DEFINIDAS en los dos laboratorios:

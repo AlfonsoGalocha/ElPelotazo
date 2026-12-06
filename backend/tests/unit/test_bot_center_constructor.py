@@ -18,8 +18,8 @@ EXPECTED_SIZE = len(WEIGHTS) * len(BANDS) * len(MARKET_SCOPES) * (len(REFERENCE_
 
 
 def test_catalog_size_matches_combinatoria_documentada():
-    # 8 estrategias x 6 bandas x 3 cohortes x 14 configuraciones de capital.
-    assert EXPECTED_SIZE == 2016
+    # 8 estrategias x 7 bandas x 3 cohortes x 14 configuraciones de capital.
+    assert EXPECTED_SIZE == 2352
     assert catalog_size() == EXPECTED_SIZE
 
 

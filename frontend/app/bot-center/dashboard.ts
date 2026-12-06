@@ -17,7 +17,7 @@ export const STRATEGY_LABELS: Record<string, string> = {
 };
 export const BAND_LABELS: Record<string, string> = {
   principal: "Principal (1.35-1.90)", "1.20-1.34": "1.20 - 1.34", "1.35-1.50": "1.35 - 1.50",
-  "1.51-1.70": "1.51 - 1.70", "1.71-1.90": "1.71 - 1.90", "1.20-1.90": "1.20 - 1.90",
+  "1.51-1.70": "1.51 - 1.70", "1.71-1.90": "1.71 - 1.90", "1.20-1.90": "1.20 - 1.90", "1.30-1.70": "1,30–1,70",
 };
 export const METHOD_LABELS: Record<string, string> = {
   fixed: "Importe fijo", percent: "Porcentaje del disponible", reinvestment: "Reinversión de beneficios",

@@ -234,7 +234,7 @@ def test_ensure_reference_scenarios_es_idempotente_y_acotado(db_session):
     configs_2 = db.query(CapitalMethodConfig).count()
     ledgers_2 = db.query(CapitalLabLedger).count()
     assert configs_1 == configs_2 == len(REFERENCE_METHOD_SEEDS)
-    assert ledgers_1 == ledgers_2 == 8 * 8 * 6 * 3  # estrategias x metodos x bandas x market_scope
+    assert ledgers_1 == ledgers_2 == 8 * 8 * 7 * 3  # estrategias x metodos x bandas x market_scope
 
 
 def test_configuracion_de_metodo_no_se_reescribe_al_re_sembrar(db_session):
@@ -421,7 +421,7 @@ def test_freeze_optimal_capitalization_is_idempotent(db_session):
     assert db.query(CapitalMethodConfig).filter_by(method="optimal_fraction", name=config_a.name).count() == 1
 
 
-def test_freeze_optimal_capitalization_never_uses_future_information(db_session):
+def test_freeze_optimal_capitalization_never_uses_future_information(db_session, monkeypatch):
     """La fraccion congelada en `now` no debe depender de capturas
     posteriores a `now` -- aunque esas capturas ya existan en la BD (por
     ejemplo tras un reinicio tardio, o en esta misma prueba)."""
@@ -439,11 +439,15 @@ def test_freeze_optimal_capitalization_never_uses_future_information(db_session)
     db.flush()
     from backend.app.services.capital_lab import freeze_optimal_capitalization
 
-    config, _ = freeze_optimal_capitalization(db, strategy="original", band="principal", market_scope="all",
+    ready = early.kickoff_utc + timedelta(hours=2)
+    monkeypatch.setattr(capital_lab, "_settlement_evidence",
+                        lambda db, ids: {(early.id, "home_win", True): ready})
+    before, _ = freeze_optimal_capitalization(db, strategy="original", band="principal", market_scope="all",
                                               scope="all", now=NOW)
-    # Solo la captura anterior a `now` -- la posterior existe en la BD pero
-    # no debe influir en la fraccion congelada en este instante.
-    assert config.params["universe"]["n"] == 1
+    after, _ = freeze_optimal_capitalization(db, strategy="original", band="principal", market_scope="all",
+                                             scope="all", now=ready)
+    assert before.params["universe"]["n"] == 0
+    assert after.params["universe"]["n"] == 1
 
 
 def test_cached_replay_and_risk_refresh_after_settlement(db_session, monkeypatch):
@@ -556,3 +560,186 @@ def test_v2_historical_bankroll_updates_after_one_settlement_and_keeps_other_com
     other_band = replay_historical(db, strategy="original", method="cai", params=params, band="1.20-1.90")
     assert other_band.tickets[0]["adaptive"]["history"]["n"] == 0
     assert other_band.tickets[0]["adaptive"]["equity_cents"] == 30000
+
+
+@pytest.mark.parametrize("size", [1, 2, 5, 10, 20])
+def test_percent_batch_and_timeline_reconcile(db_session, size):
+    league, season = make_league(db_session)
+    kickoff = NOW + timedelta(hours=5)
+    for _ in range(size):
+        match = make_match(db_session, league, season, kickoff=kickoff, status="finished",
+                           home_goals=2, away_goals=0)
+        db_session.add(capture_for(match, captured_at=NOW, decisions={"original:principal": decision(price=1.5)}))
+    db_session.flush()
+    result = replay_historical(db_session, strategy="original", method="percent", params={"fraction": .05})
+    assert {row["stake_cents"] for row in result.tickets} == {1500}
+    assert {row["batch_size"] for row in result.tickets} == {size}
+    assert {row["settlement_clock"] for row in result.tickets} == {"estimated"}
+    commit, settlement = result.capital_timeline
+    assert commit["committed_cents"] == size * 1500
+    assert commit["equity_cents"] == 30_000
+    assert settlement["committed_cents"] == 0
+    assert settlement["available_cents"] == 30_000 + size * 750
+
+
+def test_frozen_method_cannot_replay_earlier_selections(db_session):
+    league, season = make_league(db_session)
+    for delay in (-1, 1):
+        m = make_match(db_session, league, season, kickoff=NOW+timedelta(days=delay,hours=5))
+        db_session.add(capture_for(m, captured_at=NOW+timedelta(days=delay), decisions={
+            "original:principal": decision(price=1.5),
+        }))
+    db_session.flush()
+    replay = replay_historical(db_session, strategy="original", method="optimal_fraction",
+                               params={"fraction": .02, "computed_at": NOW.isoformat()})
+    assert len(replay.tickets) == 1
+    assert replay.tickets[0]["decision_at"] > NOW.isoformat()
+
+
+# ---------------------------------------------------------------------------
+# Correccion integral de Capital Lab (pedido del usuario, 2026-12-06): casos
+# que la suite anterior no cubria explicitamente -- solapamiento de partidos,
+# persistencia de la reserva protegida, rachas de reinversion, redondeo,
+# invariante de drawdown y permutacion completa a nivel de `_replay()` (no
+# solo de `resolve_batch()`, que ya tenia su propia prueba de permutacion en
+# `test_capital_allocation.py`).
+# ---------------------------------------------------------------------------
+
+def test_partidos_solapados_comparten_estado_aunque_no_sean_simultaneos(db_session):
+    """Spec 2/10: B se decide mientras A sigue comprometido (solapamiento,
+    no coincidencia exacta de instante) -- B debe ver el efectivo YA reducido
+    por A, nunca una foto independiente. Si B recibiera 1000 en vez de 900
+    seria la señal de que el ledger no se comparte entre solapes."""
+    db = db_session
+    league, season = make_league(db)
+    t0 = NOW
+    early = make_match(db, league, season, kickoff=t0 + timedelta(minutes=10), status="finished",
+                       home_goals=2, away_goals=0)
+    late = make_match(db, league, season, kickoff=t0 + timedelta(hours=1, minutes=10), status="finished",
+                      home_goals=0, away_goals=1)
+    db.add(capture_for(early, captured_at=t0, decisions={"original:principal": decision(price=1.6)}))
+    db.add(capture_for(late, captured_at=t0 + timedelta(hours=1), decisions={"original:principal": decision(price=1.6)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="percent", params={"fraction": .1},
+                               band="principal", market_scope="all", initial_capital_cents=10_000, scope="all")
+    by_match = {t["match_id"]: t for t in result.tickets}
+    assert by_match[early.id]["stake_cents"] == 1000  # 10% de 10.000, nadie mas comprometido todavia.
+    assert by_match[late.id]["stake_cents"] == 900  # 10% de 9.000: el compromiso de `early` ya estaba restado.
+    assert result.equity_cents == 10_000 + 600 - 900  # early gana, late pierde.
+    assert result.available_cents == result.equity_cents
+
+
+def test_reserva_protegida_persiste_tras_varias_liquidaciones(db_session):
+    db = db_session
+    league, season = make_league(db)
+    for i in range(4):
+        m = make_match(db, league, season, kickoff=NOW + timedelta(hours=1, minutes=i), status="finished",
+                      home_goals=2, away_goals=0)
+        db.add(capture_for(m, captured_at=NOW - timedelta(hours=4, minutes=-i),
+                           decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="reserve",
+                               params={"base_stake_cents": 1000, "reserve_fraction": .5},
+                               band="principal", market_scope="all", initial_capital_cents=10_000, scope="all")
+    assert all(t["decision"] == "selected" for t in result.tickets)
+    assert result.protected_reserve_cents == 5_000  # nunca se toca, en ningun punto del timeline.
+    assert all(point["reserve_cents"] == 5_000 for point in result.capital_timeline)
+    assert result.equity_cents == 10_000 + 4 * 600
+    assert result.available_cents == 5_000 + 4 * 600
+
+
+def test_reinversion_reduce_el_importe_tras_una_perdida_y_lo_recupera_tras_ganar(db_session):
+    """Spec 3/10: racha. Dos liquidaciones iniciales (fase de importe base,
+    cuenten como ganen o pierdan) fijan el contador de liquidaciones; a
+    partir de ahi el importe es una fraccion del neto realizado, nunca del
+    capital comprometido ni de beneficios todavia pendientes de liquidar."""
+    db = db_session
+    league, season = make_league(db)
+    specs = [(0, True), (1, True), (2, False), (3, True)]  # (indice, gana)
+    matches = []
+    for i, _ in specs:
+        m = make_match(db, league, season, kickoff=NOW + timedelta(hours=5 * i, minutes=10), status="finished")
+        matches.append(m)
+    for (i, won), m in zip(specs, matches):
+        m.home_goals, m.away_goals = (1, 0) if won else (0, 1)
+        db.add(capture_for(m, captured_at=NOW + timedelta(hours=5 * i),
+                           decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="reinvestment",
+                               params={"base_stake_cents": 1000, "lockup_selections": 2, "profit_fraction": .5},
+                               band="principal", market_scope="all", initial_capital_cents=10_000, scope="all")
+    ordered = sorted(result.tickets, key=lambda t: t["kickoff"])
+    assert [t["stake_cents"] for t in ordered] == [1000, 1000, 600, 300]
+    assert [t["reason"] for t in ordered] == ["fase_inicial_capital_base", "fase_inicial_capital_base",
+                                              "reinversion_de_beneficios", "reinversion_de_beneficios"]
+    assert result.equity_cents == 10_780  # 10.000 + 600 + 600 - 600 + 180, ver formulas de `size_reinvestment`.
+
+
+def test_porcentaje_redondea_siempre_hacia_abajo_a_centimos(db_session):
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1))
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1), decisions={"original:principal": decision(price=1.6)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="percent", params={"fraction": 1 / 3},
+                               band="principal", market_scope="all", initial_capital_cents=10_000, scope="all")
+    ticket = result.tickets[0]
+    assert ticket["stake_cents"] == 3333  # floor(10000/3), nunca redondeo al alza.
+    assert ticket["capital_available_before_cents"] == 10_000
+
+
+def test_drawdown_del_timeline_no_salta_por_comprometer_solo_por_perder(db_session):
+    """Spec 9: comprometer capital no mueve el patrimonio (sale de efectivo
+    libre, entra en comprometido) -- el drawdown solo puede crecer en la
+    liquidacion que realiza la perdida, nunca en el punto de compromiso."""
+    db = db_session
+    league, season = make_league(db)
+    match = make_match(db, league, season, kickoff=NOW + timedelta(hours=1), status="finished",
+                       home_goals=0, away_goals=1)
+    db.add(capture_for(match, captured_at=NOW - timedelta(hours=1),
+                       decisions={"original:principal": decision(price=1.6, probability=0.7)}))
+    db.flush()
+    result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000},
+                               band="principal", market_scope="all", initial_capital_cents=30_000, scope="all")
+    commit_point, settlement_point = result.capital_timeline
+    assert commit_point["kind"] == "commit" and commit_point["drawdown_cents"] == 0
+    assert commit_point["equity_cents"] == 30_000  # comprometer no es perder.
+    assert settlement_point["kind"] == "settlement" and settlement_point["drawdown_cents"] == 1000
+    assert settlement_point["equity_cents"] == 29_000
+
+
+def test_permutacion_completa_del_replay_no_cambia_el_resultado_final(db_session):
+    """Spec 2/10: baraja el orden exacto de la lista que ve `_replay()`
+    (no solo el orden de insercion en la BD, ya cubierto por
+    `test_partidos_simultaneos_comparten_el_presupuesto`) para blindar el
+    cableado completo commit->resolve_batch->settle, no solo `resolve_batch`
+    en aislamiento (que ya tiene su propia prueba de permutacion)."""
+    from random import Random
+
+    db = db_session
+    league, season = make_league(db)
+    kickoff = NOW + timedelta(hours=2)
+    for _ in range(5):
+        m = make_match(db, league, season, kickoff=kickoff)
+        db.add(capture_for(m, captured_at=NOW, decisions={"original:principal": decision(price=1.5)}))
+    db.flush()
+
+    inputs = capital_lab.HistoricalInputs(db)
+    rows = inputs.history(band="principal", competition=None, scope="all", market=None, date_from=None,
+                          date_to=None, cohort="all", period=None, round_number=None)
+    selected = [(row, pick) for row in rows
+                if (pick := capital_lab._historical_pick(row, "original", "all"))
+                and capital_lab._market_scope_matches(pick["market"], "all")]
+    assert len(selected) == 5
+    timing = capital_lab._observed_history_times(
+        db, selected, evidence=inputs.settlement_evidence({row["match_id"] for row, _ in selected}))
+
+    baseline = capital_lab._replay(inputs, selected, len(selected), "percent", {"fraction": .1}, 10_000, "cumulative", timing)
+    expected = {t["match_id"]: t["stake_cents"] for t in baseline.tickets}
+    for seed in range(8):
+        shuffled = list(selected)
+        Random(seed).shuffle(shuffled)
+        result = capital_lab._replay(inputs, shuffled, len(shuffled), "percent", {"fraction": .1}, 10_000,
+                                     "cumulative", timing)
+        assert {t["match_id"]: t["stake_cents"] for t in result.tickets} == expected
+        assert result.equity_cents == baseline.equity_cents

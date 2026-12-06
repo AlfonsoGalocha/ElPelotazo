@@ -904,7 +904,7 @@ def refresh_lab_odds() -> None:
 
     horizon = max(STRATEGY_CAPTURE_LEAD, timedelta(minutes=policy()["open_minutes"]))
     with session_scope() as db:
-        refreshed = refresh_imminent_odds(db, horizon=horizon, restrict_known_fixtures=True)
+        refreshed = refresh_imminent_odds(db, horizon=horizon, restrict_known_fixtures=True, scope="all")
     typer.echo(f"[refresh-lab-odds] {sum(refreshed.values())} partidos actualizados")
 
 

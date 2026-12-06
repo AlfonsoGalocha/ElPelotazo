@@ -66,7 +66,7 @@ def test_deterioration_out_of_range_wrong_line_and_cohorts(config):
                   candidate(4, 1.47, .77, market="corners_over", line=7.5)]
     data = prematch.evaluate([old], {}, NOW, config)
     result = prematch.evaluate(candidates, data, NOW + timedelta(minutes=5), config)
-    assert len(result) == 8 * 6 * 3
+    assert len(result) == 8 * 7 * 3
     assert result[KEY]["preferred"]["quote_id"] == 4
     goals = result["mixta_80_20:1.20-1.90:no_corners"]
     assert goals["state"] == "deteriorated"

@@ -1,6 +1,6 @@
 """Centro de Bots: API sobre `services/bot_center_engine.py`. Espejo de
 `/capital-lab` en estilo y manejo de errores -- nunca reinterpreta las 8
-estrategias ni las 6 bandas, solo expone el constructor/ciclo de vida/
+estrategias ni las bandas de cuotas, solo expone el constructor/ciclo de vida/
 historico de bots que componen el Laboratorio de Estrategias y el
 Laboratorio de Capital."""
 
@@ -11,12 +11,13 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import case, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.db.database import get_db
 from backend.app.db.models.bot_center import (
     Bot, BotArenaSnapshot, BotCenterDecision, BotConfig, BotLedger, BotMilestoneReport, BotSettlement, BotStatusEvent, SupervisorReport,
 )
+from backend.app.db.models.matches import Match
 from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
 from backend.app.services.bot_center_constructor import activate_catalog_bots, catalog_capital_configs, catalog_size, ensure_catalog_bots
 from backend.app.services.bot_center_engine import BotCenterError
@@ -38,7 +39,7 @@ ARENA_SORT_FIELDS = (
 @router.get("/catalog")
 def catalog(db: Session = Depends(get_db)):
     """Alimenta el formulario del Constructor (spec 2) -- nunca inventa
-    opciones, siempre las mismas 8 estrategias/6 bandas/5 metodos ya
+    opciones, siempre las mismas 8 estrategias, bandas y métodos ya
     existentes en los dos laboratorios."""
     return {
         "strategies": sorted(WEIGHTS), "bands": sorted(BANDS),
@@ -320,7 +321,16 @@ def all_decisions(
           "odds": BotCenterDecision.odds_price, "profit": BotSettlement.profit_cents}[sort_by]
     data = paginate(query.order_by((by.asc() if order == "asc" else by.desc()).nulls_last(),
                                     BotCenterDecision.id.desc()), page, page_size)
-    data["rows"] = [_decision_row(d, s, with_bot_id=True) for d, s in data["rows"]]
+    rows = [_decision_row(d, s, with_bot_id=True) for d, s in data["rows"]]
+    if rows:
+        names = {
+            match.id: f"{match.home_team.canonical_name} – {match.away_team.canonical_name}"
+            for match in db.query(Match).options(joinedload(Match.home_team), joinedload(Match.away_team))
+            .filter(Match.id.in_({row["match_id"] for row in rows}))
+        }
+        for row in rows:
+            row["match_name"] = names.get(row["match_id"])
+    data["rows"] = rows
     return data
 
 

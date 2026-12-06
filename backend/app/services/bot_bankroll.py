@@ -23,7 +23,7 @@ from backend.app.db.models.matches import Match, MatchOddsHistory
 from backend.app.db.models.modeling import Prediction
 from backend.app.db.models.publication import BotDecision, BotManualTicket, BotTrialCut, BotTrialDecision
 from backend.app.ingestion.api_football.client import ApiFootballClient
-from backend.app.normalization.competitions import PRIMARY_COMPETITIONS
+from backend.app.normalization.competitions import PRIMARY_COMPETITIONS, competition_scope_codes
 from backend.app.prediction.anomaly import compute_anomaly_flags
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.opportunities import assess_opportunity, forecast_priority, valid_probability
@@ -734,7 +734,7 @@ def record_manual_ticket(db, quote_id, stake_cents):
 
 
 def refresh_imminent_odds(db, now=None, horizon=dt.timedelta(minutes=70), stale_after=dt.timedelta(minutes=30),
-                          *, restrict_known_fixtures=False):
+                          *, restrict_known_fixtures=False, scope="primary"):
     """Refresh API-Football odds for fixtures about to be decided, so no stale price is frozen."""
     from sqlalchemy import func
 
@@ -748,8 +748,8 @@ def refresh_imminent_odds(db, now=None, horizon=dt.timedelta(minutes=70), stale_
     if not (settings.api_football_enabled and settings.api_football_key):
         return {}
     due = db.query(Match).join(Competition).filter(
-        trial_competitions(), Match.status == "scheduled",
-        Match.kickoff_utc > now, Match.kickoff_utc <= now + horizon,
+        Competition.code.in_(competition_scope_codes(scope)), Competition.enabled.is_not(False),
+        Match.status == "scheduled", Match.kickoff_utc > now, Match.kickoff_utc <= now + horizon,
     ).all()
     freshest = dict(db.query(MatchOdds.match_id, func.max(MatchOdds.fetched_at)).filter(
         MatchOdds.match_id.in_([m.id for m in due]), MatchOdds.snapshot_type == "pre_match",

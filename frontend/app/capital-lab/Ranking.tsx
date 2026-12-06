@@ -41,7 +41,7 @@ type Detail = {
 };
 type Result = {
   top:Row[]; rows:Row[]; detail:Detail|null; weights:Record<string,number>;
-  start:string; end:string; mode:string; method_version:string; evaluated:number; eligible:number;
+  start:string; end:string; mode:string; method_version:string; engine_version?:string; evaluated:number; eligible:number;
   pareto_count:number; page:number; pages:number; total:number; max_profit:Row|null; max_profit_reference:Row|null;
 };
 
@@ -190,7 +190,7 @@ export default function Ranking({search}: {search:Search}) {
     {error && <p role="alert" className="capital-note">{error}</p>}
     {result && !error && <>
       <p className="capital-note">{result.evaluated} combinaciones evaluadas · {result.eligible} con muestra clasificable ·
-         {" "}{formatMatchDateTime(result.start)} a {formatMatchDateTime(result.end)} · {result.method_version}</p>
+         {" "}{formatMatchDateTime(result.start)} a {formatMatchDateTime(result.end)} · {result.method_version}{result.engine_version ? ` · ${result.engine_version}` : ""}</p>
       <p className="capital-note">Pertenencia por inicio del partido. El cierre deja abiertas las operaciones pendientes.
         {result.mode==="accumulated" ? " La banca arrastra las decisiones previas y contabiliza sus liquidaciones dentro del intervalo."
           : " Cada combinación parte de la banca configurada desde su primera decisión incluida."}</p>

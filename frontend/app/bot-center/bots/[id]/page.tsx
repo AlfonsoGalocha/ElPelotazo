@@ -16,6 +16,8 @@ import "../../bot-center.css";
 const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4";
 const tabs = {summary:"Resumen",operations:"Operaciones",risk:"Riesgo",supervisor:"Supervisor",evolution:"Evolución"};
 type Analysis = {details:Comparison["rows"][number]["details"]; arena:ArenaRow|null; supervisor:SupervisorRow|null};
+type ColiseumRisk = {rule:string; equity:number; net:number; life:number; max_dd:number; exposure_mean:number;
+  warning:string|null; unavailable:string|null; estimate:{expected:number; ruin:number; drawdown_risk:number}|null};
 type Report = {run_at:string; report_type:string; payload:Record<string,unknown>};
 type Version = {id:number; version:number; name:string; reason:string|null; created_at:string};
 type StatusEntry = {id:number; state:string; at:string};
@@ -37,14 +39,15 @@ export default async function BotDetail({params,searchParams}:{params:{id:string
   const query:Query={...searchParams,tab,page_size:pageSize};
   const pageParams=new URLSearchParams(Object.entries(query).filter(([k,v])=>v && k!=="tab") as [string,string][]);
   const stateParams = new URLSearchParams({page: query.state_page ?? "1", page_size:query.state_size ?? "25"});
-  const [bot,analysis,operations,reports,versions,lineage,states] = await Promise.all([
+  const [bot,analysis,operations,reports,versions,lineage,states,coliseum] = await Promise.all([
     apiFetch<Bot>(endpoint).catch(()=>null),
-    tab==="summary" || tab==="risk" ? apiFetch<Analysis>(endpoint+"/analysis").catch(()=>null) : null,
+    tab==="summary" || tab==="risk" || tab==="operations" ? apiFetch<Analysis>(endpoint+"/analysis").catch(()=>null) : null,
     tab==="operations" ? apiFetch<DecisionPage>(endpoint+"/decisions?"+pageParams).catch(()=>null) : null,
     tab==="supervisor" ? apiFetch<Paged<Report>>(endpoint+"/supervisor?"+pageParams).catch(()=>null) : null,
     tab==="evolution" ? apiFetch<Paged<Version>>(endpoint+"/versions?"+pageParams).catch(()=>null) : null,
     tab==="evolution" ? apiFetch<{chain:LineageLink[]}>(endpoint+"/lineage").catch(()=>null) : null,
     tab==="evolution" ? apiFetch<Paged<StatusEntry>>(endpoint+"/states?"+stateParams).catch(()=>null) : null,
+    tab==="risk" || tab==="supervisor" ? apiFetch<ColiseumRisk>(`/bot-center/coliseum/bots/${id}`).catch(()=>null) : null,
   ]);
   if(!bot) notFound();
   const {config,ledger}=bot;
@@ -77,6 +80,11 @@ export default async function BotDetail({params,searchParams}:{params:{id:string
         <pre className="mt-2 overflow-auto text-xs">{JSON.stringify(config,null,2)}</pre></details>
     </>}
     {tab==="operations" && <>
+      <Metrics items={[
+        ["Aciertos / fallos",stats ? `${stats.wins} / ${stats.losses}` : "—"],
+        ["Acierto",stats && stats.wins+stats.losses ? rate(stats.wins/(stats.wins+stats.losses)) : "—"],
+        ["Pendientes",stats?.pending ?? "—"],["Abstenciones",stats?.abstentions ?? "—"],
+      ]}/>
       <Filters path={root} tab={tab} query={query} placeholder="ID del partido o mercado">
         <SelectField title="Decisión" name="decision" options={{"":"Todas",selected:"Selección",abstained:"Abstención"}} value={query.decision}/>
         <SelectField title="Resultado" name="result" options={{"":"Todos",pending:"Pendiente",won:"Acierto",lost:"Fallo",void:"Anulada"}} value={query.result}/>
@@ -100,6 +108,18 @@ export default async function BotDetail({params,searchParams}:{params:{id:string
         </ol> : <p className="text-sm text-slate-400">Aún no hay evidencia liquidada.</p>}
       </section>
     </>}
+    {coliseum && <section className={panel}>
+      <h2 className="mb-2 font-semibold">El Coliseo</h2>
+      <p className="my-2">{coliseum.rule}</p>
+      <Metrics items={[
+        ["Resultado liquidado · banca virtual",eur(coliseum.net)],["Vida de la banca",rate(coliseum.life)],
+        ["Drawdown máximo",rate(coliseum.max_dd)],["Exposición media",rate(coliseum.exposure_mean)],
+        ["Resultado esperado · estimación",eur(coliseum.estimate?.expected)],["P(ruina) · estimación",rate(coliseum.estimate?.ruin)],
+        ["P(drawdown > 50 %) · estimación",rate(coliseum.estimate?.drawdown_risk)],
+      ]}/>
+      {coliseum.warning && <p className="mt-2 text-amber-300">{coliseum.warning}</p>}
+      {coliseum.unavailable && <p className="text-sm text-slate-400">{coliseum.unavailable}</p>}
+    </section>}
     {tab==="supervisor" && <section className={panel}>
       <h2 className="mb-2 font-semibold">Evaluaciones publicadas</h2>
       {!reports?.total && <p className="text-sm text-slate-400">Todavía no existen evaluaciones para este bot.</p>}

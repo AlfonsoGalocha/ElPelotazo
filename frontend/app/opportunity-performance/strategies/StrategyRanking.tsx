@@ -8,7 +8,7 @@ import {labels, money, panel, rate, tone, url, type Search} from "./dashboard";
 
 const variants = {all: "Todos los mercados", no_corners: "Sin córners", only_corners: "Solo córners"};
 type RankingRow = {strategy: string; band: string; variant: keyof typeof variants; wins: number; losses: number;
-  settled: number; accuracy: number; profit_cents: number; roi: number};
+  settled: number; current_win_streak: number; accuracy: number; profit_cents: number; roi: number};
 type RankedRow = RankingRow & {rank: number};
 export type RankingReport = {
   ranking: RankingRow[];
@@ -25,6 +25,7 @@ const columns: {id: string; label: string; compare: (a: RankedRow, b: RankedRow)
   {id: "band", label: "Cuota", compare: (a, b) => collator.compare(quota(a), quota(b)), ascending: true},
   {id: "accuracy", label: "Acierto", compare: (a, b) => a.accuracy - b.accuracy},
   {id: "record", label: "A/F", compare: (a, b) => a.wins - b.wins || a.losses - b.losses},
+  {id: "streak", label: "Racha actual", compare: (a, b) => a.current_win_streak - b.current_win_streak},
   {id: "settled", label: "Liquidadas", compare: (a, b) => a.settled - b.settled},
   {id: "profit", label: "Beneficio", compare: (a, b) => a.profit_cents - b.profit_cents},
   {id: "roi", label: "ROI", compare: (a, b) => a.roi - b.roi},
@@ -51,7 +52,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
     <p className="mt-1 text-sm text-slate-400">
       Todas las competiciones · {report.configuration_count} combinaciones evaluadas · {money(report.stake_cents)} ficticios por selección.
     </p>
-    <p className="mb-4 text-sm text-slate-400">Solo cuentan los aciertos y fallos liquidados. En caso de empate, se prioriza la muestra más amplia y después el beneficio. Una muestra pequeña puede encabezar la tabla.</p>
+    <p className="mb-4 text-sm text-slate-400">Solo cuentan los aciertos y fallos liquidados. En caso de empate, se prioriza la muestra más amplia y después el beneficio. La racha actual cuenta los aciertos consecutivos al final del periodo seleccionado, por orden de inicio del partido. Pulsa su columna para ordenar por racha.</p>
     {rows.length > 0 && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">
       <p>La última columna pulsada ordena primero. Las anteriores desempatan en el orden indicado.</p>
       {sort !== defaultSort && <button type="button" className="text-violet-300 hover:underline"
@@ -90,6 +91,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
           <td className="px-3 py-2">{bandLabel(row.band)}</td>
           <td className="px-3 py-2 font-semibold">{rate(row.accuracy)}</td>
           <td className="px-3 py-2">{row.wins}/{row.losses}</td>
+          <td className={`px-3 py-2 font-semibold ${row.current_win_streak > 0 ? "text-emerald-300" : "text-slate-400"}`}>{row.current_win_streak}</td>
           <td className="px-3 py-2">{row.settled}</td>
           <td className={`px-3 py-2 ${tone(row.profit_cents)}`}>{money(row.profit_cents)}</td>
           <td className={`px-3 py-2 ${tone(row.roi)}`}>{rate(row.roi)}</td>

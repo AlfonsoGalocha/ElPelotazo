@@ -38,7 +38,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
   return <div className="lab-shell">
     <FootballHeader/>
     <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
-      band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1})}/>
+      band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1, "1.30-1.70": 1})}/>
     {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
       {Object.keys(labels).map((key, index) => <Link key={key} href={url({...search, focus: key,
         strategy: search.strategy ? key : undefined, history_page: undefined, upcoming_page: undefined,

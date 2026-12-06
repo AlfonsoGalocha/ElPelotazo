@@ -1,7 +1,7 @@
 """Centro de Bots: motor de ejecucion compartido + constructor.
 
 Principio rector, igual que `capital_lab.py`: este modulo NUNCA genera
-selecciones nuevas ni reinterpreta las 8 estrategias/6 bandas existentes
+selecciones nuevas ni reinterpreta las 8 estrategias y bandas existentes
 (`strategy_shadow.WEIGHTS`/`BANDS`) -- solo lee las decisiones YA congeladas
 en `StrategyCapture.payload["decisions"]`. Tampoco reimplementa el
 dimensionamiento de capital: llama siempre a
@@ -92,7 +92,7 @@ def _validate_config_fields(*, strategy, band, capital_method, capital_method_pa
     if strategy not in strategy_shadow.WEIGHTS:
         raise BotCenterError(f"estrategia desconocida: {strategy}")
     if band not in strategy_shadow.BANDS:
-        raise BotCenterError(f"banda desconocida: {band} (solo las 6 bandas del Laboratorio de Estrategias)")
+        raise BotCenterError(f"banda desconocida: {band} (solo las bandas del Laboratorio de Estrategias)")
     if capital_method not in METHOD_SIZERS and capital_method != "cai":
         raise BotCenterError(f"metodo de capital desconocido: {capital_method}")
     if capital_method == "cai":

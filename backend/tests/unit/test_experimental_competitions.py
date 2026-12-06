@@ -63,7 +63,7 @@ def test_experimental_fixture_is_visible_only_in_its_scope_and_never_in_official
     assert upcoming["window_opens"] == now.isoformat() + "Z"
     assert capture_strategy_due(db, now - dt.timedelta(seconds=1), experimental=True) == 0
     preview = capture_strategy_due(db, now, experimental=True, preview_match_ids=[match.id])[match.id]
-    assert preview["predictions"] == 1 and len(preview["decision_reasons"]) == 48
+    assert preview["predictions"] == 1 and len(preview["decision_reasons"]) == 56
     assert db.get(StrategyCapture, match.id) is None
     assert capture_strategy_due(db, now) == 0
     assert capture_strategy_due(db, now, experimental=True) == 0

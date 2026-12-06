@@ -8,6 +8,7 @@ ElPelotazo analiza fútbol con modelos probabilísticos, estrategias comparables
 - **Laboratorio de Estrategias**. Ocho estrategias predictivas, seis rangos de cuota y capturas previas al partido. Incluye comparativas, evolución, historial y exportación.
 - **Capital Lab**. Replay y seguimiento prospectivo con métodos de capital, CAI, estrés y clasificación multicriterio por periodo. Los modos independiente y acumulado tienen relojes de evaluación separados. Véase [índice y validación](docs/capital_lab_ranking.md).
 - **Centro de Bots**. Catálogo, bancas virtuales independientes, decisiones, Arena, Supervisor, Élite y propuestas de evolución. Champion-Challenger usa evidencia prospectiva y criterios de persistencia. El Top 3 retrospectivo no activa promociones. Véase [validación del Centro de Bots](docs/bot_center_release.md).
+- **El Coliseo**. Arena de resultados liquidados virtuales y Supervisor por remuestreo pareado de jornadas. [Cómo se calculan las métricas](docs/coliseo.md).
 - **Aprendizaje continuo**. Captura de evidencia y comparación de modelos. Los resultados experimentales y los escenarios sintéticos no acreditan rentabilidad futura.
 
 ## Instalación y acceso

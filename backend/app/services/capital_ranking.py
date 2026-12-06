@@ -137,7 +137,7 @@ def _scenario_inputs(inputs, by_band, start, cutoff, market_scope, accumulated):
                 selected.append((row, d))
             scenarios[strategy, band] = (selected, members)
     inputs.load_predictions(predictions)
-    return scenarios, lab._settlement_evidence(inputs.db, ids)
+    return scenarios, inputs.settlement_evidence(ids)
 
 
 def _events(tickets, timing):
@@ -247,31 +247,41 @@ def _paths(tickets, capital, reserve, floor_date, timing):
     available = np.full((1 + len(STRESS_LEVELS), PATHS), max(0, capital - reserve), dtype=np.int64)
     committed = np.zeros_like(available)
     assigned = {}
-    for _, kind, _, i in sorted(events):
-        t = tickets[i]
+    from itertools import groupby
+
+    for (_, kind), group in groupby(sorted(events), key=lambda event: event[:2]):
+        batch = [event[3] for event in group]
         if kind == 0:
-            a = t.get("adaptive") or {}
-            # Carry positions are already open and use existing equity; new
-            # positions respect the recorded reserve and cash buffer.
-            carried = floor_date and _stamp(t["decision_at"]) < floor_date
-            held = reserve if carried else max(reserve, a.get("effective_reserve_cents", reserve))
-            buffer = 0 if carried else a.get("cash_buffer_cents", 0)
-            capacity = np.maximum(0, available - (held - reserve) - buffer)
-            if not carried and a.get("live_limit_cents") is not None:
-                simulated_equity = available + committed + reserve
-                limit = np.floor(a["live_limit_cents"] * simulated_equity / max(1, a["equity_cents"]))
-                capacity = np.minimum(capacity, np.maximum(0, limit - committed)).astype(np.int64)
-            stake = np.minimum(t["stake_cents"], capacity)
-            assigned[i] = stake
-            available -= stake
-            committed += stake
+            capacity = available.copy()
+            equity = available + committed + reserve
+            for i in batch:
+                t = tickets[i]
+                a = t.get("adaptive") or {}
+                carried = floor_date and _stamp(t["decision_at"]) < floor_date
+                if carried:
+                    continue
+                held = max(reserve, a.get("effective_reserve_cents", reserve))
+                buffer = a.get("cash_buffer_cents", 0)
+                capacity = np.minimum(capacity, np.maximum(0, available - (held - reserve) - buffer))
+                if a.get("live_limit_cents") is not None:
+                    limit = a["live_limit_cents"] * equity // max(1, a["equity_cents"])
+                    capacity = np.minimum(capacity, np.maximum(0, limit - committed))
+            requested = sum(tickets[i]["stake_cents"] for i in batch)
+            budget = np.minimum(capacity, requested)
+            for i in batch:
+                stake = tickets[i]["stake_cents"] * budget // max(1, requested)
+                assigned[i] = stake
+                available -= stake
+                committed += stake
         else:
-            stake = assigned.pop(i)
-            net = 0 if t["status"] == "void" else np.where(
-                outcomes[i], np.rint(stake * (t["price"] - 1)).astype(np.int64), -stake,
-            )
-            available += stake + net
-            committed -= stake
+            for i in batch:
+                t = tickets[i]
+                stake = assigned.pop(i)
+                net = 0 if t["status"] == "void" else np.where(
+                    outcomes[i], np.rint(stake * (t["price"] - 1)).astype(np.int64), -stake,
+                )
+                available += stake + net
+                committed -= stake
     gains = (available + committed + reserve - capital) / max(1, capital)
     tail = max(1, int(PATHS * .05))
     metrics = [{"probability_loss": float(np.mean(path < 0)),
@@ -291,7 +301,7 @@ def _scenario_risk(tickets, capital, reserve, floor_date, timing):
                        (t.get("adaptive") or {}).get("cash_buffer_cents"),
                        (t.get("adaptive") or {}).get("live_limit_cents"),
                        (t.get("adaptive") or {}).get("equity_cents")) for t in tickets)
-    key = (quality.VERSION, cai.VERSION, capital, reserve, floor_date, signature)
+    key = (quality.VERSION, lab.MATH_VERSION, cai.VERSION, capital, reserve, floor_date, signature)
     return PATH_CACHE.get(key, lambda: _paths(tickets, capital, reserve, floor_date, timing))
 
 
@@ -628,7 +638,7 @@ def _format(data, weights, category, family, grouped, page, size):
     pages = max(1, math.ceil(len(table) / size))
     page = min(page, pages)
     return dict(
-        start=data["start"], end=data["end"], mode=data["mode"], method_version=quality.VERSION,
+        start=data["start"], end=data["end"], mode=data["mode"], method_version=quality.VERSION, engine_version=f"capital-batch-v1/replay-{lab.MATH_VERSION}",
         weights=dict(zip(quality.COMPONENTS, weights)), top=top, evaluated=len(rows), eligible=len(eligible),
         pareto_count=pareto_count, page=page, pages=pages, total=len(table), detail=data["detail"],
         rows=table[(page - 1) * size: page * size],
