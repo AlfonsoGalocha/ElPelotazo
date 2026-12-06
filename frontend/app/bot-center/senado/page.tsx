@@ -12,8 +12,24 @@ type Evidence = {
 };
 type Delegation = {strategy:string; evidence:Evidence[];
   interventions:{kind:string; role:string; text:string; evidence_id:string}[]};
+type Comparison = {id:string; left:string; right:string; band:string; market_scope:string;
+  matches:number; events:number; days:number; brier_delta:number; log_loss_delta:number;
+  strongest_day:string; without_day_delta:number|null};
+type Hypothesis = {id:string; author_bot_id?:number|null; target:string; band:string; market_scope:string; min_matches:number; min_days:number; state:string};
+type Evaluation = {hypothesis:string; session_id:number; checkpoint:number|null; matches:number; days:number; state:string};
+type Nomination = {bot_id:number; strategy:string; category:string; method:string; settled:number; days:number;
+  net:number; drawdown:number; verdict:string; controls:Record<string,number|null>;
+  supervisor_state?:string|null; votes?:{bot_id:number; strategy:string; role:string; vote:string; reason:string}[]};
+type ControlEvaluation = {session_id:number; bot_id:number; controls:Record<string,
+  {bot_id:number; result:{net:number;matches:number;decisions:number}|null}|null>};
+const arms:Record<string,string> = {arena:"Arena", supervisor:"Supervisor", senate:"Senado",
+  senate_with_risk_filter:"Senado con filtro de riesgo", random:"Control aleatorio"};
 type Session = SessionItem & {payload:{
   version:string; effective_matches:number; effective_events:number; delegations:Delegation[]; limitations:string[];
+  comparison_count?:number; hypotheses?:Hypothesis[]; hypothesis_evaluations?:Evaluation[];
+  nominations?:Nomination[]; control_evaluations?:ControlEvaluation[];
+  representatives?:Record<string,{bot_id:number; method:string; role:string}[]>;
+  reputation?:{bot_id:number; supported:number; refuted:number; inconclusive:number}[];
 }};
 const path = "/bot-center/senado";
 const api = "/bot-center/senate/sessions";
@@ -21,11 +37,15 @@ const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4";
 const money = new Intl.NumberFormat("es-ES",{style:"currency",currency:"EUR"});
 const date = (utc:string) => formatMatchDateTime(utc.endsWith("Z") ? utc : utc+"Z",{dateStyle:"short",timeStyle:"short"});
 
-export default async function Senate({searchParams}: {searchParams:{page?:string;session?:string}}) {
+export default async function Senate({searchParams}: {searchParams:{page?:string;session?:string;contrast?:string}}) {
   const page = Math.max(1, Number.parseInt(searchParams.page ?? "",10) || 1);
   const index = await apiFetch<{total:number;size:number;sessions:SessionItem[]}>(api+`?page=${page}`).catch(()=>null);
   const id = /^\d+$/.test(searchParams.session ?? "") ? searchParams.session : index?.sessions[0]?.id;
   const session = id ? await apiFetch<Session>(api+`/${id}`).catch(()=>null) : null;
+  const contrast = Math.max(1, Number.parseInt(searchParams.contrast ?? "",10) || 1);
+  const pairs = session?.payload.comparison_count ? await apiFetch<{total:number;items:Comparison[]}>(
+    `${api}/${id}/comparisons?page=${contrast}`).catch(()=>null) : null;
+  const contrastUrl = (value:number) => `${path}?session=${id}&page=${page}&contrast=${value}#contrastes`;
   return <main className="space-y-4 pb-8">
     <header className={panel+" bg-gradient-to-br from-violet-950 to-slate-950"}>
       <Link className="text-sm text-violet-200 underline" href="/bot-center">Centro de Bots</Link>
@@ -48,11 +68,75 @@ export default async function Senate({searchParams}: {searchParams:{page?:string
       <section className={panel}>
         <h2 className="font-semibold">Sesión #{session.id}</h2>
         <p className="text-sm text-slate-300">Corte {date(session.cutoff)} · {session.payload.effective_matches} partidos · {session.payload.effective_events} eventos · {session.payload.version}</p>
+        <nav className="mt-3 flex flex-wrap gap-3 text-sm text-violet-300" aria-label="Fases de la sesión">
+          <a href="#delegaciones">Investigación y debate interno</a>
+          {pairs && <a href="#contrastes">Gran Senado y réplica</a>}
+          <a href="#hipotesis">Hipótesis</a><a href="#candidatos">Nominaciones y Supervisor</a>
+          <a href="#seguimiento">Controles prospectivos</a>
+        </nav>
         <ul className="mt-2 list-inside list-disc text-sm text-amber-200">{session.payload.limitations.map(item=><li key={item}>{item}</li>)}</ul>
       </section>
-      <div className="grid gap-3 lg:grid-cols-2">
+      {pairs && <section className={panel} id="contrastes">
+        <h2 className="font-semibold">Contrastes entre delegaciones</h2>
+        <p className="text-sm text-slate-400">Se comparan pronósticos sobre el mismo partido y mercado. Una diferencia de Brier negativa favorece al primer pronóstico.</p>
+        <div className="mt-2 space-y-2">{pairs.items.map(pair=><details key={pair.id} className="rounded border border-surface-border p-2 text-sm">
+          <summary className="cursor-pointer">{STRATEGY_LABELS[pair.left]} y {STRATEGY_LABELS[pair.right]} · {pair.matches} partidos · Δ Brier {pair.brier_delta.toFixed(3)}</summary>
+          <p>{BAND_LABELS[pair.band] ?? pair.band} · {MARKET_SCOPE_LABELS[pair.market_scope] ?? pair.market_scope} · {pair.days} días · Δ log loss {pair.log_loss_delta.toFixed(3)}</p>
+          <p>{pair.without_day_delta === null ? "No evaluable con un solo día." : `Al excluir el día de mayor contribución (${pair.strongest_day}), Δ Brier queda en ${pair.without_day_delta.toFixed(3)}.`}</p>
+          <p className="text-slate-400">Resultado descriptivo del segmento observado.</p>
+        </details>)}</div>
+        <nav className="mt-2 flex gap-3 text-sm text-violet-300" aria-label="Páginas de contrastes">
+          {contrast>1 && <Link href={contrastUrl(contrast-1)}>Anterior</Link>}
+          <span>Página {contrast} · {pairs.total} contrastes</span>
+          {contrast*15<pairs.total && <Link href={contrastUrl(contrast+1)}>Siguiente</Link>}
+        </nav>
+      </section>}
+      <section className={panel} id="hipotesis">
+        <h2 className="font-semibold">Hipótesis y seguimiento</h2>
+        {!session.payload.hypotheses?.length && !session.payload.hypothesis_evaluations?.length &&
+          <p className="text-sm text-slate-400">Esta sesión no registra nuevas hipótesis ni resultados de seguimiento.</p>}
+        {session.payload.hypotheses?.map(item=><p className="mt-2 text-sm" key={item.id}>
+          {STRATEGY_LABELS[item.target]} · {BAND_LABELS[item.band] ?? item.band} · {item.state}. Prueba prevista en {item.min_matches} partidos y {item.min_days} días nuevos.{item.author_bot_id ? ` Representante #${item.author_bot_id}.` : ""}
+        </p>)}
+        {session.payload.hypothesis_evaluations?.map(item=><p className="mt-2 text-sm" key={item.hypothesis}>
+          <Link className="text-violet-300 underline" href={`${path}?session=${item.session_id}`}>Sesión #{item.session_id}</Link>
+          {" · "}{item.hypothesis} · {item.matches} partidos · {item.state}.
+        </p>)}
+      </section>
+      <section className={panel} id="candidatos">
+        <h2 className="font-semibold">Consejo de candidatos</h2>
+        {!session.payload.nominations?.length && <p className="text-sm text-slate-400">Sin candidatos con evidencia suficiente y grupos comparables en este corte.</p>}
+        {session.payload.nominations?.map(item=><div key={item.bot_id} className="mt-2 border-t border-surface-border pt-2 text-sm">
+          <Link className="text-violet-300 underline" href={`/bot-center/bots/${item.bot_id}`}>Bot #{item.bot_id}</Link>
+          {" · "}{STRATEGY_LABELS[item.strategy]} · {item.category} · {item.method}
+          <p>{item.settled} liquidaciones · {item.days} días · {money.format(item.net/100)} observados · drawdown {(item.drawdown*100).toFixed(1)} %</p>
+          <p>Resultado esperado · estimación. {item.verdict}. Candidatura de investigación.</p>
+          {item.supervisor_state&&<p>Estado del Supervisor: {item.supervisor_state.replaceAll("_"," ")}.</p>}
+          {!!item.votes?.length&&<details><summary>Votos y abstenciones</summary>
+            {item.votes.map(vote=><p key={vote.bot_id}>#{vote.bot_id} · {STRATEGY_LABELS[vote.strategy]} · {vote.vote}. {vote.reason}</p>)}
+          </details>}
+        </div>)}
+      </section>
+      <section className={panel} id="seguimiento">
+        <h2 className="font-semibold">Comparativa prospectiva</h2>
+        {!session.payload.control_evaluations?.length && <p className="text-sm text-slate-400">Sin cohortes con seguimiento disponible.</p>}
+        {session.payload.control_evaluations?.map(group=><details key={`${group.session_id}:${group.bot_id}`} className="mt-2 text-sm">
+          <summary className="cursor-pointer">Sesión #{group.session_id} · candidatura #{group.bot_id}</summary>
+          {Object.entries(group.controls).map(([arm,entry])=><p key={arm}>{arms[arm]} · {entry ? `#${entry.bot_id}` : "No evaluable"}
+            {entry?.result ? ` · ${entry.result.matches} partidos · ${money.format(entry.result.net/100)} virtuales liquidados` : entry ? " · Sin liquidaciones posteriores" : ""}</p>)}
+        </details>)}
+      </section>
+      <section className={panel}>
+        <h2 className="font-semibold">Historial de investigación</h2>
+        {!session.payload.reputation?.length && <p className="text-sm text-slate-400">Reputación neutral hasta que existan seguimientos concluyentes.</p>}
+        {session.payload.reputation?.map(agent=><p className="text-sm" key={agent.bot_id}>Bot #{agent.bot_id} · {agent.supported} hipótesis respaldadas · {agent.refuted} refutadas · {agent.inconclusive} inconclusas.</p>)}
+      </section>
+      <div className="grid gap-3 lg:grid-cols-2" id="delegaciones">
         {session.payload.delegations.map(delegation=><section className={panel} key={delegation.strategy}>
           <h2 className="text-lg font-semibold text-violet-200">{STRATEGY_LABELS[delegation.strategy] ?? delegation.strategy}</h2>
+          {session.payload.representatives?.[delegation.strategy]?.map(agent=><p className="text-sm text-slate-400" key={agent.bot_id}>
+            <Link className="text-violet-300 underline" href={`/bot-center/bots/${agent.bot_id}`}>Bot #{agent.bot_id}</Link> · {agent.role}
+          </p>)}
           {!delegation.evidence.length&&<p className="text-sm text-slate-400">Sin evidencia liquidada verificable en el corte.</p>}
           {delegation.evidence.map(evidence=><details className="mt-2 border-t border-surface-border pt-2" key={evidence.id}>
             <summary className="cursor-pointer text-sm">

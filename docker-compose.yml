@@ -230,6 +230,10 @@ services:
           timeout 600 football-edge propose-bot-evolution || echo "[scheduler] fallo propuestas de Evolucion";
           sleep 86400;
         done) &
+        (sleep 300; while true; do
+          timeout 90 python -m backend.app.services.senate --weekly || echo "[scheduler] fallo investigación del Senado";
+          sleep 3600;
+        done) &
         # Fase 6 -- Supervisor, evaluacion de metodos de capital: bootstrap
         # por jornadas reales, igual de infrecuente a proposito (pesado,
         # 5.000 caminos por bot/categoria -- nunca en la peticion HTTP, ver

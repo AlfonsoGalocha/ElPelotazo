@@ -1,6 +1,6 @@
 """Read-only evidence collection and append-only Senate research sessions."""
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from json import dumps
@@ -11,10 +11,12 @@ from sqlalchemy import JSON, Column, DateTime, Integer, String, Table, func, sel
 from backend.app.db.database import Base, session_scope
 from backend.app.db.models.bot_center import BotCenterDecision as D, BotSettlement as S
 from backend.app.db.models.publication import StrategyCapture
+from backend.app.services.senate_candidates import available_reports, independent_verdicts, nominate, representatives, score_controls
+from backend.app.services.senate_research import evaluate_hypothesis, hypotheses, paired_comparisons
 from backend.app.services.strategy_consensus import MADRID
 from backend.app.services.strategy_shadow import WEIGHTS
 
-VERSION = "senate-evidence-v1"
+VERSION = "senate-evidence-v2"
 SESSIONS = Table(
     "senate_sessions", Base.metadata,
     Column("id", Integer, primary_key=True),
@@ -33,7 +35,7 @@ def evidence_rows(db, cutoff):
     """Stream unique recorded decisions and check temporal provenance."""
     return db.execute(
         select(D.id, D.strategy, D.band, D.market_scope, D.match_id, D.market, D.kickoff_utc,
-               D.probability, D.odds_price, S.status)
+               D.probability, D.odds_price, S.status, D.decision_at, S.settled_at, StrategyCapture.captured_at)
         .join(S, S.decision_id == D.id)
         .join(StrategyCapture, StrategyCapture.match_id == D.strategy_capture_match_id)
         .where(
@@ -46,16 +48,20 @@ def evidence_rows(db, cutoff):
     )
 
 
-def deliberate(rows):
+def deliberate(rows, *, prior=()):
     # A decision row is evidence of execution. Identical event forecasts replicated
     # by bots provide one predictive observation within their strategy and segment.
     groups = defaultdict(dict)
     observations = set()
+    timeline = {}
     for row in rows:
         day = row.kickoff_utc.replace(tzinfo=timezone.utc).astimezone(MADRID).date().isoformat()
         event = (row.match_id, row.market)
+        decision_at = getattr(row, "decision_at", None)
+        capture_at = getattr(row, "captured_at", None)
+        timeline[row.id] = (decision_at, getattr(row, "settled_at", None))
         segment = groups[row.strategy, row.band, row.market_scope]
-        observation = (row.id, row.probability, row.odds_price, row.status == "won", day)
+        observation = (row.id, row.probability, row.odds_price, row.status == "won", day, capture_at)
         if event not in segment:
             segment[event] = observation
         elif segment[event] is not None and segment[event][1:] != observation[1:]:
@@ -68,7 +74,7 @@ def deliberate(rows):
             continue
         observations.update(valid)
         by_day = defaultdict(Decimal)
-        for _, _, price, won, day in valid.values():
+        for _, _, price, won, day, _ in valid.values():
             by_day[day] += 10 * (Decimal(str(price)) - 1) if won else -10
         total = sum(by_day.values())
         best_day = max(by_day, key=by_day.get)
@@ -76,10 +82,10 @@ def deliberate(rows):
         evidence = {
             "id": identifier, "band": band, "market_scope": market_scope,
             "sample": len(valid), "matches": len({match for match, _ in valid}),
-            "days": len(by_day), "wins": sum(won for _, _, _, won, _ in valid.values()),
-            "average_probability": mean(p for _, p, _, _, _ in valid.values()),
-            "average_odds": mean(price for _, _, price, _, _ in valid.values()),
-            "brier": mean((p - won) ** 2 for _, p, _, won, _ in valid.values()),
+            "days": len(by_day), "wins": sum(won for _, _, _, won, _, _ in valid.values()),
+            "average_probability": mean(p for _, p, _, _, _, _ in valid.values()),
+            "average_odds": mean(price for _, _, price, _, _, _ in valid.values()),
+            "brier": mean((p - won) ** 2 for _, p, _, won, _, _ in valid.values()),
             "fixed_result_eur": float(round(total, 2)), "best_day": best_day,
             "without_best_day_eur": float(round(total - by_day[best_day], 2)) if len(by_day) > 1 else None,
             "decision_ids": [row[0] for row in valid.values()], "conflicts_excluded": len(events) - len(valid),
@@ -95,19 +101,40 @@ def deliberate(rows):
                 {"kind": "réplica", "role": "Auditor", "evidence_id": identifier,
                  "text": "Al retirar la jornada más favorable, el resultado del control deja de ser positivo. La sensibilidad es retrospectiva."},
             ])
+    paired = paired_comparisons(groups)
+    seen = set()
+    evaluations = []
+    proposals = hypotheses(paired)
+    for session in prior:
+        for hypothesis in session["payload"].get("hypotheses", []):
+            key = hypothesis["id"]
+            if key in seen:
+                continue
+            seen.add(key)
+            comparison = next((row for row in paired if row["id"] == key), None)
+            if comparison is None:
+                continue
+            after = session["cutoff"]
+            eligible = {identifier for identifier, (decision, settled) in timeline.items()
+                        if decision is not None and settled is not None and after < decision <= settled}
+            result = evaluate_hypothesis(hypothesis, comparison, eligible)
+            if result:
+                evaluations.append({"session_id": session["id"], **result})
     return {
-        "version": VERSION, "effective_events": len(observations),
+        "version": VERSION, "comparisons": paired,
+        "hypotheses": [proposal for proposal in proposals if proposal["id"] not in seen],
+        "hypothesis_evaluations": evaluations, "effective_events": len(observations),
         "effective_matches": len({match_id for match_id, _ in observations}),
         "delegations": list(delegations.values()),
         "limitations": [
             "Muestra de selecciones ejecutadas y liquidadas. Puede estar condicionada por elegibilidad y abstenciones.",
             "Importe fijo de 10 € por evento como control descriptivo. Resultado virtual y sin gestión de liquidez.",
-            "Comparaciones inferenciales, nominaciones, veredictos independientes y reputación pendientes de implementación.",
+            "Brier y log loss emparejados son descriptivos. El filtro de riesgo usa estimaciones ya publicadas.",
         ],
     }
 
 
-def run(db, cutoff=None):
+def run(db, cutoff=None, *, weekly=False):
     if db.get_bind().dialect.name == "postgresql":
         if not db.scalar(text("SELECT pg_try_advisory_xact_lock(391780419)")):
             return None
@@ -115,13 +142,72 @@ def run(db, cutoff=None):
     cutoff = cutoff or now
     if cutoff > now:
         raise ValueError("El corte no puede estar en el futuro")
-    payload = deliberate(evidence_rows(db, cutoff))
-    revision = sha256(dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if weekly:
+        last = db.scalar(select(func.max(SESSIONS.c.created_at)))
+        if last is not None and last > now - timedelta(days=7):
+            return None
+    evidence = list(evidence_rows(db, cutoff))
+    supervisor_revision, supervisor_rows = available_reports(db, cutoff)
+    revision = sha256(dumps([VERSION, [row.id for row in evidence], supervisor_revision]).encode()).hexdigest()
     existing = db.scalar(select(SESSIONS.c.id).where(SESSIONS.c.revision == revision))
     if existing is not None:
         return existing
+    prior = db.execute(select(SESSIONS.c.id, SESSIONS.c.cutoff, SESSIONS.c.payload)
+                       .where(SESSIONS.c.cutoff < cutoff).order_by(SESSIONS.c.cutoff, SESSIONS.c.id)).mappings().all()
+    payload = deliberate(evidence, prior=prior)
+    payload["representatives"] = representatives(supervisor_rows)
+    for proposal in payload["hypotheses"]:
+        agents = payload["representatives"].get(proposal["target"], [])
+        proposal["author_bot_id"] = agents[0]["bot_id"] if agents else None
+    payload["reputation"] = reputation(prior, payload["hypothesis_evaluations"])
+    payload["nominations"] = nominate(supervisor_rows, supervisor_revision)
+    independent_verdicts(db, payload["nominations"], cutoff)
+    payload["control_evaluations"] = follow_controls(db, cutoff, prior)
     return db.scalar(SESSIONS.insert().values(revision=revision, cutoff=cutoff, created_at=now,
                                               payload=payload).returning(SESSIONS.c.id))
+
+
+def reputation(prior, evaluations):
+    authors = {(session["id"], proposal["id"]): proposal.get("author_bot_id")
+               for session in prior for proposal in session["payload"].get("hypotheses", [])}
+    counts = defaultdict(lambda: {"supported": 0, "refuted": 0, "inconclusive": 0})
+    for result in evaluations:
+        author = authors.get((result["session_id"], result["hypothesis"]))
+        if author is None:
+            continue
+        category = {"respaldada provisionalmente": "supported", "refutada": "refuted",
+                    "inconclusa": "inconclusive"}.get(result["state"])
+        if category and result["checkpoint"] is not None:
+            counts[author][category] += 1
+    return [{"bot_id": bot_id, **values} for bot_id, values in sorted(counts.items())]
+
+
+def follow_controls(db, cutoff, prior):
+    controls = []
+    seen = set()
+    for session in prior:
+        for nomination in session["payload"].get("nominations", []):
+            key = (nomination["strategy"], nomination["category"], nomination["universe"])
+            if key not in seen:
+                seen.add(key)
+                controls.append((session["id"], session["cutoff"], nomination))
+    grouped = defaultdict(list)
+    for session_id, opened, nomination in controls:
+        grouped[session_id, opened].append(nomination)
+    evaluations = []
+    for (session_id, opened), nominations in grouped.items():
+        ids = {identifier for nomination in nominations for identifier in nomination["controls"].values()
+               if identifier is not None}
+        results = score_controls(db.execute(select(D.bot_id, D.match_id, S.profit_cents)
+            .join(S, S.decision_id == D.id).where(
+                D.bot_id.in_(ids), D.decision_at > opened, D.decision_at < D.kickoff_utc,
+                D.kickoff_utc <= S.settled_at, S.settled_at <= cutoff, S.status.in_(("won", "lost")),
+            )))
+        for nomination in nominations:
+            evaluations.append(dict(session_id=session_id, bot_id=nomination["bot_id"], strategy=nomination["strategy"],
+                controls={arm: {"bot_id": bot_id, "result": results.get(bot_id)} if bot_id is not None else None
+                          for arm, bot_id in nomination["controls"].items()}))
+    return evaluations
 
 
 def list_sessions(db, *, page, size):
@@ -133,5 +219,9 @@ def list_sessions(db, *, page, size):
 
 
 if __name__ == "__main__":
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser(description="Ejecutar una sesión de investigación del Senado")
+    parser.add_argument("--weekly", action="store_true", help="Esperar siete días desde la última sesión registrada")
     with session_scope() as database:
-        print(f"Sesión del Senado: {run(database)}")
+        print(f"Sesión del Senado: {run(database, weekly=parser.parse_args().weekly)}")

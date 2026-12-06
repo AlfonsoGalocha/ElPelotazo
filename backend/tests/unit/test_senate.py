@@ -62,3 +62,42 @@ def test_future_settlement_is_excluded_and_revision_is_idempotent(db_session):
     session = run(db, settled)
     assert empty != session
     assert run(db, settled + timedelta(seconds=1)) == session
+
+
+def test_paired_contrast_checks_same_market_and_cut_and_freezes_hypothesis():
+    from backend.app.services.senate_research import evaluate_hypothesis
+
+    rows = []
+    for day in (1, 2):
+        a = event(day * 10, day, day, "won", probability=.8)
+        b = event(day * 10 + 1, day, day, "won", probability=.6)
+        b.strategy = "corregida"
+        rows.extend([a, b])
+    unmatched = event(99, 1, 1, "won")
+    unmatched.strategy, unmatched.market = "corregida", "btts"
+    payload = deliberate([*rows, unmatched])
+    (pair,) = payload["comparisons"]
+    (hypothesis,) = payload["hypotheses"]
+    assert pair["matches"] == 2
+    assert pair["brier_delta"] > 0
+    assert hypothesis["target"] == "original"
+    assert evaluate_hypothesis(hypothesis, pair, {10, 20}) is None
+    outcome = evaluate_hypothesis(hypothesis, pair, {10, 11})
+    assert outcome["matches"] == 1
+    assert outcome["state"] == "pendiente de evidencia prospectiva"
+    rows[-1].captured_at = datetime(2026, 12, 2, 13)
+    assert deliberate(rows)["comparisons"][0]["matches"] == 1
+
+
+def test_nomination_requires_comparable_peers_and_independent_risk_filter():
+    from backend.app.services.senate_candidates import nominate
+
+    bot = dict(id=1, strategy="original", category="legionarios", universe="a", settled=100, days=20,
+               fallen_at=None, method="fixed", report_id=3, net=600, initial=30_000, roi=.2,
+               max_dd=.1, progression=False, estimate=dict(sample=100, days=20, growth=.2, ruin=.02, drawdown_risk=.03))
+    peer = {**bot, "id": 2, "method": "percent", "net": 400, "estimate": dict(bot["estimate"], growth=.3)}
+    assert nominate([bot, {**peer, "universe": "b"}], "example") == []
+    (candidate,) = nominate([bot, peer], "example")
+    assert candidate["bot_id"] == 1
+    assert candidate["controls"]["supervisor"] == 2
+    assert candidate["controls"]["senate_with_risk_filter"] is None
