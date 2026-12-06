@@ -18,6 +18,7 @@ from backend.app.api.routes import (
     models,
     predictions,
     publications,
+    senate,
     teams,
 )
 from backend.app.db.database import init_db
@@ -52,6 +53,7 @@ app.include_router(predictions.router)
 app.include_router(publications.router)
 app.include_router(capital_lab.router)
 app.include_router(bot_center.router)
+app.include_router(senate.router)
 app.include_router(backtesting.router)
 app.include_router(models.router)
 app.include_router(history.router)

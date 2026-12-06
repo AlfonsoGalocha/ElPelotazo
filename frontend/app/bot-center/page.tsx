@@ -87,6 +87,7 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
           <Icon aria-hidden/>{title}
         </Link>;
       })}
+      <Link href="/bot-center/senado" prefetch={false}>El Gran Senado</Link>
     </nav>
     {!catalog ? <section role="status" className="lab-panel p-4">
       No se pudo consultar el Centro de Bots. Revisa la conexión con el backend.
