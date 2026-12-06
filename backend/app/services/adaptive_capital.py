@@ -223,6 +223,7 @@ def allocate(params, ledger, candidates, observations, pending, at):
             live_limit_cents=live_limit, batch_budget_cents=budget,
             batch_size=len(candidates),
         )
+    theoretical = {key: math.floor(amount) for key, amount in desired.items()}
     if objective == "tail":
         loss_budget = .08 * equity * throttle
         for group, members in groups.items():
@@ -239,7 +240,7 @@ def allocate(params, ledger, candidates, observations, pending, at):
     allocations = {key: math.floor(amount * scale) for key, amount in desired.items()}
     batch_stake = sum(allocations.values())
     for key, stake in allocations.items():
-        audit[key].update(stake_cents=stake, fraction=stake / max(1, equity),
+        audit[key].update(stake_cents=stake, requested_cents=theoretical[key], fraction=stake / max(1, equity),
                           batch_stake_cents=batch_stake, simultaneous_worst_loss_cents=ledger.committed_cents + batch_stake)
     return allocations, audit
 

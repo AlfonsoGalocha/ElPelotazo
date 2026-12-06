@@ -64,6 +64,7 @@ export type CapitalSummary = {
 export type CapitalTicket = {
   match_id: number; match: string; league: string; competition: string; kickoff: string; decision_at: string;
   market: string | null; probability: number | null; price: number | null; bookmaker: string | null;
+  allocation?: import("@/components/CapitalAllocation").AllocationAudit | null;
   adaptive?: {profile:string; version?:number; equity_cents?:number; realized_net_cents?:number;
     effective_reserve_cents?:number; spendable_cents?:number; p_prediction:number; p_adapted:number; p_robust:number; fraction:number;
     uncertainty_width:number; posterior_sigma:number; batch_size:number; throttle:number;
@@ -104,7 +105,7 @@ export type CapitalReport = {
     timeline?:{at:string; kind:string; equity_cents:number; net_cents:number; committed_cents:number; available_cents:number; reserve_cents:number}[];
     initial_capital_cents?:number;
     points:{at:string; match_id:number; fraction:number; p_adapted:number; accuracy:number|null; committed_cents:number; stake_cents:number}[]};
-  chart_clock?: "hypothetical_kickoff" | "ledger_settlement" | "adaptive_historical"; custom_methods?: string[];
+  chart_clock?: "historical_settlement_estimate" | "ledger_settlement" | "adaptive_historical"; custom_methods?: string[];
   optimal_capitalization?: OptimalCapitalizationAnalysis; needs_freeze?: boolean;
   comparison_curves?: Record<string, NonNullable<CapitalReport["chart_curve"]>>;
   comparison?: {compare_by: string; note: string; rows: ComparisonRow[]};

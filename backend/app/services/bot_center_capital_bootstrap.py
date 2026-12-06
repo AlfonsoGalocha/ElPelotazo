@@ -229,7 +229,7 @@ def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DE
 
     from sqlalchemy import text
 
-    from backend.app.db.models.bot_center import Bot, BotConfig, BotLedger, SupervisorReport
+    from backend.app.db.models.bot_center import Bot, BotCenterDecision, BotConfig, BotLedger, SupervisorReport
     from backend.app.services.bot_center_arena import settled_observations_for_bots
     from backend.app.services.bot_center_capital_ranking import rank_capital_methods
 
@@ -239,16 +239,24 @@ def run_capital_bootstrap(db, *, now=None, n_paths=DEFAULT_PATHS, global_seed=DE
     run_at = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     groups = {key: group for key, group in rank_capital_methods(db).items() if key[1] in REPLAYABLE_METHODS}
     all_bot_ids = {entry["bot_id"] for group in groups.values() for entry in group["bots"]}
+    # This legacy replay places a whole day before settling it. The event-ledger
+    # Coliseum replay handles versioned batches; keep old reports immutable.
+    new_engine_bots = {bot_id for bot_id, in db.query(BotCenterDecision.bot_id)
+        .filter(BotCenterDecision.bot_id.in_(all_bot_ids),
+                BotCenterDecision.capital_config_snapshot["allocation"]["version"].as_string().is_not(None))
+        .distinct()} if all_bot_ids else set()
     configs = dict(db.query(Bot.id, BotConfig).join(BotConfig, BotConfig.id == Bot.current_config_id)
                    .filter(Bot.id.in_(all_bot_ids))) if all_bot_ids else {}
     initial_capitals = dict(db.query(BotLedger.bot_id, BotLedger.initial_capital_cents)
                             .filter(BotLedger.bot_id.in_(all_bot_ids))) if all_bot_ids else {}
     written = 0
     for (category, method, tier), group in groups.items():
-        bot_ids = [entry["bot_id"] for entry in group["bots"]]
+        bot_ids = [entry["bot_id"] for entry in group["bots"] if entry["bot_id"] not in new_engine_bots]
+        if not bot_ids:
+            continue
         observations = settled_observations_for_bots(db, bot_ids)
         bootstrapped = bootstrap_group(
-            {bot_id: observations.get(bot_id, []) for bot_id in bot_ids}, category=category, method=method,
+            {bot_id: [row for row in observations.get(bot_id, []) if row.at <= run_at] for bot_id in bot_ids}, category=category, method=method,
             initial_capitals={bot_id: initial_capitals[bot_id] for bot_id in bot_ids},
             exposure_rules_by_bot={bot_id: configs[bot_id].exposure_rules for bot_id in bot_ids},
             params_by_bot={bot_id: configs[bot_id].capital_method_params for bot_id in bot_ids},

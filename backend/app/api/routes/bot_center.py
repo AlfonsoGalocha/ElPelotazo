@@ -279,6 +279,7 @@ def _decision_row(d, settlement, *, with_bot_id=False):
         "status": settlement.status if settlement else ("pending" if d.decision == "selected" else None),
         "profit_cents": settlement.profit_cents if settlement else None,
     }
+    row["allocation"] = (d.capital_config_snapshot or {}).get("allocation")
     audit = (d.capital_config_snapshot or {}).get("adaptive")
     if audit:
         row["adaptive"] = audit

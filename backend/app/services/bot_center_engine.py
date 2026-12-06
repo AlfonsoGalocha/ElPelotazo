@@ -42,7 +42,8 @@ from backend.app.services import strategy_shadow
 from backend.app.services.prematch import capture_choice
 from backend.app.services.capital_lab import _kelly_inputs, _market_scope_matches
 from backend.app.services import adaptive_capital as cai
-from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS, StakeDecision, build_stake_decision
+from backend.app.services.capital_allocation import Request, resolve_batch
+from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS, StakeDecision, request_stake
 from backend.app.services.publication_service import selection_outcome
 
 # Elegidos para no colisionar con los locks ya en uso (confirmado en codigo):
@@ -402,8 +403,18 @@ def capture_bot_center_due(db, now=None):
     markets = {match.id: sorted({d["market"] for d in (capture.payload.get("decisions") or {}).values() if d})
                for capture, match in due}
     reliability_cache: dict = {}
+    reinvesting = [bot.id for bot, config in active if config.capital_method == "reinvestment"]
+    settled_counts = dict(db.query(BotCenterDecision.bot_id, func.count(BotSettlement.decision_id))
+                          .join(BotSettlement, BotSettlement.decision_id == BotCenterDecision.id)
+                          .filter(BotCenterDecision.bot_id.in_(reinvesting), BotSettlement.settled_at < cutoff)
+                          .group_by(BotCenterDecision.bot_id).all()) if reinvesting else {}
     for bot, config in active:
         ledger = ledgers[bot.id]
+        ledger_state = LedgerState(
+            ledger.available_cents, ledger.committed_cents, ledger.protected_reserve_cents,
+            ledger.realized_profit_cents, ledger.realized_loss_cents, ledger.peak_equity_cents,
+            settled_count=settled_counts.get(bot.id, 0), initial_capital_cents=ledger.initial_capital_cents,
+        )
 
         rules = config.exposure_rules or {}
         pending_count = 0
@@ -470,6 +481,7 @@ def capture_bot_center_due(db, now=None):
                     initial_capital_cents=ledger.initial_capital_cents,
                 ), candidate_rows, observations, pending, cutoff)
 
+        prepared = []
         for capture, match in due:
             decision_at = capture.captured_at + dt.timedelta(minutes=config.decision_timestamp_offset_minutes)
             if decision_at > cutoff or decision_at >= match.kickoff_utc:
@@ -484,14 +496,8 @@ def capture_bot_center_due(db, now=None):
             if config.capital_method == "cai":
                 if match.id not in allowed_ids or (now is None and _now() >= match.kickoff_utc):
                     continue
-                decision_at = cutoff
-
-            ledger_state = LedgerState(
-                available_cents=ledger.available_cents, committed_cents=ledger.committed_cents,
-                protected_reserve_cents=ledger.protected_reserve_cents,
-                realized_profit_cents=ledger.realized_profit_cents, realized_loss_cents=ledger.realized_loss_cents,
-                peak_equity_cents=ledger.peak_equity_cents,
-            )
+            source_at = decision_at
+            decision_at = cutoff
 
             if decision is None:
                 outcome = StakeDecision("abstained", 0, "estrategia_sin_candidato")
@@ -510,21 +516,30 @@ def capture_bot_center_due(db, now=None):
                         prediction, reliability = _kelly_inputs(
                             db, decision, match.competition.code, decision_at, reliability_cache,
                         )
-                    outcome = build_stake_decision(
+                    outcome = request_stake(
                         config.capital_method, config.capital_method_params, ledger_state, decision,
                         prediction=prediction, reliability=reliability, decision_at=decision_at,
                     )
-                outcome = _apply_exposure_rules(
-                    outcome, rules, available_cents=ledger.available_cents, pending_count=pending_count,
-                    daily_stake_cents=daily_stake_cents,
-                )
+            prepared.append((capture, match, decision, market, decisions, own_key, source_at, outcome))
 
+        minimum = max(1, config.capital_method_params.get("min_stake_cents", 0))
+        resolved = resolve_batch(ledger_state, [Request(match.id, outcome, minimum)
+            for _, match, _, _, _, _, _, outcome in prepared if outcome.decision == "selected"],
+            rules, pending_count=pending_count, daily_stake_cents=daily_stake_cents)
+        for capture, match, decision, market, decisions, own_key, source_at, intent in prepared:
+            if now is None and _now() >= match.kickoff_utc:
+                continue
+            outcome, audit = resolved.get(match.id, (intent, None))
+            decision_at = cutoff
             odds_age_minutes = None
             if decision and decision.get("fetched_at"):
                 fetched_at = dt.datetime.fromisoformat(decision["fetched_at"])
                 odds_age_minutes = (decision_at - fetched_at).total_seconds() / 60.0
 
             snapshot = config.capital_method_params
+            if audit is not None:
+                snapshot = {**snapshot, "allocation": {**audit, "method": config.capital_method,
+                            "source_at": source_at.isoformat() + "Z"}}
             if match.id in adaptive:
                 details = adaptive[match.id]
                 snapshot = {**snapshot, "adaptive": {
@@ -543,8 +558,8 @@ def capture_bot_center_due(db, now=None):
                 probability=decision.get("probability") if decision else None, market=market,
                 predictions_available={"markets_with_decision": markets[match.id]},
                 alternatives_discarded=alternatives[alternative_key],
-                capital_available_before_cents=ledger.available_cents,
-                capital_committed_before_cents=ledger.committed_cents, stake_cents=outcome.stake_cents,
+                capital_available_before_cents=ledger_state.available_cents,
+                capital_committed_before_cents=ledger_state.committed_cents, stake_cents=outcome.stake_cents,
                 decision=outcome.decision, reason=outcome.reason, abstention_detail=None,
                 capital_config_snapshot=snapshot,
                 exposure_available_cents=ledger.available_cents, sequence_label="real_time", created_at=cutoff,

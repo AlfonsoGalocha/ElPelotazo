@@ -61,6 +61,8 @@ export type Catalog = {
   capital_configurations: {method:string; name:string; params:Record<string,unknown>}[];
 };
 export type DecisionRow = {
+  match_name?: string | null;
+  allocation?: import("@/components/CapitalAllocation").AllocationAudit | null;
   id: number; bot_id?: number; match_id: number; strategy: string; band: string; decision_at: string;
   kickoff_utc: string; market: string | null; probability: number | null; odds_price: number | null;
   odds_age_minutes: number | null; stake_cents: number; decision: "selected" | "abstained"; reason: string;

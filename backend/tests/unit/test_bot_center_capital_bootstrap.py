@@ -135,7 +135,16 @@ def test_run_capital_bootstrap_persists_a_report_per_bot_and_per_group(db_sessio
     db.flush()
     settle_bot_center_due(db, now=kickoff + dt.timedelta(hours=3))
 
-    written = run_capital_bootstrap(db, now=NOW, n_paths=50)
+    after = kickoff + dt.timedelta(hours=3)
+    assert run_capital_bootstrap(db, now=after, n_paths=50) == 0
+    # In this disposable database, mark the observations as originating
+    # before the allocator upgrade to exercise the legacy report path.
+    from backend.app.db.models.bot_center import BotCenterDecision
+
+    for row in db.query(BotCenterDecision):
+        row.capital_config_snapshot = {"stake_cents": 1000}
+    db.flush()
+    written = run_capital_bootstrap(db, now=after, n_paths=50)
     assert written == 2
     bot_reports = db.query(SupervisorReport).filter(
         SupervisorReport.report_type == "capital_bootstrap",

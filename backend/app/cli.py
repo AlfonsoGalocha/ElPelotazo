@@ -800,6 +800,16 @@ def compute_bot_milestones() -> None:
     typer.echo(f"[compute-bot-milestones] {count} hitos nuevos congelados, {elapsed:.2f}s")
 
 
+@app.command("refresh-coliseum")
+def refresh_coliseum() -> None:
+    """Materialize liquidated metrics and paired matchday bootstrap."""
+    from backend.app.services.coliseum import refresh
+
+    with session_scope() as db:
+        snapshots = refresh(db)
+    typer.echo(f"[refresh-coliseum] {snapshots} informes actualizados")
+
+
 @app.command("run-bot-supervisor")
 def run_bot_supervisor() -> None:
     """Centro de Bots (Fase 4): clasifica cada bot en uno de 7 estados

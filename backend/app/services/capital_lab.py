@@ -23,7 +23,7 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import joinedload
@@ -37,7 +37,8 @@ from backend.app.db.models.publication import StrategyCapture
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.services import adaptive_capital as cai, capital_math, strategy_shadow
 from backend.app.services.capital_cache import CapitalCache
-from backend.app.services.capital_methods import LedgerState, REFERENCE_METHOD_SEEDS, StakeDecision, build_stake_decision
+from backend.app.services.capital_allocation import Request, resolve_batch
+from backend.app.services.capital_methods import LedgerState, REFERENCE_METHOD_SEEDS, StakeDecision, build_stake_decision, request_stake
 from backend.app.services.publication_service import selection_outcome
 
 DEFAULT_INITIAL_CAPITAL_CENTS = 30_000
@@ -149,27 +150,32 @@ def _kelly_inputs(db, decision, competition_code, decision_at, reliability_cache
     prediction_id = decision.get("prediction_id")
     if prediction_id:
         prediction = db.get(Prediction, prediction_id)
-    if competition_code not in reliability_cache:
+        if prediction is not None and decision_at is not None and prediction.created_at > decision_at:
+            prediction = None
+    key = competition_code, decision_at
+    if key not in reliability_cache:
         from backend.app.services.evaluation_service import market_track_records_with_provenance
 
-        reliability_cache[competition_code] = market_track_records_with_provenance(
+        reliability_cache[key] = market_track_records_with_provenance(
             db, competition_code, as_of=decision_at,
         )
-    reliability = reliability_cache[competition_code].get((competition_code, decision["market"]))
+    reliability = reliability_cache[key].get((competition_code, decision["market"]))
     return prediction, reliability
 
 
 def _size(method, params, ledger_state, decision, *, db=None, competition_code=None, decision_at=None,
-          reliability_cache=None):
+          reliability_cache=None, intent=False):
     """Adaptador de resolucion (lee `Prediction`/fiabilidad cuando hace
     falta) sobre el punto unico de dimensionamiento compartido con el Centro
     de Bots -- `capital_methods.build_stake_decision` (nunca reimplementa el
     despacho por metodo ni el adaptador de candidato)."""
     prediction, reliability = (None, None)
     if method == "kelly" and db is not None:
-        prediction, reliability = _kelly_inputs(db, decision, competition_code, decision_at, reliability_cache or {})
-    return build_stake_decision(method, params, ledger_state, decision, prediction=prediction,
-                                reliability=reliability, decision_at=decision_at)
+        prediction, reliability = _kelly_inputs(db, decision, competition_code, decision_at, reliability_cache if reliability_cache is not None else {})
+
+    size = request_stake if intent else build_stake_decision
+    return size(method, params, ledger_state, decision, prediction=prediction,
+                reliability=reliability, decision_at=decision_at)
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +241,7 @@ def summarize(tickets, equity_curve, initial_capital_cents, available_cents, com
 
 # Keys contain the actual frozen inputs, so edits, new matches and settlements
 # select a fresh entry even when they originate outside the Capital Lab.
-MATH_VERSION = 2
+MATH_VERSION = 3
 REPLAYS = CapitalCache(24, max_weight=24_000)
 OPTIMAL_ANALYSES = CapitalCache(64)
 RISK_RESULTS = CapitalCache(64)
@@ -302,7 +308,7 @@ def replay_historical(db, *, strategy, method, params, band="principal", market_
                    if decision.get("prediction_id") and not decision.get("research_quality")}
         inputs.load_predictions(missing)
         selected = [(row, _adaptive_prediction(row, decision, inputs.predictions)) for row, decision in selected]
-    timing = _observed_history_times(db, selected) if method == "cai" or matched_timing else None
+    timing = _observed_history_times(db, selected)
 
     def calculate():
         return _replay(inputs, selected, len(rows), method, params, initial_capital_cents, bankroll_mode, timing)
@@ -378,7 +384,7 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
         decision_at = dt.datetime.fromisoformat(row["capture"].rstrip("Z"))
         kickoff = dt.datetime.fromisoformat(row["kickoff"].rstrip("Z"))
         events.append(dict(at=decision_at, kind="commit", match_id=row["match_id"], row=row, decision=decision))
-        events.append(dict(at=timing[row["match_id"]] if timing is not None else kickoff,
+        events.append(dict(at=timing[row["match_id"]] if timing is not None else kickoff + dt.timedelta(hours=2),
                            kind="settle", match_id=row["match_id"], row=row, decision=decision))
     # Orden determinista (spec 6): decisiones y liquidaciones intercaladas por
     # tiempo real; dentro del mismo instante, "commit" antes que "settle", y
@@ -396,38 +402,42 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
     observations = []
     active = {}
     batch_at = None
-    commits_per_minute = defaultdict(int)
+    commit_groups = defaultdict(list)
     for e in events:
         if e["kind"] == "commit":
-            commits_per_minute[e["at"]] += 1
+            commit_groups[e["at"], round_keys.get(e["match_id"])].append(e)
+    sized = {}
 
     pending = {}
-    settled_count = 0
+    round_results = {}
+    counts = defaultdict(int)
     last_round_key = None
+    accounting_curve = result.accounting_curve
+    equity_curve = result.equity_curve
     for event in events:
         if cutoff is not None and event["at"] >= cutoff:
             break
-        if event["kind"] == "commit":
-            decision = event["decision"]
-            if bankroll_mode == "per_round":
-                key = round_keys.get(event["match_id"])
-                if last_round_key is not None and key != last_round_key:
-                    result.accounting_curve.append({"at": event["at"].isoformat() + "Z", "kind": "reset",
-                        "before_cents": result.equity_cents, "equity_cents": initial_capital_cents,
+        key = round_keys.get(event["match_id"])
+        if bankroll_mode == "per_round":
+            if key not in round_results:
+                round_results[key] = ReplayResult(
+                    initial_capital_cents=initial_capital_cents, available_cents=available,
+                    protected_reserve_cents=reserve, peak_equity_cents=initial_capital_cents,
+                    accounting_curve=accounting_curve, equity_curve=equity_curve,
+                )
+                if round_results and len(round_results) > 1:
+                    accounting_curve.append({"at": event["at"].isoformat() + "Z", "kind": "reset",
+                        "before_cents": initial_capital_cents, "equity_cents": initial_capital_cents,
                         "match": event["row"]["match"], "round": str(key) if key else None})
-                    result.available_cents = initial_capital_cents - reserve
-                    result.committed_cents = 0
-                    result.realized_profit_cents = 0
-                    result.realized_loss_cents = 0
-                    result.peak_equity_cents = initial_capital_cents
-                    settled_count = 0
-                    pending.clear()
-                last_round_key = key
+            result = round_results[key]
+        if event["kind"] == "commit":
+            last_round_key = key
+            decision = event["decision"]
             ledger_state = LedgerState(
                 available_cents=result.available_cents, committed_cents=result.committed_cents,
                 protected_reserve_cents=result.protected_reserve_cents,
                 realized_profit_cents=result.realized_profit_cents, realized_loss_cents=result.realized_loss_cents,
-                peak_equity_cents=result.peak_equity_cents, settled_count=settled_count, initial_capital_cents=initial_capital_cents,
+                peak_equity_cents=result.peak_equity_cents, settled_count=counts[key], initial_capital_cents=initial_capital_cents,
             )
             if method == "cai":
                 if batch_at != event["at"]:
@@ -437,15 +447,20 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
                 stake = allocations[event["match_id"]]
                 outcome = StakeDecision("selected" if stake else "abstained", stake,
                                         "cai_asignacion" if stake else "cai_sin_ventaja_o_presupuesto")
-            elif method == "kelly":
-                key = (event["row"]["league"], decision["market"], event["at"])
-                outcome = build_stake_decision(
-                    method, params, ledger_state, decision,
-                    prediction=inputs.predictions.get(decision.get("prediction_id")),
-                    reliability=inputs.reliability[key], decision_at=event["at"],
-                )
             else:
-                outcome = _size(method, params, ledger_state, decision)
+                if event["match_id"] not in sized:
+                    batch = commit_groups[event["at"], round_keys.get(event["match_id"])]
+                    requests = []
+                    for entry in batch:
+                        pick = entry["decision"]
+                        key = (entry["row"]["league"], pick["market"], event["at"])
+                        intention = request_stake(method, params, ledger_state, pick,
+                            prediction=inputs.predictions.get(pick.get("prediction_id")) if method == "kelly" else None,
+                            reliability=inputs.reliability[key] if method == "kelly" else None,
+                            decision_at=event["at"])
+                        requests.append(Request(entry["match_id"], intention, max(1, params.get("min_stake_cents", 0))))
+                    sized.update(resolve_batch(ledger_state, requests))
+                outcome, allocation = sized.pop(event["match_id"])
             equity_before = result.available_cents + result.committed_cents + result.protected_reserve_cents
             ticket = {
                 "match_id": event["match_id"], "match": event["row"]["match"], "league": event["row"]["league"],
@@ -454,7 +469,7 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
                 "market": decision["market"], "probability": decision["probability"], "price": decision["price"],
                 "bookmaker": decision.get("bookmaker"), "stake_cents": outcome.stake_cents,
                 "decision": outcome.decision, "reason": outcome.reason,
-                "sequence_label": "hypothetical_sequential" if commits_per_minute[event["at"]] > 1 else "real_time",
+                "sequence_label": "historical_batch",
                 "capital_available_before_cents": result.available_cents,
                 "capital_committed_before_cents": result.committed_cents,
                 "capital_before_cents": equity_before, "capital_after_cents": equity_before,
@@ -462,6 +477,10 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
             }
             if method == "cai":
                 ticket["adaptive"] = audit[event["match_id"]]
+            else:
+                ticket["allocation"] = {**allocation, "method": method}
+                ticket["capital_available_before_cents"] = allocation["available_cents"]
+                ticket["capital_committed_before_cents"] = allocation["committed_cents"]
             if outcome.decision == "selected":
                 if method == "cai":
                     active[event["match_id"]] = outcome.stake_cents
@@ -479,8 +498,7 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
                 continue  # sigue comprometido; no se libera ni se inventa un resultado.
             active.pop(event["match_id"], None)
             stake = ticket["stake_cents"]
-            if timing is not None:
-                ticket["settled_at"] = event["at"].isoformat() + "Z"
+            ticket["settled_at"] = event["at"].isoformat() + "Z"
             if raw_outcome == "void":
                 profit = 0
             elif raw_outcome == "won":
@@ -505,14 +523,16 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
             ticket["profit_cents"] = profit
             ticket["capital_available_after_cents"] = result.available_cents
             ticket["capital_committed_after_cents"] = result.committed_cents
-            ticket["capital_after_cents"] = result.equity_cents if method == "cai" else ticket["capital_before_cents"] + profit
+            ticket["capital_after_cents"] = result.equity_cents
             result.accounting_curve.append({"at": event["at"].isoformat() + "Z", "kind": "settlement",
                 "before_cents": equity_before_settlement, "equity_cents": result.equity_cents,
                 "match": ticket["match"], "round": str(round_keys.get(event["match_id"])) if event["match_id"] in round_keys else None})
             result.equity_curve.append({"at": event["at"].isoformat() + "Z",
                                         "equity_cents": ticket["capital_after_cents"]})
-            settled_count += 1
+            counts[round_keys.get(event["match_id"])] += 1
 
+    if round_results:
+        result = round_results[last_round_key]
     result.tickets = list(pending.values())
     result.fixtures_considered = fixture_count
     return result
@@ -796,7 +816,8 @@ def _capture_adaptive(db, insert, cutoff, due, already, *, realtime):
                 for t, settlement, m in records
             ], cutoff)
             candidates = [cai.opportunity(m.id, m.competition.code, m.kickoff_utc, d) for _, m, d in eligible]
-            sizes, audit = cai.allocate(config.params, _ledger_state(ledger), candidates, observations, pending, cutoff)
+            state = _ledger_state(ledger)
+            sizes, audit = cai.allocate(config.params, state, candidates, observations, pending, cutoff)
             for capture, match, decision in eligible:
                 if realtime and dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) >= match.kickoff_utc:
                     continue
@@ -807,8 +828,8 @@ def _capture_adaptive(db, insert, cutoff, due, already, *, realtime):
                     method_config_id=config.id, ledger_id=ledger.id, match_id=match.id,
                     strategy_capture_match_id=match.id, market=decision["market"], probability=decision["probability"],
                     price=decision["price"], bookmaker=decision.get("bookmaker"), decision_at=cutoff,
-                    kickoff_utc=match.kickoff_utc, capital_available_before_cents=ledger.available_cents,
-                    capital_committed_before_cents=ledger.committed_cents, stake_cents=stake,
+                    kickoff_utc=match.kickoff_utc, capital_available_before_cents=state.available_cents,
+                    capital_committed_before_cents=state.committed_cents, stake_cents=stake,
                     decision="selected" if stake else "abstained",
                     reason="cai_asignacion" if stake else "cai_sin_ventaja_o_presupuesto",
                     adaptive_audit=audit[match.id], sequence_label="real_time", created_at=cutoff,
@@ -851,6 +872,7 @@ def capture_capital_lab_due(db, now=None, *, bankroll_modes=BANKROLL_MODES):
 
     reliability_cache: dict = {}
     created = 0
+    jobs = defaultdict(list)
     for capture, match in due:
         for strategy in strategy_shadow.WEIGHTS:
             for band in strategy_shadow.BANDS:
@@ -878,29 +900,48 @@ def capture_capital_lab_due(db, now=None, *, bankroll_modes=BANKROLL_MODES):
                                     continue
                             if (ledger.id, match.id) in already:
                                 continue
-                            ledger_state = _ledger_state(ledger)
-                            outcome = _size(config.method, config.params, ledger_state, decision, db=db,
-                                            competition_code=match.competition.code, decision_at=capture.captured_at,
-                                            reliability_cache=reliability_cache)
-                            db.execute(insert(CapitalLabTicket).values(
-                                mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy,
-                                strategy_schema_version=capture.payload.get("selection_policy_version", strategy_shadow.SCHEMA_VERSION), band=band,
-                                market_scope=scope, method_config_id=config.id, ledger_id=ledger.id,
-                                match_id=match.id, strategy_capture_match_id=match.id, market=decision["market"],
-                                probability=decision["probability"], price=decision["price"],
-                                bookmaker=decision.get("bookmaker"), decision_at=capture.captured_at,
-                                kickoff_utc=match.kickoff_utc,
-                                capital_available_before_cents=ledger.available_cents,
-                                capital_committed_before_cents=ledger.committed_cents,
-                                stake_cents=outcome.stake_cents, decision=outcome.decision, reason=outcome.reason,
-                                sequence_label="real_time", created_at=cutoff,
-                            ).on_conflict_do_nothing(index_elements=["ledger_id", "match_id", "market"]))
-                            if outcome.decision == "selected":
-                                ledger.available_cents -= outcome.stake_cents
-                                ledger.committed_cents += outcome.stake_cents
-                                ledger.updated_at = cutoff
+                            jobs[ledger.id].append((ledger, config, capture, match, decision))
                             already.add((ledger.id, match.id))
-                            created += 1
+
+    reinvestment_ids = [identifier for identifier, rows in jobs.items() if rows[0][1].method == "reinvestment"]
+    settled_counts = dict(db.query(CapitalLabTicket.ledger_id, func.count(CapitalLabSettlement.ticket_id))
+        .join(CapitalLabSettlement, CapitalLabSettlement.ticket_id == CapitalLabTicket.id)
+        .filter(CapitalLabTicket.ledger_id.in_(reinvestment_ids), CapitalLabSettlement.settled_at < cutoff)
+        .group_by(CapitalLabTicket.ledger_id).all()) if reinvestment_ids else {}
+    for rows in jobs.values():
+        ledger, config, *_ = rows[0]
+        state = _ledger_state(ledger, settled_counts.get(ledger.id, 0))
+        intentions = {match.id: _size(config.method, config.params, state, decision, db=db,
+            competition_code=match.competition.code, decision_at=cutoff, reliability_cache=reliability_cache,
+            intent=True) for _, _, _, match, decision in rows}
+        amounts = resolve_batch(state, [Request(identifier, outcome, max(1, config.params.get("min_stake_cents", 0)))
+            for identifier, outcome in intentions.items() if outcome.decision == "selected"])
+        for _, _, capture, match, decision in rows:
+            outcome, allocation = amounts.get(match.id, (intentions[match.id], None))
+            if allocation:
+                allocation = {**allocation, "method": config.method, "source_at": capture.captured_at.isoformat() + "Z"}
+            strategy, band, scope, bankroll_mode = ledger.strategy, ledger.band, ledger.market_scope, ledger.bankroll_mode
+            inserted = db.execute(insert(CapitalLabTicket).values(
+                mode="prospective", bankroll_mode=bankroll_mode, strategy=strategy,
+                strategy_schema_version=capture.payload.get("selection_policy_version", strategy_shadow.SCHEMA_VERSION), band=band,
+                market_scope=scope, method_config_id=config.id, ledger_id=ledger.id,
+                match_id=match.id, strategy_capture_match_id=match.id, market=decision["market"],
+                probability=decision["probability"], price=decision["price"],
+                bookmaker=decision.get("bookmaker"), decision_at=cutoff,
+                kickoff_utc=match.kickoff_utc,
+                capital_available_before_cents=state.available_cents,
+                capital_committed_before_cents=state.committed_cents,
+                stake_cents=outcome.stake_cents, decision=outcome.decision, reason=outcome.reason,
+                adaptive_audit={"allocation": allocation} if allocation else None,
+                sequence_label="real_time", created_at=cutoff,
+            ).on_conflict_do_nothing(index_elements=["ledger_id", "match_id", "market"]).returning(CapitalLabTicket.id)).scalar_one_or_none()
+            if inserted is None:
+                continue
+            if outcome.decision == "selected":
+                ledger.available_cents -= outcome.stake_cents
+                ledger.committed_cents += outcome.stake_cents
+                ledger.updated_at = cutoff
+            created += 1
     db.flush()
     if "cumulative" in bankroll_modes:
         if now is None:
@@ -936,7 +977,7 @@ def settle_capital_lab_due(db, now=None, *, adaptive_v2_only=False):
     due = due_query.all()
     settled = 0
     for ticket, match in due:
-        if match.status == "postponed" or (ticket.adaptive_audit and match.status == "finished"
+        if match.status == "postponed" or (ticket.adaptive_audit and "allocation" not in ticket.adaptive_audit and match.status == "finished"
                                             and cutoff <= ticket.kickoff_utc):
             continue
         if match.status == "cancelled":
@@ -1118,6 +1159,8 @@ def capital_lab_history(tickets, *, search="", status=None, sort="kickoff", dire
     for ticket, row_status in (matches if export else matches[start:start + page_size]):
         row = {key: ticket.get(key) for key in CAPITAL_LAB_HISTORY_FIELDS}
         row["status"] = row_status
+        if ticket.get("allocation") and not export:
+            row["allocation"] = ticket["allocation"]
         if ticket.get("adaptive"):
             row["adaptive"] = ticket["adaptive"]
             row["settled_at"] = ticket.get("settled_at")
@@ -1176,7 +1219,8 @@ def _tickets_by_ledger(db, ledgers):
             "market": ticket.market, "probability": ticket.probability, "price": ticket.price,
             "bookmaker": ticket.bookmaker, "stake_cents": ticket.stake_cents, "decision": ticket.decision,
             "reason": ticket.reason, "status": status, "profit_cents": profit,
-            "adaptive": ticket.adaptive_audit,
+            "adaptive": ticket.adaptive_audit if "allocation" not in (ticket.adaptive_audit or {}) else None,
+            "allocation": (ticket.adaptive_audit or {}).get("allocation"),
             "capital_before_cents": capital_before, "capital_after_cents": capital_after,
             "capital_available_before_cents": ticket.capital_available_before_cents,
             "capital_committed_before_cents": ticket.capital_committed_before_cents,
@@ -1384,7 +1428,7 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
         payload["optimal_capitalization"] = optimal_analysis
     if view in ("simulator", "evolution") and part != "summary":
         payload["chart_curve"] = replay.accounting_curve if mode == "historical" else _ledger_chart(tickets, initial)
-        payload["chart_clock"] = ("adaptive_historical" if config_method_family == "cai" else "hypothetical_kickoff") \
+        payload["chart_clock"] = ("adaptive_historical" if config_method_family == "cai" else "historical_settlement_estimate") \
             if mode == "historical" else "ledger_settlement"
         if view == "evolution" and not compact:
             payload["equity_curve"] = equity_curve

@@ -95,7 +95,7 @@ def size_reserve(params: dict, ledger: LedgerState, candidate) -> StakeDecision:
     return StakeDecision("selected", stake, "importe_fijo_con_reserva_protegida")
 
 
-def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None, reliability=None, decision_at=None) -> StakeDecision:
+def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None, reliability=None, decision_at=None, uncapped=False) -> StakeDecision:
     """Kelly fraccionado, reutilizando `bot_capital.py` sin reimplementar nada.
 
     `prediction`/`reliability` son adaptadores de solo lectura construidos
@@ -130,7 +130,9 @@ def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None,
 
     f = kelly_fraction(p_eff, candidate.price) * params["kelly_fraction"]
     f *= drawdown_multiplier(ledger.equity_cents, ledger.peak_equity_cents)
-    stake = min(_floor_cents(f * ledger.equity_cents), ledger.available_cents)
+    stake = _floor_cents(f * ledger.equity_cents)
+    if not uncapped:
+        stake = min(stake, ledger.available_cents)
     if stake < params.get("min_stake_cents", 0):
         return StakeDecision("abstained", 0, "stake_inferior_al_minimo")
     return StakeDecision("selected", stake, "kelly_fraccionado")
@@ -165,6 +167,26 @@ def build_stake_decision(method: str, params: dict, ledger: LedgerState, decisio
         return METHOD_SIZERS["kelly"](params, ledger, candidate, prediction=prediction, reliability=reliability,
                                       decision_at=decision_at)
     return METHOD_SIZERS[method](params, ledger, candidate)
+
+
+def request_stake(method, params, ledger, decision, *, prediction=None, reliability=None, decision_at=None):
+    """Return mathematical intent before liquidity and cross-ticket constraints."""
+    if method == "fixed":
+        return StakeDecision("selected", params["stake_cents"], "importe_fijo")
+    if method == "reserve":
+        return StakeDecision("selected", params["base_stake_cents"], "importe_fijo_con_reserva_protegida")
+    if method == "reinvestment":
+        base = params["base_stake_cents"]
+        if ledger.settled_count < params["lockup_selections"]:
+            return StakeDecision("selected", base, "fase_inicial_capital_base")
+        profit = ledger.realized_profit_cents - ledger.realized_loss_cents
+        amount = min(base, _floor_cents(params["profit_fraction"] * profit))
+        return StakeDecision("selected" if amount else "abstained", amount,
+                             "reinversion_de_beneficios" if amount else "sin_beneficios_disponibles_tras_fase_inicial")
+    if method == "kelly":
+        return size_kelly(params, ledger, _candidate_namespace(decision), prediction=prediction,
+                          reliability=reliability, decision_at=decision_at, uncapped=True)
+    return build_stake_decision(method, params, ledger, decision)
 
 
 METHOD_SIZERS = {

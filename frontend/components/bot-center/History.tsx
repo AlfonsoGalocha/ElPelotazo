@@ -1,6 +1,8 @@
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
+import CapitalAllocation from "../CapitalAllocation";
 import {money, rate, botUrl, type DecisionPage} from "../../app/bot-center/dashboard";
+import {MARKET_DISPLAY_NAMES} from "@/types";
 import {formatMatchDateTime} from "@/lib/dates";
 
 const panel = "min-w-0 rounded-xl border border-surface-border bg-card p-4 sm:p-5";
@@ -25,12 +27,13 @@ export default function History({page}: {page: DecisionPage}) {
         const [label, color] = row.status ? OUTCOME_LABELS[row.status] ?? [row.status, ""] : ["Abstención", "text-slate-500"];
         return <ResponsiveRow key={row.id} className="border-t border-surface-border/60">
           <td className="py-2 pr-3">
-            <Link className="hover:text-accent" href={`/matches/${row.match_id}`}>Partido #{row.match_id}</Link>
+            <Link className="hover:text-accent" href={`/matches/${row.match_id}`}>{row.match_name ?? `Partido #${row.match_id}`}</Link>
             <div className="text-xs text-slate-400">{formatMatchDateTime(row.kickoff_utc)}</div>
             {row.bot_id && <Link className="text-xs text-purple-200" href={botUrl(row.bot_id)}>Bot #{row.bot_id}</Link>}
           </td>
           <td className="py-2 pr-3">{row.strategy} · {row.band}</td>
-          <td className="py-2 pr-3">{row.market ?? "—"}
+          <td className="py-2 pr-3">{row.market ? MARKET_DISPLAY_NAMES[row.market] ?? row.market : "—"}
+            {row.allocation && <CapitalAllocation allocation={row.allocation}/>}
             {row.adaptive && <details className="text-xs text-slate-400">
               <summary>CAI {row.adaptive.profile}</summary>
               <p>Probabilidad robusta {rate(row.adaptive.p_robust)} · Lote de {row.adaptive.batch_size}</p>

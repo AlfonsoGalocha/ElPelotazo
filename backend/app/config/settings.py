@@ -120,6 +120,16 @@ class Settings(BaseSettings):
     # que lee la preferencia guardada y cae aqui solo si no hay ninguna.
     api_football_odds_window_days: int = Field(default=15, ge=1, le=15)
     shadow_min_probability: float = Field(default=.65, ge=0, le=1)
+    coliseum_paths: int = Field(default=5000, ge=1, le=50000)
+    coliseum_seed: int = 41
+    coliseum_risk_low: float = Field(default=.05, gt=0, lt=1)
+    coliseum_risk_middle: float = Field(default=.10, gt=0, lt=1)
+    coliseum_risk_high: float = Field(default=.20, gt=0, lt=1)
+    coliseum_ruin_badge: float = Field(default=.05, ge=0, le=1)
+    coliseum_drawdown_badge: float = Field(default=.30, ge=0, le=1)
+    coliseum_champion_ruin: float = Field(default=.01, ge=0, le=1)
+    coliseum_champion_drawdown: float = Field(default=.10, ge=0, le=1)
+    coliseum_stress_percent: int = Field(default=0, ge=0, le=100)
     prematch_open_minutes: int = Field(default=720, gt=0)
     prematch_close_minutes: int = Field(default=300, gt=0)
     prematch_close_fresh_minutes: int = Field(default=15, gt=0)

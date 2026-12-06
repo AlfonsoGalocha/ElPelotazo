@@ -212,6 +212,7 @@ services:
         # a proposito (nunca en la peticion HTTP, ver bot_center_arena.py).
         (sleep 120; while true; do
           timeout 600 football-edge refresh-bot-arena || echo "[scheduler] fallo recalculo Arena Centro de Bots";
+          timeout 600 football-edge refresh-coliseum || echo "[scheduler] fallo actualización Coliseo";
           sleep 1200;
         done) &
         # Fase 4 -- Supervisor: hitos congelados + clasificacion en 7

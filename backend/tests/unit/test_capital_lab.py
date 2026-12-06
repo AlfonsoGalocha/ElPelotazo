@@ -107,7 +107,7 @@ def test_capital_insuficiente_abstiene_y_nunca_queda_negativo(db_session):
     assert result.available_cents >= 0
 
 
-def test_partidos_simultaneos_se_procesan_en_orden_deterministico(db_session):
+def test_partidos_simultaneos_comparten_el_presupuesto(db_session):
     db = db_session
     league, season = make_league(db)
     kickoff = NOW + timedelta(hours=2)
@@ -120,9 +120,8 @@ def test_partidos_simultaneos_se_procesan_en_orden_deterministico(db_session):
     result = replay_historical(db, strategy="original", method="fixed", params={"stake_cents": 1000}, band="principal",
                                market_scope="all", initial_capital_cents=1500, scope="all")
     by_match = {t["match_id"]: t for t in result.tickets}
-    assert by_match[first.id]["decision"] == "selected"
-    assert by_match[second.id]["decision"] == "abstained"
-    assert all(t["sequence_label"] == "hypothetical_sequential" for t in result.tickets)
+    assert by_match[first.id]["stake_cents"] == by_match[second.id]["stake_cents"] == 750
+    assert all(t["sequence_label"] == "historical_batch" for t in result.tickets)
 
 
 def test_liquidacion_fuera_de_orden_no_afecta_al_resultado_final(db_session):
@@ -351,8 +350,8 @@ def test_summary_and_prospective_chart_use_distinct_clocks(db_session):
     common = dict(view="simulator", strategy="original", method="fijo_10")
     historical = capital_lab.capital_lab_report(db, **common)
     future = capital_lab.capital_lab_report(db, mode="prospective", **common)
-    assert historical["chart_clock"] == "hypothetical_kickoff"
-    assert historical["chart_curve"][0]["at"] == match.kickoff_utc.isoformat() + "Z"
+    assert historical["chart_clock"] == "historical_settlement_estimate"
+    assert historical["chart_curve"][0]["at"] == (match.kickoff_utc + timedelta(hours=2)).isoformat() + "Z"
     assert future["chart_clock"] == "ledger_settlement"
     assert future["chart_curve"][0]["at"] == actual.isoformat() + "Z"
     for report in (historical, future):

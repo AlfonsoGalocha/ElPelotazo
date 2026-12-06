@@ -1,3 +1,4 @@
+import CapitalAllocation from "@/components/CapitalAllocation";
 import MobileFilters from "@/components/MobileFilters";
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
@@ -71,6 +72,7 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
                 <p>Prob. {rate(row.probability)} · Cuota {row.price?.toFixed(2)??"—"} · {row.bookmaker??"—"}</p>
                 <p>Capital al decidir {money(row.capital_before_cents)} · Posterior {money(row.capital_after_cents)}</p>
                 {row.settled_at && <p>Liquidada {formatMatchDateTime(row.settled_at)}</p>}
+                {row.allocation && <CapitalAllocation allocation={row.allocation}/>}
                 {row.adaptive ? <>
                   <p>CAI v{row.adaptive.version ?? 1} {row.adaptive.profile} · {rate(row.adaptive.fraction)} de exposición · {money(row.stake_cents)}</p>
                   <p>Probabilidad de la estrategia {rate(row.adaptive.p_prediction)} · adaptada {rate(row.adaptive.p_adapted)} · robusta {rate(row.adaptive.p_robust)}</p>
