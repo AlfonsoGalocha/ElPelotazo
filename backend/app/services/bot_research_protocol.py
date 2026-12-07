@@ -99,7 +99,8 @@ def capital_trajectory(inputs, spec, start, cutoff, verified_rows):
                    and witnessed["price"] == pick["price"] and witnessed["recorded_settlement"] < cutoff)
         if settled:
             credit = pick.get("verified_credit_at")
-            pick = {**pick, "outcome": "won" if witnessed["won"] else "lost"}
+            sports = "won" if witnessed["won"] else "lost"
+            pick = {**pick, "outcome": sports, "traditional_outcome": sports}
             if not credit or credit.rstrip("Z") < start.isoformat():
                 # Hypothetical promotions may be modelled in discovery only.
                 pick["economic_outcome"] = "won" if pick.get("early_payout_evidence") == "verified" else pick["outcome"]
