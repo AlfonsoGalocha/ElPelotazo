@@ -24,7 +24,7 @@ from backend.app.services.prematch import capture_choice
 from backend.app.services.publication_service import selection_outcome
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
 
-VERSION = "research-v6"
+VERSION = "research-v7"
 SCOPES = ("primary", "experimental")
 COHORTS = ("all", "no_corners", "corners_only")
 RUNS = Table("bot_research_runs", Base.metadata, Column("id", Integer, primary_key=True),
@@ -156,7 +156,8 @@ def evidence(db, cutoff):
                              model=pick["model_version_id"], corrected_model=pick.get("corrected_model_version_id"),
                              policy=policy, probabilities=probabilities, uncertainty=pick.get("research_quality") or {},
                              paired=paired)
-            rows.setdefault(key, record)
+            existing_event = rows.setdefault(key, record)
+            existing_event.setdefault("verified_sources", set()).add((pick.get("quote_id"), pick.get("prediction_id")))
             if paired:
                 pairs.setdefault(key, record)
                 if id(pick) in common_picks:
@@ -245,6 +246,8 @@ def inventory(db, cutoff, historical, gaps=None, *, include_matrix=False):
             defects[key].add("cronología operativa incompatible")
         elif event is None:
             defects[key].update(gaps.get(key) or ["mercado ausente del universo emparejado archivado"])
+        elif pick and (pick.get("quote_id"), pick.get("prediction_id")) not in event["verified_sources"]:
+            defects[key].add("la cuota o predicción exacta de la decisión no es verificable")
         elif (pick is None or pick.get("market") != rec.market or pick.get("price") != rec.odds_price
                 or pick.get("bookmaker") != rec.odds_bookmaker or rec.probability is None
                 or abs(pick.get("probability", -1) - rec.probability) >= 1e-10
