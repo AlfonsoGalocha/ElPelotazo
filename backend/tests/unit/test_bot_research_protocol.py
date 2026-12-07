@@ -82,3 +82,24 @@ def test_nonverified_promotion_keeps_the_sports_loss_in_capital_validation():
                                                     spec, now, cutoff, [witness])
     assert results["fijo_10"]["final_capital_cents"] == 29000
     assert profits == {"fijo_10": {1:-1000}}
+
+
+def test_confirmatory_prefix_is_recorded_once_and_small_effective_sample_stays_inconclusive(db_session):
+    from sqlalchemy import select
+    start = datetime(2026, 12, 8)
+    end = start + timedelta(days=1)
+    spec = dict(checkpoints=[30,50,100,150,200,300,500,1000], confirmatory=[150],
+                strategies=["original"], minimum_effective_days=8, minimum_brier_advantage=.005,
+                look_alpha=.00625, prediction_anchor="mercado", strategy="original", band="principal",
+                scope="primary", cohort="no_corners", settlement="auto", competitions=["laliga"], methods={})
+    db_session.execute(protocol.PROTOCOLS.insert().values(id=protocol.ID, starts_at=start, spec=spec))
+    selected = [dict(match_id=i, market="home_win", competition="laliga", capture=start.isoformat(),
+                     recorded_settlement=end, day="2026-12-09", probabilities={"original":.8,"mercado":.6},
+                     model=1, paired=True, won=True) for i in range(1,151)]
+    universe = {("mercado","principal","no_corners","primary","auto"):selected}
+    state = protocol.evaluate(db_session, dict(spec=spec,starts_at=start), universe, end)
+    original, = state["looks"]
+    assert original["tests"]["original"]["state"] == "inconcluso"
+    later = protocol.evaluate(db_session, dict(spec=spec,starts_at=start), universe, end + timedelta(hours=5))
+    assert later["looks"] == [original]
+    assert len(db_session.execute(select(protocol.LOOKS)).all()) == 1
