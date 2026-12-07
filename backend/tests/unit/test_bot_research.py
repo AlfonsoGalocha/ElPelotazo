@@ -81,3 +81,16 @@ def test_prospective_records_are_frozen_and_reject_historical_evidence(db_sessio
     assert sum(r["state"] == "inconcluso" for r in evaluation) == 2
     research.experiments(db_session, future, data)
     assert len(db_session.execute(select(research.EVALUATIONS)).all()) == 3
+
+
+def test_nomination_freezes_scope_policy_and_discovery_before_second_run(db_session):
+    now = datetime(2026, 12, 7, 12)
+    rows = [{**event(i), "model": 4, "corrected_model": 7, "policy": "v"} for i in range(110)]
+    key = ("original", "principal", "all", "primary", "auto")
+    _, candidates, _, _ = research.selection_report({key: rows}, rows)
+    research.register_nominations(db_session, now, candidates, {key: rows})
+    research.register_nominations(db_session, now + timedelta(days=1), candidates, {key: rows})
+    stored, = db_session.execute(select(research.EXPERIMENTS)).mappings().all()
+    assert stored["spec"]["model"] == 4 and stored["spec"]["settlement_mode"] == "auto"
+    assert stored["spec"]["anchor"] == "original" and stored["spec"]["control"] == "mercado"
+    assert stored["spec"]["discovery"]["matches"] == 110

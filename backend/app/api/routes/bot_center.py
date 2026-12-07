@@ -42,6 +42,7 @@ def research(
     section: Literal["overview", "selections", "segments", "calibration", "capital", "experiments"] = "overview",
     page: int = Query(1, ge=1),
     size: int = Query(25, ge=1, le=50),
+    family: str | None = Query(None, max_length=50),
     db: Session = Depends(get_db),
 ):
     snapshot = latest_research(db)
@@ -61,6 +62,8 @@ def research(
     if section == "capital":
         return payload[section]
     rows = payload[section]
+    if section == "calibration" and family:
+        rows = [row for row in rows if row["family"] == family]
     return {"at": payload["at"], "total": len(rows), "page": page, "size": size,
             "rows": rows[(page-1)*size:page*size]}
 

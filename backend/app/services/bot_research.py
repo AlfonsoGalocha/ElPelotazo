@@ -17,6 +17,7 @@ from backend.app.db.models.modeling import Prediction, PredictionSnapshot
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.services import bot_research_statistics as stats, capital_lab as lab, coliseum, lab_settlement, senate
+from backend.app.services.bot_center_listing import latest_report_ids
 from backend.app.services.prematch import capture_choice
 from backend.app.services.publication_service import selection_outcome
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
@@ -220,6 +221,35 @@ def register_experiments(db, cutoff, rows):
                                               ends_at=cutoff + timedelta(days=90), spec=spec))
 
 
+def register_nominations(db, cutoff, candidates, universes):
+    """Preregister an independent cohort only after the discovery gates pass."""
+    if not candidates or db.scalar(select(func.count()).select_from(EXPERIMENTS)
+                                   .where(EXPERIMENTS.c.ends_at > cutoff,
+                                          EXPERIMENTS.c.spec["nomination"].as_string().is_not(None))):
+        return
+    for candidate in candidates:
+        key = tuple(candidate["id"].split(":"))
+        strategy, band, cohort, scope, mode = key
+        versions = Counter((r["model"], r["corrected_model"], r["policy"]) for r in universes[key]
+                           if not r["policy"].startswith("schema:"))
+        if not versions:
+            continue
+        model, corrected, policy = versions.most_common(1)[0][0]
+        spec = dict(version=VERSION, nomination=candidate["id"], strategy=strategy, band=band, cohort=cohort,
+                    scope=scope, settlement_mode=mode, competitions=candidate["competitions"], markets=candidate["markets"],
+                    model=model, corrected_model=corrected, policy=policy, market_scope=cohort,
+                    capital_method="fixed", parameters={"stake_cents": 1000}, baseline_only=False,
+                    capital_engine=f"capital-batch-v1/replay-{lab.MATH_VERSION}", control="mercado", anchor=strategy,
+                    metric="Brier emparejado, signo por fecha de Madrid", discovery_end=cutoff.isoformat(),
+                    min_matches=100, min_days=10, checkpoints=list(stats.CHECKPOINTS), alpha=.05,
+                    material_delta=.005, horizon_days=90,
+                    hypothesis="Ventaja predictiva en la selección congelada frente al mercado sin margen",
+                    discovery={key: candidate.get(key) for key in ("matches", "days", "roi", "roi_interval", "period", "paired_delta")},
+                    author="Regla de investigación del Supervisor")
+        db.execute(EXPERIMENTS.insert().values(fingerprint=fingerprint(spec), starts_at=cutoff,
+                                              ends_at=cutoff + timedelta(days=spec["horizon_days"]), spec=spec))
+
+
 def experiments(db, cutoff, selections):
     reports, pending, p_values = [], [], {}
     stored = dict(db.execute(select(EVALUATIONS.c.experiment_id, EVALUATIONS.c.payload)).all())
@@ -227,8 +257,9 @@ def experiments(db, cutoff, selections):
         s = item["spec"]
         end = min(cutoff, item["ends_at"])
         # Both probabilities are scored on the same market-control selection and frozen capture.
-        key = s["control"], s["band"], s["cohort"], s["scope"], s["settlement_mode"]
+        key = s.get("anchor", s["control"]), s["band"], s["cohort"], s["scope"], s["settlement_mode"]
         eligible = [r for r in selections.get(key, []) if r["competition"] in s["competitions"]
+                    and (not s.get("markets") or r["market"] in s["markets"])
                     and (r["model"], r["corrected_model"], r["policy"]) == (s["model"], s["corrected_model"], s["policy"])
                     and stamp(r["capture"]) >= item["starts_at"] and stamp(r["kickoff"]) < end
                     and r["recorded_settlement"] is not None and r["recorded_settlement"] <= end]
@@ -332,13 +363,17 @@ def context_reports(db):
     supervisor = db.execute(select(SupervisorReport.id, SupervisorReport.run_at, SupervisorReport.payload)
                             .where(SupervisorReport.report_type == coliseum.REPORT)
                             .order_by(SupervisorReport.id.desc()).limit(1)).mappings().first()
+    latest_states = latest_report_ids(db)
+    state_expr = SupervisorReport.payload["state"].as_string()
+    states = dict(db.execute(select(state_expr, func.count()).join(latest_states,
+        (latest_states.c.id == SupervisorReport.id) & (latest_states.c.position == 1)).group_by(state_expr)).all())
     senate_context = None
     if last_senate:
         payload = last_senate["payload"]
         senate_context = dict(id=last_senate["id"], at=last_senate["cutoff"].isoformat() + "Z",
                               hypotheses=payload.get("hypotheses", [])[:8],
                               evaluations=payload.get("hypothesis_evaluations", [])[:8])
-    return dict(senate=senate_context, arena=dict(rows=arena[0], at=arena[1].isoformat() + "Z" if arena[1] else None,
+    return dict(senate=senate_context, supervisor_states={str(k): v for k, v in states.items()}, arena=dict(rows=arena[0], at=arena[1].isoformat() + "Z" if arena[1] else None,
                                                 fingerprints=arena[2]),
                 coliseum=dict(id=supervisor["id"], at=supervisor["run_at"].isoformat() + "Z",
                               source="Remuestreo de jornadas del Coliseo") if supervisor else None)
@@ -382,7 +417,6 @@ def run(db, cutoff=None, *, force=False):
         return existing
     historical, universes, incomplete = evidence(db, cutoff)
     register_experiments(db, cutoff, historical)
-    validation = experiments(db, cutoff, universes)
     operational = inventory(db, cutoff, historical)
     predicted = {strategy: stats.predictive(historical, strategy) for strategy in WEIGHTS}
     partitions = defaultdict(list)
@@ -402,6 +436,8 @@ def run(db, cutoff=None, *, force=False):
                     for key, rows in sorted(model_markets.items(), key=lambda item: str(item[0]))
                     for strategy in WEIGHTS if (bins := stats.calibration(rows, strategy))]
     selection, candidates, equivalents, counts = selection_report(universes, historical)
+    register_nominations(db, cutoff, candidates, universes)
+    validation = experiments(db, cutoff, universes)
     for item in candidates:
         comparison = capital_reference(db, item["strategy"], item["band"], item["cohort"], item["scope"], item["settlement_mode"])
         # Research eligibility comes from the fixed control. Capital is an independent sensitivity analysis.
@@ -455,4 +491,3 @@ if __name__ == "__main__":
     with session_scope() as database:
         identifier = run(database)
         print(f"Centro de conclusiones · evaluación {identifier if identifier is not None else 'concurrente'} · SQL {sql_queries}")
-

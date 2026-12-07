@@ -99,7 +99,7 @@ function OverviewView({data}:{data:Overview}) {
   </>;
 }
 
-export default async function Research({view, section, cursor}:{view:string;section?:string;cursor?:string}) {
+export default async function Research({view, section, cursor, family}:{view:string;section?:string;cursor?:string;family?:string}) {
   const page = Math.max(1, Number.parseInt(cursor ?? "",10) || 1);
   const scope = section && ["selections","segments","calibration","capital"].includes(section) ? section : "predictive";
   const data = await apiFetch<Overview|null>("/bot-center/research").catch(()=>null);
@@ -111,8 +111,9 @@ export default async function Research({view, section, cursor}:{view:string;sect
     <Link href="/bot-center/senado">Consultar sesiones completas del Gran Senado</Link>
   </div>;
   const paged = view === "validation" ? "experiments" : scope;
+  const filter = family ? `&family=${encodeURIComponent(family)}` : "";
   const list = paged === "predictive" || paged === "capital" ? null :
-    await apiFetch<Paged<Selection|Segment|Calibration|Experiment>>(`/bot-center/research?section=${paged}&page=${page}&size=12`).catch(()=>null);
+    await apiFetch<Paged<Selection|Segment|Calibration|Experiment>>(`/bot-center/research?section=${paged}&page=${page}&size=12${filter}`).catch(()=>null);
   const capital = paged === "capital" ? await apiFetch<Capital>("/bot-center/research?section=capital").catch(()=>null) : null;
   return <div className="research-stack">
     <h2>{view==="validation" ? "Validación prospectiva" : "Configuraciones y evidencia"}</h2>
@@ -135,6 +136,10 @@ export default async function Research({view, section, cursor}:{view:string;sect
     {paged==="selections" && list && (list.rows as Selection[]).map(row=><SelectionCard key={row.id} row={row}/>)}
     {paged==="segments" && list && (list.rows as Segment[]).map(row=><details className="research-card" key={row.dimension+row.segment}>
       <summary>{row.dimension} · {row.segment}</summary><Scores values={row.strategies}/></details>)}
+    {paged==="calibration" && <nav className="research-links" aria-label="Familias de calibración">
+      <Link href="?tab=research&section=calibration">Todas</Link>
+      <Link href="?tab=research&section=calibration&family=corners">Córners</Link>
+    </nav>}
     {paged==="calibration" && list && (list.rows as Calibration[]).map(row=><details className="research-card" key={JSON.stringify([row.family,row.model,row.corrected_model,row.policy,row.strategy])}>
       <summary>{row.family} · {label(row.strategy)} · modelo {row.model}/{row.corrected_model ?? "—"}</summary>
       <p>Política {row.policy}. Los intervalos dependen del número de fechas disponibles.</p>
@@ -162,9 +167,9 @@ export default async function Research({view, section, cursor}:{view:string;sect
       </details>
     </article>)}
     {list && list.total>list.size && <nav className="research-links" aria-label="Paginación científica">
-      {page>1 && <Link href={`?tab=${view}&section=${scope}&research_page=${page-1}`}>Anterior</Link>}
+      {page>1 && <Link href={`?tab=${view}&section=${scope}&research_page=${page-1}${filter}`}>Anterior</Link>}
       <span>{page} / {Math.ceil(list.total/list.size)}</span>
-      {page*list.size<list.total && <Link href={`?tab=${view}&section=${scope}&research_page=${page+1}`}>Siguiente</Link>}
+      {page*list.size<list.total && <Link href={`?tab=${view}&section=${scope}&research_page=${page+1}${filter}`}>Siguiente</Link>}
     </nav>}
   </div>;
 }
