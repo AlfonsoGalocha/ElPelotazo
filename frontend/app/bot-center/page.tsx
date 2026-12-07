@@ -63,7 +63,7 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
       </header>
       <BotNavigation view={view}/>
       {view==="coliseum" ? <Coliseum query={searchParams}/> :
-        <Research view={view} section={searchParams.section} cursor={searchParams.research_page} family={searchParams.family}/>}
+        <Research view={view} section={searchParams.section} cursor={searchParams.research_page} family={searchParams.family} anchor={searchParams.anchor}/>}
     </div>;
   }
   const pageSize = [10,25,50,100].includes(Number(searchParams.page_size)) ? searchParams.page_size : "25";

@@ -14,11 +14,13 @@ type CapitalRow = {method:string; roi:number; net_profit_cents:number; max_drawd
   volume_cents:number; peak_exposure_cents:number; net_vs_fixed_cents?:number; final_capital_cents:number};
 type Overview = {
   at:string; state:string; inventory:Record<string,number> & {buckets:{lower:number; upper:number|null; count:number}[]};
-  historical:{events:number; matches:number; days:number; incomplete_events:number};
+  historical:{events:number; matches:number; days:number; incomplete_events:number; verified_events?:number};
+  provenance_before?:{events:number;recovered:number;excluded:Record<string,number>};
   predictive:Record<string,Predictive>; selection_counts:Record<string,number>;
   candidates:Selection[]; equivalents:{id:string; representative:string}[];
   findings:{title:string; source:string; impact:string; evidence:string; state:string; next:string}[];
-  experiment_counts:Record<string,number>; next_evaluation:string|null;
+  experiment_counts:Record<string,number>; next_evaluation:string|null; january_review_at?:string|null;
+  protocol_progress?: Record<string,{n:number;checkpoint:number|null}>;
 };
 type Segment = {dimension:string;segment:string;strategies:Record<string,Predictive>};
 type Calibration = {family:string;model:number;corrected_model:number;policy:string;strategy:string;
@@ -28,6 +30,13 @@ type Experiment = {id:number; starts_at:string; ends_at:string; matches:number; 
     policy:string; baseline_only:boolean; min_days:number; min_matches:number; band:string; cohort:string; scope:string;
     settlement_mode:string; competitions:string[]; parameters:{stake_cents:number}; material_delta:number; alpha:number}};
 type Capital = {strategy:string;band:string;cohort:string;scope:string;engine:string;rows:CapitalRow[]};
+type Protocol = {id:string;starts_at:string;spec:{checkpoints:number[];confirmatory:number[];minimum_effective_days:number;
+  look_alpha:number;engine:string;model_rule:string};progress:Record<string,{n:number;checkpoint:number|null;models:string[]}>;
+  looks:{family:string;checkpoint:number;cutoff:string;tests:Record<string,{effective_days:number;adjusted_p:number;state:string}>}[];
+  capital:Record<string,CapitalRow & {operations:number;pending:number;sample_size:number}>};
+type Matrix = {anchor:string|null;total:number;options:{id:string;label:string;configs:number}[];
+  rows:{id:string;label:string;configs:number;shared:number;shared_settled:number;dates:number;selections:number;returns:number|null;exposure:number|null}[]};
+type Provenance = {match_id:number;market:string;reasons:string[]};
 type Paged<T> = {total:number;page:number;size:number;rows:T[]};
 const nf = new Intl.NumberFormat("es-ES");
 const pf = new Intl.NumberFormat("es-ES",{style:"percent",maximumFractionDigits:2});
@@ -93,15 +102,19 @@ function OverviewView({data}:{data:Overview}) {
     </div></section>
     <section className="research-card"><h2>Evolución de la investigación</h2>
       <Metrics values={Object.entries(data.experiment_counts).map(([key,v])=>[key,num(v)])}/>
-      {data.next_evaluation && <p>Próxima evaluación · {formatMatchDateTime(data.next_evaluation)}</p>}
+      {data.next_evaluation && <p>Revisión integral de enero · {formatMatchDateTime(data.next_evaluation)}</p>}
+      {data.january_review_at && <p>Revisión de enero registrada · {formatMatchDateTime(data.january_review_at)}</p>}
+      {data.protocol_progress && <Metrics values={[
+        ["Reloj acumulativo · predicción",num(data.protocol_progress.prediction?.n)],
+        ["Reloj acumulativo · capital",num(data.protocol_progress.capital?.n)]]}/>}
       <Link href="/bot-center?tab=validation">Ver experimentos congelados</Link>
     </section>
   </>;
 }
 
-export default async function Research({view, section, cursor, family}:{view:string;section?:string;cursor?:string;family?:string}) {
+export default async function Research({view, section, cursor, family, anchor}:{view:string;section?:string;cursor?:string;family?:string;anchor?:string}) {
   const page = Math.max(1, Number.parseInt(cursor ?? "",10) || 1);
-  const scope = section && ["selections","segments","calibration","capital"].includes(section) ? section : "predictive";
+  const scope = section && ["selections","segments","calibration","capital","correlations","provenance"].includes(section) ? section : "predictive";
   const data = await apiFetch<Overview|null>("/bot-center/research").catch(()=>null);
   if (!data) return <p className="research-card" role="status">Evaluación científica aún no disponible.</p>;
   if (view === "conclusions") return <div className="research-stack"><OverviewView data={data}/></div>;
@@ -112,19 +125,22 @@ export default async function Research({view, section, cursor, family}:{view:str
   </div>;
   const paged = view === "validation" ? "experiments" : scope;
   const filter = family ? `&family=${encodeURIComponent(family)}` : "";
-  const list = paged === "predictive" || paged === "capital" ? null :
-    await apiFetch<Paged<Selection|Segment|Calibration|Experiment>>(`/bot-center/research?section=${paged}&page=${page}&size=12${filter}`).catch(()=>null);
+  const list = ["predictive","capital","correlations"].includes(paged) ? null :
+    await apiFetch<Paged<Selection|Segment|Calibration|Experiment|Provenance>>(`/bot-center/research?section=${paged}&page=${page}&size=12${filter}`).catch(()=>null);
   const capital = paged === "capital" ? await apiFetch<Capital>("/bot-center/research?section=capital").catch(()=>null) : null;
+  const protocol = view === "validation" ? await apiFetch<Protocol>("/bot-center/research?section=protocol").catch(()=>null) : null;
+  const anchorQuery = anchor ? `&anchor=${encodeURIComponent(anchor)}` : "";
+  const matrix = paged==="correlations" ? await apiFetch<Matrix>(`/bot-center/research?section=correlations&page=${page}&size=12${anchorQuery}`).catch(()=>null) : null;
   return <div className="research-stack">
     <h2>{view==="validation" ? "Validación prospectiva" : "Configuraciones y evidencia"}</h2>
     {view!=="validation" && <nav className="research-links" aria-label="Dimensiones de investigación">
-      {Object.entries({predictive:"Predicción",selections:"Selección",capital:"Gestión de capital",segments:"Segmentos",calibration:"Calibración"}).map(([k,v])=>
+      {Object.entries({predictive:"Predicción",selections:"Selección",capital:"Gestión de capital",segments:"Segmentos",calibration:"Calibración",correlations:"Correlaciones",provenance:"Procedencia"}).map(([k,v])=>
         <Link key={k} aria-current={scope===k?"page":undefined} href={`?tab=research&section=${k}`}>{v}</Link>)}
     </nav>}
     {paged==="predictive" && <><section className="research-card"><h3>Evidencia disponible</h3>
       <Metrics values={[["Operaciones liquidadas brutas",num(data.inventory.settled_operations)],
         ["Eventos prospectivos únicos",num(data.inventory.prospective_events)],["Partidos prospectivos",num(data.inventory.prospective_matches)],
-        ["Fechas prospectivas",num(data.inventory.days)],["Eventos históricos prepartido",num(data.historical.events)],
+        ["Fechas prospectivas",num(data.inventory.days)],["Eventos históricos emparejados",num(data.historical.events)],["Eventos históricos verificados",num(data.historical.verified_events)],
         ["Eventos históricos incompletos",num(data.historical.incomplete_events)],["Universos de selección con 100 partidos",num(data.selection_counts.with_100)],
         ["Universos con ROI fijo positivo",num(data.selection_counts.positive_fixed)],["Universos redundantes exactos",num(data.selection_counts.redundant)],
         ["Signo opuesto entre mitades",num(data.selection_counts.inconsistent)],["Dependencia de la mejor fecha",num(data.selection_counts.concentrated)]]}/>
@@ -156,6 +172,56 @@ export default async function Research({view, section, cursor, family}:{view:str
         <td>{money(row.peak_exposure_cents)}</td><td>{money(row.net_vs_fixed_cents)}</td></tr>)}</tbody></table></div>
       <Link href="/bot-center?tab=coliseum">Remuestreo y riesgo en Coliseo</Link>
     </section>}
+    {matrix && <section className="research-card">
+      <h3>Matriz de selecciones, retornos y exposición</h3>
+      <p>Jaccard del conjunto de eventos. Pearson sobre eventos comunes con retorno registrado y exposición comprometida tras el lote. Las series constantes o con menos de tres pares se muestran sin coeficiente.</p>
+      <form className="research-links" action="/bot-center">
+        <input type="hidden" name="tab" value="research"/><input type="hidden" name="section" value="correlations"/>
+        <label>Configuración de referencia <select name="anchor" defaultValue={matrix.anchor ?? ""} className="max-w-full bg-slate-900">
+          {matrix.options.map(option=><option key={option.id} value={option.id}>{option.label} · #{option.id} ({option.configs} equivalentes)</option>)}
+        </select></label><button type="submit">Comparar</button>
+      </form>
+      <div className="research-table" role="region" aria-label="Correlaciones" tabIndex={0}><table>
+        <thead><tr>{["Configuración","Equivalentes","Eventos comunes","Liquidados comunes","Fechas","Jaccard","Retornos","Exposición"].map(title=><th key={title} scope="col">{title}</th>)}</tr></thead>
+        <tbody>{matrix.rows.map(row=><tr key={row.id}><th scope="row">{row.label} · #{row.id}</th>
+          <td>{num(row.configs)}</td><td>{num(row.shared)}</td><td>{num(row.shared_settled)}</td><td>{num(row.dates)}</td>
+          <td>{percent(row.selections)}</td><td>{score(row.returns)}</td><td>{score(row.exposure)}</td></tr>)}</tbody>
+      </table></div>
+      <nav className="research-links" aria-label="Paginación de correlaciones">
+        {page>1 && <Link href={`?tab=research&section=correlations&anchor=${matrix.anchor}&research_page=${page-1}`}>Anterior</Link>}
+        {page*12<matrix.total && <Link href={`?tab=research&section=correlations&anchor=${matrix.anchor}&research_page=${page+1}`}>Siguiente</Link>}
+      </nav>
+    </section>}
+    {paged==="provenance" && <section className="research-card"><h3>Auditoría de procedencia operativa</h3>
+      <p>Un evento puede tener varios motivos de exclusión. Las referencias nuevas quedan enlazadas desde la decisión original.</p>
+      <Metrics values={[["Eventos verificados",num(data.inventory.prospective_events)],
+        ["Eventos excluidos",num(data.inventory.incomplete_operational_events)],
+        ["Eventos con enlace explícito nuevo",num(data.inventory.linked_provenance_events)]]}/>
+      {data.provenance_before && <details><summary>Auditoría del filtro anterior</summary>
+        <p>{data.provenance_before.events} eventos aceptados · {data.provenance_before.recovered} recuperados.</p>
+        <ul>{Object.entries(data.provenance_before.excluded).map(([reason,n])=><li key={reason}>{n} · {reason}</li>)}</ul>
+      </details>}
+      <ul>{(list?.rows as Provenance[] | undefined)?.map(row=><li key={row.match_id+row.market}>
+        <Link href={`/matches/${row.match_id}`}>Partido {row.match_id}</Link> · {row.market} · {row.reasons.join("; ")}</li>)}</ul>
+    </section>}
+    {protocol && <section className="research-card">
+      <h3>Protocolo por acumulación · {protocol.id}</h3>
+      <p>Registrado {formatMatchDateTime(protocol.starts_at)} · {protocol.spec.engine}</p>
+      <p>Checkpoints descriptivos {protocol.spec.checkpoints.join(" · ")}. Contrastes confirmatorios {protocol.spec.confirmatory.join(" · ")} con al menos {protocol.spec.minimum_effective_days} fechas efectivas, estabilidad, incertidumbre y ajuste de Holm.</p>
+      <Metrics values={Object.entries(protocol.progress).map(([key,row])=>[
+        key==="capital"?"Capital prospectivo":"Predicción prospectiva",
+        `${row.n} liquidaciones · checkpoint ${row.checkpoint ?? "pendiente"}`])}/>
+      <div className="research-table" role="region" aria-label="Capital prospectivo virtual" tabIndex={0}><table>
+        <thead><tr>{["Método congelado","Liquidadas","Pendientes","Capital final","ROI","Drawdown","Exposición máxima"].map(title=><th key={title} scope="col">{title}</th>)}</tr></thead>
+        <tbody>{Object.entries(protocol.capital).map(([name,row])=><tr key={name}><th scope="row">{name}</th>
+          <td>{num(row.sample_size)}</td><td>{num(row.pending)}</td><td>{money(row.final_capital_cents)}</td><td>{percent(row.roi)}</td>
+          <td>{money(row.max_drawdown_cents)}</td><td>{money(row.peak_exposure_cents)}</td></tr>)}</tbody>
+      </table></div>
+      {protocol.looks.length>0 && <details><summary>Contrastes registrados</summary>
+        {protocol.looks.map(look=><p key={look.family+look.checkpoint}>{look.family} · {look.checkpoint} · {formatMatchDateTime(look.cutoff)} · {
+          Object.entries(look.tests).map(([id,t])=>`${id} ${t.state}`).join(" · ")}</p>)}</details>}
+    </section>}
+    {paged==="experiments" && <h3>Experimentos anteriores · archivo</h3>}
     {paged==="experiments" && list && (list.rows as Experiment[]).map(row=><article className="research-card" key={row.id}>
       <h3>{row.spec.baseline_only ? "Control de mercado" : label(row.spec.strategy)} · {row.state}</h3><p>{row.spec.hypothesis}</p>
       <p>{formatMatchDateTime(row.starts_at)} — {formatMatchDateTime(row.ends_at)} · {row.matches} partidos · checkpoint {row.checkpoint ?? "pendiente"}</p>

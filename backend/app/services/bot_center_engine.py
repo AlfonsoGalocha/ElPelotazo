@@ -537,6 +537,10 @@ def capture_bot_center_due(db, now=None):
                 odds_age_minutes = (decision_at - fetched_at).total_seconds() / 60.0
 
             snapshot = config.capital_method_params
+            if outcome.decision == "selected":
+                from backend.app.services.bot_research_provenance import decision_provenance
+
+                snapshot = {**snapshot, "research_provenance": decision_provenance(capture, match.id, match.kickoff_utc, decision)}
             if audit is not None:
                 snapshot = {**snapshot, "allocation": {**audit, "method": config.capital_method,
                             "source_at": source_at.isoformat() + "Z"}}

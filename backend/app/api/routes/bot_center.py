@@ -39,10 +39,11 @@ ARENA_SORT_FIELDS = (
 
 @router.get("/research")
 def research(
-    section: Literal["overview", "selections", "segments", "calibration", "capital", "experiments"] = "overview",
+    section: Literal["overview", "selections", "segments", "calibration", "capital", "experiments", "protocol", "correlations", "provenance"] = "overview",
     page: int = Query(1, ge=1),
     size: int = Query(25, ge=1, le=50),
     family: str | None = Query(None, max_length=50),
+    anchor: str | None = Query(None, max_length=32),
     db: Session = Depends(get_db),
 ):
     snapshot = latest_research(db)
@@ -51,16 +52,25 @@ def research(
     payload = snapshot["payload"]
     if section == "overview":
         return {key: value for key, value in payload.items()
-                if key not in ("selections", "segments", "calibration", "capital", "experiments")} | {
+                if key not in ("selections", "segments", "calibration", "capital", "experiments", "matrix", "protocol")} | {
+            "protocol_progress": (payload.get("protocol") or {}).get("progress"),
+            "provenance_before": payload["inventory"].get("provenance_before"),
             "experiment_counts": {
                 state: sum(e["state"] == state for e in payload["experiments"])
                 for state in ("en validación", "validado", "refutado", "inconcluso", "control completado")
             },
-            "next_evaluation": min((e["ends_at"] for e in payload["experiments"] if e["state"] == "en validación"),
-                                   default=None),
+            "next_evaluation": (payload.get("protocol") or {}).get("spec", {}).get("january_at"),
         }
-    if section == "capital":
-        return payload[section]
+    if section in ("capital", "protocol"):
+        return payload.get(section)
+    if section == "correlations":
+        from backend.app.services.bot_research_matrix import page as matrix_page
+
+        return matrix_page(snapshot["revision"], payload.get("matrix", []), anchor, (page-1)*size, size)
+    if section == "provenance":
+        rows = payload["inventory"].get("provenance_examples", [])
+        return {"at": payload["at"], "total": len(rows), "page": page, "size": size,
+                "rows": rows[(page-1)*size:page*size]}
     rows = payload[section]
     if section == "calibration" and family:
         rows = [row for row in rows if row["family"] == family]

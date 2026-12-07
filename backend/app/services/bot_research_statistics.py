@@ -6,7 +6,7 @@ from statistics import mean
 import numpy as np
 from scipy.stats import binomtest, rankdata
 
-CHECKPOINTS = (30, 50, 100, 200, 500, 1000)
+CHECKPOINTS = (30, 50, 100, 150, 200, 300, 500, 1000)
 PROBABILITY_BANDS = ((.5, .6), (.6, .7), (.7, .8), (.8, .9), (.9, .95), (.95, 1.))
 
 

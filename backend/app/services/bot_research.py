@@ -7,6 +7,7 @@ import json
 from time import perf_counter, process_time
 
 from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Table, event, func, select, text
+from sqlalchemy.orm import joinedload
 
 from backend.app.db.database import Base, session_scope
 from backend.app.db.models.bot_center import Bot, BotArenaSnapshot, BotCenterDecision as D, BotConfig, BotSettlement as S, SupervisorReport
@@ -16,13 +17,14 @@ from backend.app.db.models.matches import Match, MatchOddsHistory
 from backend.app.db.models.modeling import Prediction, PredictionSnapshot
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.prediction.eligibility import observed_corner_total
-from backend.app.services import bot_research_statistics as stats, capital_lab as lab, coliseum, lab_settlement, senate
+from backend.app.services import bot_research_matrix as matrix, bot_research_protocol as protocol, bot_research_statistics as stats, capital_lab as lab, coliseum, lab_settlement, senate
 from backend.app.services.bot_center_listing import latest_report_ids
+from backend.app.services.bot_research_provenance import decision_provenance
 from backend.app.services.prematch import capture_choice
 from backend.app.services.publication_service import selection_outcome
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS
 
-VERSION = "research-v3"
+VERSION = "research-v6"
 SCOPES = ("primary", "experimental")
 COHORTS = ("all", "no_corners", "corners_only")
 RUNS = Table("bot_research_runs", Base.metadata, Column("id", Integer, primary_key=True),
@@ -72,14 +74,22 @@ def verified(pick, match_id, capture, predictions, odds):
                 and quote.bookmaker == pick.get("bookmaker"))
 
 
+def archived_picks(capture):
+    return [pick for pick in [*(capture.payload.get("common") or []),
+                             *(capture.payload.get("decisions") or {}).values(),
+                             *(capture.payload.get("cohort_decisions") or {}).values()] if pick]
+
+
 def evidence(db, cutoff):
     captures = db.execute(select(StrategyCapture, Match, Competition.code, observed_corner_total())
                           .join(Match, Match.id == StrategyCapture.match_id)
                           .join(Competition, Competition.id == Match.competition_id)
                           .where(StrategyCapture.captured_at < Match.kickoff_utc,
                                  Match.kickoff_utc < cutoff, Match.status == "finished")
+                          .options(joinedload(Match.statistics))
                           .order_by(Match.kickoff_utc, Match.id)).all()
-    raw = [pick for c, *_ in captures for pick in (c.payload.get("common") or [])]
+    raw_by_match = {c.match_id: archived_picks(c) for c, *_ in captures}
+    raw = [pick for picks in raw_by_match.values() for pick in picks]
     pred_ids = {row["prediction_id"] for row in raw if row.get("prediction_id")}
     quote_ids = {row["quote_id"] for row in raw if row.get("quote_id")}
     pred = {r.id: r for r in db.scalars(select(Prediction).where(Prediction.id.in_(pred_ids)))}
@@ -95,36 +105,62 @@ def evidence(db, cutoff):
     clocks = lab._settlement_evidence(db, {m.id for _, m, _, _ in captures})
     possible = defaultdict(set)
     for c, m, code, _ in captures:
-        for pick in c.payload.get("common") or []:
+        for pick in raw_by_match[c.match_id]:
             possible[m.id].update(pick.get("reference", {}).get("quote_ids", []) if pick.get("reference") else [])
     ref_ids = set().union(*possible.values()) - odds.keys() if possible else set()
     odds.update((r.id, r) for r in db.scalars(select(MatchOddsHistory).where(MatchOddsHistory.id.in_(ref_ids))))
     leads = lab_settlement.archived_goal_leads(db, [m for _, m, _, _ in captures])
     promotions = lab_settlement.archived_promotions(db, [(c, m) for c, m, _, _ in captures])
-    rows, selections, incomplete = {}, defaultdict(list), set()
+    rows, pairs, selections, incomplete = {}, {}, defaultdict(list), {}
     for c, m, code, corners in captures:
         scope = "primary" if lab_settlement.uses_early_payout(code, "auto") else "experimental"
         policy = c.payload.get("selection_policy_version")
         if not policy and c.payload.get("version"):
             policy = f'schema:{c.payload["version"]}'
-        for pick in c.payload.get("common") or []:
+        if corners is None and m.statistics:
+            home, away = m.statistics.home_corners, m.statistics.away_corners
+            if home is not None and away is not None and min(home, away) >= 0:
+                corners = home + away
+        event_outcomes = {}
+        common_picks = {id(pick) for pick in c.payload.get("common", []) if pick}
+        common_pairs = set()
+        for pick in raw_by_match[c.match_id]:
             market = pick["market"]
             key = m.id, market
-            won = selection_outcome(market, m.home_goals, m.away_goals, corners)
+            if market not in event_outcomes:
+                event_outcomes[market] = selection_outcome(market, m.home_goals, m.away_goals, corners)
+            won = event_outcomes[market]
             probabilities = pick.get("probabilities") or {}
             reference = (pick.get("reference") or {}).get("quote_ids") or []
-            if (won is None or not policy or not verified(pick, m.id, c.captured_at, pred, odds)
-                    or not reference or any(i not in odds or odds[i].match_id != m.id
-                                            or odds[i].recorded_at > c.captured_at for i in reference)
-                    or any(not 0 <= probabilities.get(strategy, -1) <= 1 for strategy in WEIGHTS)):
-                incomplete.add(key)
+            defects = []
+            if won is None:
+                defects.append("resultado no reconstruible")
+            if not policy:
+                defects.append("política o esquema sin identificar")
+            if pick.get("prediction_id") not in pred:
+                defects.append("predicción original ausente del archivo")
+            if pick.get("quote_id") not in odds:
+                defects.append("cuota elegida ausente del archivo")
+            if not verified(pick, m.id, c.captured_at, pred, odds) and not defects:
+                defects.append("cuota, modelo o marcas de tiempo discordantes")
+            paired = bool(reference and all(i in odds and odds[i].match_id == m.id
+                                            and odds[i].recorded_at <= c.captured_at for i in reference)
+                          and all(0 <= probabilities.get(strategy, -1) <= 1 for strategy in WEIGHTS))
+            if defects:
+                incomplete[key] = sorted(set(incomplete.get(key, ())) | set(defects))
                 continue
-            rows[key] = dict(match_id=m.id, market=market, family=family(market), day=coliseum.day(m.kickoff_utc),
+            record = dict(match_id=m.id, market=market, family=family(market), day=coliseum.day(m.kickoff_utc),
                              kickoff=m.kickoff_utc.isoformat(), capture=c.captured_at.isoformat(),
                              recorded_settlement=clocks.get((m.id, market, won)), won=won, scope=scope,
                              competition=code, season=m.season_id, round=m.round_name or m.matchday,
                              model=pick["model_version_id"], corrected_model=pick.get("corrected_model_version_id"),
-                             policy=policy, probabilities=probabilities, uncertainty=pick.get("research_quality") or {})
+                             policy=policy, probabilities=probabilities, uncertainty=pick.get("research_quality") or {},
+                             paired=paired)
+            rows.setdefault(key, record)
+            if paired:
+                pairs.setdefault(key, record)
+                if id(pick) in common_picks:
+                    common_pairs.add(key)
         for strategy in WEIGHTS:
             for band in BANDS:
                 for cohort in COHORTS:
@@ -134,6 +170,12 @@ def evidence(db, cutoff):
                     event = rows.get((m.id, pick["market"]))
                     if not event or not verified(pick, m.id, c.captured_at, pred, odds):
                         continue
+                    event = {**event, "probabilities": pick.get("probabilities") or {},
+                             "model": pick["model_version_id"], "corrected_model": pick.get("corrected_model_version_id")}
+                    event["paired"] = (m.id, pick["market"]) in pairs and all(
+                        event["probabilities"].get(name) == pairs[m.id, pick["market"]]["probabilities"].get(name)
+                        for name in WEIGHTS)
+                    event["legacy_paired"] = (m.id, pick["market"]) in common_pairs
                     modes = ("auto",) if scope == "primary" else ("auto", "early_payout")
                     for mode in modes:
                         details = lab_settlement.settlement_details(
@@ -144,7 +186,7 @@ def evidence(db, cutoff):
                             {**event, "price": pick["price"], "economic_won": details.get(
                                 "economic_outcome", "won" if event["won"] else "lost") == "won",
                              "payout_evidence": details.get("early_payout_evidence")})
-    return list(rows.values()), selections, len(incomplete - rows.keys())
+    return list(pairs.values()), list(rows.values()), selections, {k: v for k, v in incomplete.items() if k not in rows}
 
 
 def configuration_key(config):
@@ -154,47 +196,90 @@ def configuration_key(config):
                         config.decision_timestamp_offset_minutes, config.family, config.adaptive_policy])
 
 
-def inventory(db, cutoff, historical):
-    configs = {c.id: configuration_key(c) for c in db.scalars(select(BotConfig))}
+def inventory(db, cutoff, historical, gaps=None, *, include_matrix=False):
+    gaps = gaps or {}
+    configs = {c.id: c for c in db.scalars(select(BotConfig))}
+    signatures = {identifier: configuration_key(c) for identifier,c in configs.items()}
     statuses = dict(db.execute(select(Bot.status, func.count()).group_by(Bot.status)).all())
-    match_keys = {(r["match_id"], r["market"], strategy): r for r in historical for strategy in WEIGHTS}
+    match_keys = {(r["match_id"], r["market"]): r for r in historical}
+    captured = {r.match_id: r for r in db.scalars(select(StrategyCapture).where(StrategyCapture.captured_at <= cutoff))}
     verified_config, raw_config = defaultdict(set), defaultdict(set)
-    prospective, incomplete, rounds, days = set(), set(), set(), set()
+    prospective, rounds, days = set(), set(), set()
+    defects = defaultdict(set)
+    clocks, series, recorded_provenance = {}, {}, set()
     raw = 0
     operational = db.execute(select(D.bot_config_id, D.match_id, D.market, D.strategy, D.decision_at, D.kickoff_utc,
-                                    D.sequence_label, S.settled_at, S.status, D.probability, D.odds_price)
-                             .join(S, S.decision_id == D.id).where(S.settled_at <= cutoff, D.decision == "selected",
-                                                                  S.status.in_(("won", "lost"))))
-    for cfg, match, market, strategy, decision, kickoff, sequence, settled_at, result, probability, price in operational:
-        key = match, market
+                                    D.sequence_label, S.settled_at, S.status, D.probability, D.odds_price, D.band,
+                                    D.market_scope, D.odds_bookmaker, D.capital_config_snapshot, D.stake_cents,
+                                    D.capital_committed_before_cents, S.profit_cents, D.strategy_capture_match_id)
+                             .outerjoin(S, (S.decision_id == D.id) & (S.settled_at <= cutoff))
+                             .where(D.decision_at <= cutoff, D.decision == "selected").order_by(D.id)).all()
+    batches = Counter()
+    if include_matrix:
+        for record in operational:
+            batches[record.bot_config_id, record.decision_at] += record.stake_cents
+    for rec in operational:
+        key = rec.match_id, rec.market
+        if include_matrix:
+            config = configs[rec.bot_config_id]
+            _, _, entries = series.setdefault(config.id, (config.name, config.initial_capital_cents, {}))
+            entries[f"{rec.match_id}:{rec.market}"] = (
+                rec.profit_cents, rec.capital_committed_before_cents + batches[config.id, rec.decision_at],
+                rec.decision_at.isoformat(),
+            )
+        if rec.status not in ("won", "lost"):
+            continue
         raw += 1
-        raw_config[configs[cfg]].add(key)
-        event = match_keys.get((match, market, strategy))
-        if (sequence == "real_time" and event and stamp(event["capture"]) <= decision < kickoff <= settled_at
-                and abs(event["probabilities"][strategy] - (probability if probability is not None else -1)) < 1e-10
-                and price is not None and price > 1 and (result == "won") == event["won"]):
-            verified_config[configs[cfg]].add(key)
+        signature = signatures[rec.bot_config_id]
+        raw_config[signature].add(key)
+        event = match_keys.get(key)
+        source = captured.get(rec.strategy_capture_match_id)
+        pick = capture_choice(source.payload, rec.strategy, rec.band,
+                              "only_corners" if rec.market_scope == "corners_only" else rec.market_scope) if source else None
+        snapshot = (rec.capital_config_snapshot or {}).get("research_provenance")
+        if rec.sequence_label != "real_time":
+            defects[key].add("decisión no prospectiva")
+        elif source is None or source.match_id != rec.match_id:
+            defects[key].add("captura original no enlazada al partido")
+        elif not source.captured_at <= rec.decision_at < rec.kickoff_utc <= rec.settled_at:
+            defects[key].add("cronología operativa incompatible")
+        elif event is None:
+            defects[key].update(gaps.get(key) or ["mercado ausente del universo emparejado archivado"])
+        elif (pick is None or pick.get("market") != rec.market or pick.get("price") != rec.odds_price
+                or pick.get("bookmaker") != rec.odds_bookmaker or rec.probability is None
+                or abs(pick.get("probability", -1) - rec.probability) >= 1e-10
+                or (rec.status == "won") != event["won"]):
+            defects[key].add("selección, precio, probabilidad o resultado discordante")
+        elif snapshot and snapshot != decision_provenance(source, rec.match_id, rec.kickoff_utc, pick):
+            defects[key].add("huella de captura discordante")
+        else:
+            verified_config[signature].add(key)
             prospective.add(key)
+            if snapshot:
+                recorded_provenance.add(key)
+            clocks[key] = min(clocks.get(key, rec.settled_at), rec.settled_at)
             days.add(event["day"])
             if event["round"] is not None:
                 rounds.add((event["competition"], event["season"], event["round"]))
-        else:
-            incomplete.add(key)
-    counts = [len(verified_config.get(key, ())) for key in set(configs.values())]
+    rejected = {key: sorted(reasons) for key,reasons in defects.items() if key not in prospective}
+    counts = [len(verified_config.get(key, ())) for key in set(signatures.values())]
     boundaries = (0, *stats.CHECKPOINTS, float("inf"))
     ledger_counts = dict(db.execute(select(CapitalLabLedger.mode, func.count())
                                     .join(CapitalLabTicket, CapitalLabTicket.ledger_id == CapitalLabLedger.id)
                                     .join(CapitalLabSettlement, CapitalLabSettlement.ticket_id == CapitalLabTicket.id)
                                     .where(CapitalLabSettlement.settled_at <= cutoff).group_by(CapitalLabLedger.mode)).all())
-    return dict(bots=sum(statuses.values()), active=statuses.get("active", 0), draft=statuses.get("draft", 0),
-                distinct_configs=len(counts), settled_operations=raw, prospective_events=len(prospective),
-                prospective_matches=len({m for m, _ in prospective}), days=len(days), rounds=len(rounds),
-                configurations_with_prospective=len(verified_config), raw_events=len(set().union(*raw_config.values())),
-                incomplete_operational_events=len(incomplete - prospective),
-                capital_persisted=ledger_counts, max_config_matches=max(counts, default=0),
-                configurations_100=sum(n >= 100 for n in counts),
-                buckets=[dict(lower=lo, upper=None if hi == float("inf") else hi-1,
-                              count=sum(lo <= n < hi for n in counts)) for lo, hi in zip(boundaries, boundaries[1:])])
+    result = dict(bots=sum(statuses.values()), active=statuses.get("active", 0), draft=statuses.get("draft", 0),
+                  distinct_configs=len(counts), settled_operations=raw, prospective_events=len(prospective),
+                  prospective_matches=len({m for m, _ in prospective}), days=len(days), rounds=len(rounds),
+                  configurations_with_prospective=len(verified_config), raw_events=len(set().union(*raw_config.values())),
+                  incomplete_operational_events=len(rejected), linked_provenance_events=len(recorded_provenance),
+                  provenance_reasons=dict(Counter(reason for reasons in rejected.values() for reason in reasons)),
+                  provenance_examples=[dict(match_id=k[0], market=k[1], reasons=v) for k,v in sorted(rejected.items())],
+                  capital_persisted=ledger_counts, max_config_matches=max(counts, default=0),
+                  configurations_100=sum(n >= 100 for n in counts),
+                  buckets=[dict(lower=lo, upper=None if hi == float("inf") else hi-1,
+                                count=sum(lo <= n < hi for n in counts)) for lo, hi in zip(boundaries,boundaries[1:])])
+    return (result, clocks, matrix.packed(series)) if include_matrix else result
 
 
 def register_experiments(db, cutoff, rows):
@@ -259,6 +344,7 @@ def experiments(db, cutoff, selections):
         # Both probabilities are scored on the same market-control selection and frozen capture.
         key = s.get("anchor", s["control"]), s["band"], s["cohort"], s["scope"], s["settlement_mode"]
         eligible = [r for r in selections.get(key, []) if r["competition"] in s["competitions"]
+                    and r.get("legacy_paired", r.get("paired", True))
                     and (not s.get("markets") or r["market"] in s["markets"])
                     and (r["model"], r["corrected_model"], r["policy"]) == (s["model"], s["corrected_model"], s["policy"])
                     and stamp(r["capture"]) >= item["starts_at"] and stamp(r["kickoff"]) < end
@@ -266,7 +352,7 @@ def experiments(db, cutoff, selections):
         n = len({r["match_id"] for r in eligible})
         report = dict(id=item["id"], ends_at=item["ends_at"].isoformat() + "Z",
                       starts_at=item["starts_at"].isoformat() + "Z", spec=s, matches=n,
-                      checkpoint=max((v for v in stats.CHECKPOINTS if n >= v), default=None), state="en validación")
+                      checkpoint=max((v for v in s["checkpoints"] if n >= v), default=None), state="en validación")
         reports.append(report)
         if item["id"] in stored:
             report.update(stored[item["id"]])
@@ -302,7 +388,7 @@ def selection_report(universes, historical):
     for key, rows in sorted(universes.items()):
         strategy, band, cohort, scope, mode = key
         result = stats.selection(rows)
-        paired = stats.predictive(rows, strategy)
+        paired = stats.predictive([r for r in rows if r.get("paired", True)], strategy)
         universe_size = sum(code == scope for code, _ in coverage)
         result.update(dict(id=":".join(key), strategy=strategy, band=band, cohort=cohort, scope=scope, settlement_mode=mode,
                            competitions=sorted({r["competition"] for r in rows}),
@@ -312,7 +398,7 @@ def selection_report(universes, historical):
                            coverage=result["matches"] / universe_size if universe_size else None,
                            payout=dict(Counter(r["payout_evidence"] for r in rows if r["payout_evidence"]))))
         comparisons.append(result)
-        if result["state"] == "candidato" and paired.get("brier_interval") and paired["brier_interval"][1] < 0:
+        if result["state"] == "candidato" and paired["matches"] >= 100 and paired.get("brier_interval") and paired["brier_interval"][1] < 0:
             shortlists.append((result, rows))
     shortlisted, equivalents = [], []
     for result, rows in sorted(shortlists, key=lambda x: (-x[0]["days"], -x[0]["matches"], x[0]["id"])):
@@ -393,6 +479,7 @@ def run(db, cutoff=None, *, force=False):
     cutoff = cutoff or now
     if cutoff > now:
         raise ValueError("El corte de investigación no puede estar en el futuro")
+    prereg = protocol.register(db, cutoff, lab.strategy_shadow.PRIMARY_COMPETITIONS)
     previous = latest(db)
     context = context_reports(db)
     signals = [
@@ -409,15 +496,21 @@ def run(db, cutoff=None, *, force=False):
     due = db.scalar(select(func.count()).select_from(EXPERIMENTS)
                     .outerjoin(EVALUATIONS, EXPERIMENTS.c.id == EVALUATIONS.c.experiment_id)
                     .where(EVALUATIONS.c.experiment_id.is_(None), EXPERIMENTS.c.ends_at <= cutoff))
-    revision = fingerprint([str(s) for s in signals] + [due])
+    january = cutoff >= protocol.JANUARY
+    revision = fingerprint([str(s) for s in signals] + [due, january])
     if previous and previous["revision"] == revision and not force:
         return previous["id"]
     existing = db.scalar(select(RUNS.c.id).where(RUNS.c.revision == revision))
     if existing is not None:
         return existing
-    historical, universes, incomplete = evidence(db, cutoff)
-    register_experiments(db, cutoff, historical)
-    operational = inventory(db, cutoff, historical)
+    historical, verified_historical, universes, incomplete = evidence(db, cutoff)
+    operational, clocks, vectors = inventory(db, cutoff, verified_historical, incomplete, include_matrix=True)
+    for rows in universes.values():
+        for row in rows:
+            clock = clocks.get((row["match_id"], row["market"]))
+            if clock and (row["recorded_settlement"] is None or clock < row["recorded_settlement"]):
+                row["recorded_settlement"] = clock
+    accumulation = protocol.evaluate(db, prereg, universes, cutoff)
     predicted = {strategy: stats.predictive(historical, strategy) for strategy in WEIGHTS}
     partitions = defaultdict(list)
     for row in historical:
@@ -436,15 +529,22 @@ def run(db, cutoff=None, *, force=False):
                     for key, rows in sorted(model_markets.items(), key=lambda item: str(item[0]))
                     for strategy in WEIGHTS if (bins := stats.calibration(rows, strategy))]
     selection, candidates, equivalents, counts = selection_report(universes, historical)
-    register_nominations(db, cutoff, candidates, universes)
     validation = experiments(db, cutoff, universes)
     for item in candidates:
         comparison = capital_reference(db, item["strategy"], item["band"], item["cohort"], item["scope"], item["settlement_mode"])
         # Research eligibility comes from the fixed control. Capital is an independent sensitivity analysis.
         item["capital"] = next((r for r in comparison["rows"] if r["method"] == "fijo_10"), None)
-    validated = sum(r["state"] == "validado" for r in validation)
+    quarantine = db.scalar(select(RUNS.c.payload).where(RUNS.c.payload["version"].as_string() == "research-v4")
+                           .order_by(RUNS.c.id.desc()).limit(1))
+    if quarantine:
+        old = quarantine["inventory"]
+        operational["provenance_before"] = {
+            "events": old["prospective_events"], "excluded": old["provenance_reasons"],
+            "recovered": operational["prospective_events"] - old["prospective_events"],
+        }
+    validated = sum(item["state"] == "validado" for look in accumulation["looks"] for item in look["tests"].values())
     contradicted = any(r["state"] == "refutado" for r in validation)
-    active = sum(r["state"] == "en validación" and not r["spec"]["baseline_only"] for r in validation)
+    active = bool(accumulation)
     state = ("Evidencia contradictoria" if contradicted else "Evidencia independiente favorable" if validated
              else "Hipótesis en validación" if active
              else "Resultados preliminares" if candidates else "Evidencia insuficiente")
@@ -470,10 +570,13 @@ def run(db, cutoff=None, *, force=False):
     capital = capital_reference(db)
     payload = dict(version=VERSION, at=cutoff.isoformat()+"Z", state=state, inventory=operational,
                    historical=dict(events=len(historical), matches=len({r["match_id"] for r in historical}),
-                                   days=len({r["day"] for r in historical}), incomplete_events=incomplete),
+                                   days=len({r["day"] for r in historical}), verified_events=len(verified_historical), incomplete_events=len(incomplete)),
                    predictive=predicted, segments=predictive_segments, calibration=calibrations, selections=selection,
                    selection_counts=counts, candidates=candidates, equivalents=equivalents, experiments=validation,
-                   capital=capital, context=context, findings=findings[:6],
+                   capital=capital, protocol=accumulation, matrix=vectors,
+                   january_review_at=(previous["payload"].get("january_review_at") or cutoff.isoformat()+"Z")
+                       if january and previous else cutoff.isoformat()+"Z" if january else None,
+                   context=context, findings=findings[:6],
                    performance=dict(seconds=round(perf_counter()-started, 3), cpu_seconds=round(process_time()-cpu, 3)))
     return db.scalar(RUNS.insert().values(revision=revision, created_at=cutoff, payload=payload).returning(RUNS.c.id))
 
