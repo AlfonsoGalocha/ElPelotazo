@@ -189,3 +189,62 @@ constituyen estimaciones de rentabilidad.
 La reserva calculada de CAI protección se presenta con la misma regla en
 resumen, comparador, clasificación y gráfico. La reclasificación de efectivo
 a reserva conserva el patrimonio y se aplica después del cálculo de importes.
+
+## Regeneración y comparación
+
+Se comparó replay 5 con replay 6 usando la misma liquidación por modalidad,
+las mismas selecciones, los mismos cortes y capitales iniciales. Se cubrieron
+ocho estrategias, siete bandas de cuota, tres cohortes, 21 competiciones,
+jornadas individuales, los periodos estándar y el histórico acumulado.
+Se ejecutaron **138.100 combinaciones por modalidad**, de las cuales
+101.919 tenían selecciones y 101.882 firmas se evaluaron sin reutilizar un
+resultado previo dentro de cada barrido. **14.124** eran reconstrucciones
+del ámbito de una banca prospectiva. Los archivos operativos permanecen
+como evidencia y esos ámbitos se recalcularon en memoria.
+
+El barrido encontró cero descuadres y cero diferencias de asignación entre
+solicitudes equivalentes del mismo lote. Ejecutó 61 consultas SQL por
+modalidad, tardó 152,04 s y 157,69 s, utilizó 147,54 s y 152,79 s de CPU y
+alcanzó aproximadamente 804 MiB de RSS por proceso. Los CSV completos
+ocupan 40–41 MiB por modalidad y conservan ambas versiones. Incluyen ROI,
+drawdown, exposición máxima, exposición media ponderada por tiempo,
+percentiles 5/25/75/95, mediana, mínimos y máximos, volumen, abstenciones,
+motivos y umbrales de importes. La exposición por jornada considera el
+tiempo observado dentro de cada banca independiente.
+
+Las seis variantes CAI muestran cambios en escenarios históricos. Las
+correcciones decimales corrigen un defecto numérico reproducido en pruebas
+controladas y no movieron el resultado de los escenarios de esta muestra.
+Los dos CAI v2 con freno de riesgo utilizaban el residual exacto repetido.
+El caso de un importe pequeño por ventaja marginal o por presupuesto
+residual sigue siendo válido. La prueba controlada recorrió las 17
+opciones con 50, 100, 300, 500 y 1.000 € y lotes de 1, 5, 10 y 20, invirtiendo
+el orden y alternando liquidaciones, rachas y solapamientos.
+
+Ejemplo de corte comparable. Original, banda principal, todos los mercados,
+histórico acumulado, banca inicial de 300 €, modo automático.
+
+| Método | Capital final € · replay 5 → 6 | Operaciones | Importe mínimo € |
+|---|---:|---:|---:|
+| `fijo_10` | 320,09 → 320,09 | 163 → 163 | 2,45 → 2,45 |
+| `pct_baja_1` | 305,77 → 305,77 | 178 → 178 | 1,97 → 1,97 |
+| `pct_media_2` | 303,86 → 303,86 | 178 → 178 | 2,64 → 2,64 |
+| `pct_alta_5` | 278,06 → 278,06 | 178 → 178 | 1,70 → 1,70 |
+| `reinversion_estandar` | 218,10 → 218,10 | 25 → 25 | 10,00 → 10,00 |
+| `reserva_50` | 272,82 → 272,82 | 121 → 121 | 0,01 → 0,01 |
+| `kelly_prudente` | 280,19 → 280,19 | 2 → 2 | 2,97 → 2,97 |
+| `kelly_moderado` | 272,93 → 272,93 | 3 → 3 | 2,02 → 2,02 |
+| `cai_prudente` | 277,11 → 278,02 | 76 → 76 | 0,01 → 0,01 |
+| `cai_equilibrada` | 266,48 → 267,64 | 76 → 76 | 0,02 → 0,02 |
+| `cai_intensiva` | 256,29 → 257,57 | 76 → 76 | 0,03 → 0,03 |
+| `cai_v2_compuesta` | 266,48 → 267,64 | 76 → 76 | 0,02 → 0,02 |
+| `cai_v2_riesgo` | 271,88 → 271,24 | 76 → 76 | 0,02 → 0,02 |
+| `cai_v2_proteccion` | 271,88 → 271,38 | 76 → 76 | 0,02 → 0,02 |
+| `fijo_5_test` | 318,05 → 318,05 | 178 → 178 | 5,00 → 5,00 |
+| `optima_mixta_80_20_1.20-1.90_no_corners_20261202T1546` | 2192,20 → 2192,20 | 41 → 41 | 0,26 → 0,26 |
+| `optima_retrospectiva` | 290,89 → 290,89 | 178 → 178 | 2,31 → 2,31 |
+
+Quedan para decisión de diseño los perfiles nominales de Kelly, la
+generalización entre mercados, las penalizaciones con señales correlacionadas
+pero distintas y la función objetivo de la fracción óptima. Las operaciones
+legadas con traza incompleta conservan sus saldos y resultados observados.
