@@ -1,4 +1,4 @@
-# Auditoría matemática de Capital Lab · replay 6
+# Auditoría matemática de Capital Lab · replay 7
 
 ## Inventario
 
@@ -28,7 +28,7 @@ por su versión y sus parámetros originales.
 | `cai_v2_riesgo` | 2 | Perfil equilibrado. Freno v2 de riesgo e incertidumbre | Corregido, correlación y residual duplicado |
 | `cai_v2_proteccion` | 2 | Riesgo v2 más reserva de principal y retención predeterminada del 50 % del beneficio | Corregido, correlación y residual duplicado |
 | `optima_mixta_80_20_1.20-1.90_no_corners_20261202T1546` | 1 | Fracción congelada 0,7554791985065443 sobre efectivo libre, disponible desde su fecha de creación | Corregido, aritmética decimal. Muestra de ajuste de 27 selecciones marcada insuficiente |
-| `optima_retrospectiva` | replay 6 | Maximiza la suma de logaritmos de retornos individuales en la muestra y aplica la fracción resultante al efectivo libre | Corregido, aritmética decimal. Pendiente resolver la divergencia entre objetivo individual y ejecución por lote |
+| `optima_retrospectiva` | replay 7 | Maximiza el logaritmo medio de retornos individuales en la muestra, con extremos 0 y 99,9 %, y aplica la fracción sobre el efectivo libre | Corregido, aritmética decimal y extremos. Pendiente resolver la divergencia entre objetivo individual y ejecución por lote |
 
 ## Fórmulas y límites
 
@@ -248,3 +248,26 @@ Quedan para decisión de diseño los perfiles nominales de Kelly, la
 generalización entre mercados, las penalizaciones con señales correlacionadas
 pero distintas y la función objetivo de la fracción óptima. Las operaciones
 legadas con traza incompleta conservan sus saldos y resultados observados.
+
+### Verificación adicional de replay 7
+
+La búsqueda acotada de SciPy devuelve un punto interior incluso cuando el
+máximo matemático cae en un extremo. El replay 7 compara ese candidato con
+los dos extremos originales, 0 y 0,999. Una muestra de solo pérdidas devuelve
+exactamente cero. Una muestra de solo ganancias puede alcanzar el tope
+configurado. Se mantiene la exclusión del ajuste retrospectivo del Top 3
+y se conserva la fracción de las configuraciones ya congeladas.
+
+Se recalcularon adicionalmente **7.352 escenarios de la fracción óptima
+por modalidad**, con 4.220 firmas únicas, cero descuadres y 61 consultas SQL
+por pasada. Los tiempos fueron 38,63 s y 39,55 s, con 35,79 s y 36,61 s de
+CPU y unos 540 MiB de RSS. El barrido focalizado tomó su propia instantánea
+de PostgreSQL, que ya incluía un partido más. Cada fila compara ambas
+versiones sobre la misma selección y cronología dentro de esa instantánea.
+
+Se verificaron en el despliegue local la versión de replay, el patrimonio y
+la reserva entre el gráfico y el resumen, los importes entre el histórico y
+CSV, las ocho filas de la comparativa y el Top 3 en ambos ámbitos. El filtro
+aparece en experimentales y los datos deportivos alimentan la precisión,
+Brier y log loss de ambas modalidades. Pasaron 177 pruebas y una quedó
+omitida. Se conservaron las imágenes locales de rollback.
