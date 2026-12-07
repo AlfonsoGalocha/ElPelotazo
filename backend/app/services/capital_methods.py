@@ -96,7 +96,7 @@ def size_reserve(params: dict, ledger: LedgerState, candidate) -> StakeDecision:
     return StakeDecision("selected", stake, "importe_fijo_con_reserva_protegida")
 
 
-def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None, reliability=None, decision_at=None, uncapped=False) -> StakeDecision:
+def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None, reliability=None, decision_at=None, uncapped=False, trace=None) -> StakeDecision:
     """Kelly fraccionado, reutilizando `bot_capital.py` sin reimplementar nada.
 
     `prediction`/`reliability` son adaptadores de solo lectura construidos
@@ -107,6 +107,8 @@ def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None,
     y el metodo se abstenga, nunca que se calcule con datos ficticios.
     """
     n_obs = reliability.n_observations if reliability is not None else 0
+    if trace is not None:
+        trace["sample"] = n_obs
     if n_obs < params.get("min_sample_n", 0):
         return StakeDecision("abstained", 0, "muestra_insuficiente_para_ventaja_robusta")
 
@@ -122,15 +124,22 @@ def size_kelly(params: dict, ledger: LedgerState, candidate, *, prediction=None,
         market_probability=None, market_probability_source=None,
     )
     confidence = statistical_confidence(pred, item, reliability, now=decision_at)
+    if trace is not None:
+        trace["confidence"] = confidence
     if confidence["gates"] or confidence["score"] < params.get("min_confidence", 0):
         return StakeDecision("abstained", 0, "sin_confianza_estadistica")
 
     p_eff = effective_probability(candidate.probability, pred.uncertainty_low, candidate.price, confidence["score"])
+    if trace is not None:
+        trace["effective_probability"] = p_eff
     if p_eff is None or p_eff * candidate.price <= 1:
         return StakeDecision("abstained", 0, "sin_ventaja_tras_confianza")
 
-    f = kelly_fraction(p_eff, candidate.price) * params["kelly_fraction"]
-    f *= drawdown_multiplier(ledger.equity_cents, ledger.peak_equity_cents)
+    full_kelly = kelly_fraction(p_eff, candidate.price)
+    drawdown = drawdown_multiplier(ledger.equity_cents, ledger.peak_equity_cents)
+    f = full_kelly * params["kelly_fraction"] * drawdown
+    if trace is not None:
+        trace.update(full_kelly=full_kelly, drawdown_factor=drawdown, theoretical_cents=f * ledger.equity_cents)
     stake = _floor_cents(f * ledger.equity_cents)
     if not uncapped:
         stake = min(stake, ledger.available_cents)
@@ -171,7 +180,7 @@ def build_stake_decision(method: str, params: dict, ledger: LedgerState, decisio
 
 
 def request_stake(method, params, ledger, decision, *, prediction=None, reliability=None, decision_at=None,
-                  exact_decimal=False):
+                  exact_decimal=False, trace=None):
     """Return mathematical intent before liquidity and cross-ticket constraints."""
     if exact_decimal and method in ("percent", "optimal_fraction"):
         fraction = Decimal(str(params["fraction"]))
@@ -191,7 +200,7 @@ def request_stake(method, params, ledger, decision, *, prediction=None, reliabil
                              "reinversion_de_beneficios" if amount else "sin_beneficios_disponibles_tras_fase_inicial")
     if method == "kelly":
         return size_kelly(params, ledger, _candidate_namespace(decision), prediction=prediction,
-                          reliability=reliability, decision_at=decision_at, uncapped=True)
+                          reliability=reliability, decision_at=decision_at, uncapped=True, trace=trace)
     return build_stake_decision(method, params, ledger, decision)
 
 

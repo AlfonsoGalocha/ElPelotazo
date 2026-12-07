@@ -519,6 +519,7 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
         bin_value(metrics["net_profit_cents"]), bin_value(metrics["peak_exposure_cents"]),
         metrics["opportunities"], metrics["abstained"],
     )).encode()).hexdigest()[:20]
+    metrics = lab._present_adaptive_reserve(family, params, metrics, capital)
     row = dict(method=name, family=family, metrics=metrics, scores=scores, risk=risk, control=control, diagnostics=diagnostics,
                eligible=bool(history) and not fitted and not embargoed, retrospective_fit=fitted,
                fingerprint=fingerprint, reasons=reasons,

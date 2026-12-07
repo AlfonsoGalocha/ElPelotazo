@@ -2,9 +2,9 @@
 
 ## Inventario
 
-PostgreSQL contiene 16 configuraciones activas de seis familias de fórmula
-(fijo, porcentaje, reserva, reinversión, Kelly, CAI). La séptima familia del
-catálogo comercial es la fracción óptima, que comparte ejecutor con porcentaje.
+PostgreSQL contiene 16 configuraciones activas en siete familias de catálogo.
+Hay seis ejecutores distintos porque la fracción óptima dimensiona con la misma
+fórmula que porcentaje.
 Hay 17 opciones analizables al incluir el cálculo óptimo retrospectivo sin
 fila propia. La séptima banda de cuotas registrada es 1,30–1,70 y también entra
 en el recálculo. Las configuraciones persistidas se mantienen identificadas
@@ -52,7 +52,8 @@ en el replay 6. Por ejemplo, 100 × 0,29 produce 29 céntimos en vez de 28.
 Kelly sobre patrimonio usa `f × (q×cuota−1)/(cuota−1) × factor_drawdown`.
 `q` interpola entre el punto de equilibrio y la media de la probabilidad
 archivada con el límite inferior de su intervalo, ponderada por confianza.
-La confianza utiliza intervalo (25 %), tamaño de muestra (20 %), fiabilidad de
+El factor de drawdown vale 1 hasta una caída del 10 %. Luego vale
+`max(0,25, 1−2,5(D−0,10))`. La confianza utiliza intervalo (25 %), tamaño de muestra (20 %), fiabilidad de
 mercado (15 %), calibración (15 %), acuerdo con mercado (15 %) y frescura
 (10 %). Aplica las puertas de procedencia, frescura, muestra, confianza y
 ventaja positiva. El factor de drawdown procede de `bot_capital.py`. El
@@ -184,3 +185,7 @@ función individual aproximada y no garantiza el óptimo del proceso
 cronológico con caja comprometida. Cambiar esa función exige una decisión
 de diseño. Los límites de la muestra sintética y de la histórica no
 constituyen estimaciones de rentabilidad.
+
+La reserva calculada de CAI protección se presenta con la misma regla en
+resumen, comparador, clasificación y gráfico. La reclasificación de efectivo
+a reserva conserva el patrimonio y se aplica después del cálculo de importes.

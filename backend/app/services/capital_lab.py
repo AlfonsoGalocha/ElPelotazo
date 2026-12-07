@@ -482,6 +482,7 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
         if e["kind"] == "commit":
             commit_groups[e["at"], round_keys.get(e["match_id"])].append(e)
     sized = {}
+    sizing_traces = {}
 
     pending = {}
     round_results = {}
@@ -536,10 +537,11 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
                         # lineas, dando `batch_size=0` a la primera operacion de
                         # cada lote (bug encontrado en la auditoria de 2026-12-06).
                         reliability_key = (entry["row"]["league"], pick["market"], event["at"])
+                        sizing_traces[entry["match_id"]] = trace = {}
                         intention = request_stake(method, params, ledger_state, pick,
                             prediction=inputs.predictions.get(pick.get("prediction_id")) if method == "kelly" else None,
                             reliability=inputs.reliability[reliability_key] if method == "kelly" else None,
-                            decision_at=event["at"], exact_decimal=True)
+                            decision_at=event["at"], exact_decimal=True, trace=trace)
                         requests.append(Request(entry["match_id"], intention, max(1, params.get("min_stake_cents", 0))))
                     sized.update(resolve_batch(ledger_state, requests, include_sizing=True))
                 outcome, allocation = sized.pop(event["match_id"])
@@ -571,7 +573,7 @@ def _replay(inputs, selected, fixture_count, method, params, initial_capital_cen
                                             "optimal_fraction": ledger_state.available_cents,
                                             "kelly": ledger_state.equity_cents,
                                             "reinvestment": ledger_state.realized_profit_cents - ledger_state.realized_loss_cents,
-                                        }.get(method, ledger_state.available_cents), "params": params}
+                                        }.get(method, ledger_state.available_cents), "params": params, "sizing_trace": sizing_traces.pop(event["match_id"])}
                 ticket["capital_available_before_cents"] = allocation["available_cents"]
                 ticket["capital_committed_before_cents"] = allocation["committed_cents"]
             if outcome.decision == "selected":
@@ -1425,6 +1427,17 @@ def _ledger_chart(tickets, initial):
     return points
 
 
+def _present_adaptive_reserve(method, params, balances, initial, *, reserve_key="protected_reserve_cents"):
+    if method != "cai" or cai.engine_version(params) != 2 or params.get("policy", "proteccion") != "proteccion":
+        return balances
+    fixed = balances[reserve_key]
+    cash = balances["available_cents"]
+    equity = cash + balances["committed_cents"] + fixed
+    target = cai.reserve_target(initial, equity, fixed, params.get("retention_bps", 5000))
+    earmark = min(cash, target - fixed)
+    return {**balances, "available_cents": cash - earmark, reserve_key: fixed + earmark}
+
+
 def capital_lab_report(db, *, view, strategy, method, band="principal", market_scope="all",
                        bankroll_mode="cumulative", mode="historical", initial_capital_cents=DEFAULT_INITIAL_CAPITAL_CENTS,
                        scope="primary", competition=None, period=None, round_number=None, cohort="all",
@@ -1530,12 +1543,7 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
         "summary": summarize(tickets, equity_curve, initial, available, committed, reserve),
         "engine_version": f"capital-batch-v1/replay-{MATH_VERSION}" if mode == "historical" else "observed_ledger",
     }
-    if config_method_family == "cai" and cai.engine_version(config_params) == 2 and config_params.get("policy", "proteccion") == "proteccion":
-        target = cai.reserve_target(initial, available + committed + reserve, reserve,
-                                    config_params.get("retention_bps", 5000))
-        earmark = min(available, target - reserve)
-        payload["summary"]["available_cents"] -= earmark
-        payload["summary"]["protected_reserve_cents"] += earmark
+    payload["summary"] = _present_adaptive_reserve(config_method_family, config_params, payload["summary"], initial)
     if not compact and part != "summary":
         payload["history"] = capital_lab_history(
             tickets, search=history_search, status=history_status, sort=history_sort,
@@ -1561,7 +1569,10 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
     if view in ("simulator", "evolution") and part != "summary":
         payload["chart_curve"] = replay.accounting_curve if mode == "historical" else _ledger_chart(tickets, initial)
         if mode == "historical":
-            payload["capital_timeline"] = replay.capital_timeline
+            payload["capital_timeline"] = [
+                _present_adaptive_reserve(config_method_family, config_params, point, initial, reserve_key="reserve_cents")
+                for point in replay.capital_timeline
+            ]
         payload["chart_clock"] = ("adaptive_historical" if config_method_family == "cai" else "historical_settlement_estimate") \
             if mode == "historical" else "ledger_settlement"
         if view == "evolution" and not compact:
@@ -1613,6 +1624,8 @@ def capital_lab_report(db, *, view, strategy, method, band="principal", market_s
                     )
                     row_summary = other_replay.summary()
                     curve = other_replay.accounting_curve
+                row_summary = _present_adaptive_reserve(other_config.method, other_config.params, row_summary,
+                                                       row_summary["initial_capital_cents"])
             rows.append({"strategy": other_strategy, "method": other_method, **row_summary})
             if include_curves:
                 curves[other_strategy] = curve
