@@ -14,7 +14,7 @@ from backend.app.db.models.bot_center import Bot, BotArenaSnapshot, BotCenterDec
 from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalLabSettlement, CapitalLabTicket, CapitalMethodConfig
 from backend.app.db.models.core import Competition
 from backend.app.db.models.matches import Match, MatchOddsHistory
-from backend.app.db.models.modeling import Prediction, PredictionSnapshot
+from backend.app.db.models.modeling import Prediction, PredictionResult, PredictionSnapshot
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.services import bot_research_matrix as matrix, bot_research_protocol as protocol, bot_research_statistics as stats, capital_lab as lab, coliseum, lab_settlement, senate
@@ -484,7 +484,8 @@ def run(db, cutoff=None, *, force=False):
     context = context_reports(db)
     signals = [
         VERSION, lab.MATH_VERSION, context.get("senate", {}).get("id") if context["senate"] else None,
-        db.scalar(select(func.max(S.settled_at))),
+        db.scalar(select(func.max(S.settled_at))), db.scalar(select(func.max(PredictionResult.settled_at))),
+        db.scalar(select(func.max(StrategyCapture.captured_at))), db.scalar(select(func.max(D.id))),
         db.execute(select(Bot.status, func.count()).group_by(Bot.status).order_by(Bot.status)).all(),
         db.scalar(select(func.max(BotConfig.id))), db.scalar(select(func.max(CapitalMethodConfig.id))),
         fingerprint([tuple(row) for row in db.execute(
@@ -540,7 +541,8 @@ def run(db, cutoff=None, *, force=False):
         old = quarantine["inventory"]
         operational["provenance_before"] = {
             "events": old["prospective_events"], "excluded": old["provenance_reasons"],
-            "recovered": operational["prospective_events"] - old["prospective_events"],
+            "recovered": sum((r["match_id"], r["market"]) in clocks
+                             for r in old.get("provenance_examples", [])),
         }
     validated = sum(item["state"] == "validado" for look in accumulation["looks"] for item in look["tests"].values())
     contradicted = any(r["state"] == "refutado" for r in validation)

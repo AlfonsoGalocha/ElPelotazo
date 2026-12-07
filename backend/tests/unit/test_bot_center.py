@@ -167,6 +167,13 @@ def test_captura_dos_veces_seguidas_es_idempotente(db_session):
     created_second = capture_bot_center_due(db, now=NOW)
     assert created_first == 1
     assert created_second == 0
+    from backend.app.db.models.bot_center import BotCenterDecision
+
+    row = db.query(BotCenterDecision).filter_by(match_id=match.id).one()
+    proof = row.capital_config_snapshot["research_provenance"]
+    assert proof["match_id"] == match.id and proof["price"] == row.odds_price
+    assert proof["capture_at"] < row.kickoff_utc.isoformat()
+    assert len(proof["sha256"]) == 64
 
 
 def test_liquidar_dos_veces_seguidas_es_idempotente(db_session):
