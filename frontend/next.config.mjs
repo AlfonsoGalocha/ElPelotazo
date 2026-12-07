@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  async redirects() {
+    return [{source: "/bot-center/coliseo", destination: "/bot-center?tab=coliseum", permanent: false}];
+  },
   async headers() {
     return [{
       source: "/sw.js",

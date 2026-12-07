@@ -1,4 +1,6 @@
 import Link from "next/link";
+import Research from "./Research";
+import Coliseum from "./ResearchColiseum";
 import {Activity, Bot as BotIcon, Gauge, GitBranch, ListChecks, ScrollText, Swords, Trophy, Wrench} from "lucide-react";
 import {apiFetch} from "@/lib/api";
 import Summary from "../../components/bot-center/Summary";
@@ -20,7 +22,7 @@ import "../opportunity-performance/strategies/lab.css";
 import "../capital-lab/capital.css";
 import "./bot-center.css";
 
-const icons: Record<View, typeof Gauge> = {
+const icons: Partial<Record<View, typeof Gauge>> = {
   summary: Gauge, bots: ListChecks, builder: Wrench, arena: Swords, supervisor: Activity, elite: Trophy,
   evolution: GitBranch, history: ScrollText,
 };
@@ -33,8 +35,37 @@ function request(query:Query, keys:string[]) {
   return new URLSearchParams(Object.entries(query).filter(([k,v])=>v && keys.includes(k)) as [string,string][]);
 }
 
+const researchViews: View[] = ["research","validation","findings"];
+const advancedViews: View[] = ["arena","coliseum","supervisor","bots","history","builder","elite","evolution","summary"];
+
+function BotNavigation({view}:{view:View}) {
+  const links = (items: View[]) => items.map(key => {
+    const Icon = icons[key];
+    return <Link key={key} href={url(key)} prefetch={false} aria-current={view===key?"page":undefined}>
+      {Icon && <Icon size={16} aria-hidden/>}{tabs[key]}
+    </Link>;
+  });
+  return <nav className="research-navigation" aria-label="Vistas del Centro de Bots">
+    <div className="research-links">{links(["conclusions",...researchViews])}</div>
+    <details open={advancedViews.includes(view)}><summary>Herramientas avanzadas</summary>
+      <div className="research-links">{links(advancedViews)}<Link href="/bot-center/senado">Gran Senado</Link></div>
+    </details>
+  </nav>;
+}
+
 export default async function BotCenterPage({searchParams}: {searchParams: Query}) {
-  const view: View = Object.hasOwn(tabs, searchParams.tab ?? "") ? (searchParams.tab as View) : "summary";
+  const view: View = Object.hasOwn(tabs, searchParams.tab ?? "") ? (searchParams.tab as View) : "conclusions";
+  if (["conclusions","research","validation","findings","coliseum"].includes(view)) {
+    return <div className="lab-shell bot-center">
+      <header className="lab-hero"><p className="lab-breadcrumb">ElPelotazo · Centro de Bots</p>
+        <h1 className="lab-heading"><span className="lab-flask" aria-hidden><BotIcon/></span>{tabs[view]}</h1>
+        <p className="text-sm text-slate-400">Investigación y seguimiento con capital virtual</p>
+      </header>
+      <BotNavigation view={view}/>
+      {view==="coliseum" ? <Coliseum query={searchParams}/> :
+        <Research view={view} section={searchParams.section} cursor={searchParams.research_page}/>}
+    </div>;
+  }
   const pageSize = [10,25,50,100].includes(Number(searchParams.page_size)) ? searchParams.page_size : "25";
   const query:Query = {...searchParams, tab:view, page:String(Math.max(1, Number.parseInt(searchParams.page ?? "1",10)||1)), page_size:pageSize};
   const pageKeys = ["page","page_size","q","order"];
@@ -81,15 +112,7 @@ export default async function BotCenterPage({searchParams}: {searchParams: Query
         operación es real -- siempre simulación con banca virtual independiente por bot.
       </p>
     </header>
-    <nav aria-label="Vistas del Centro de Bots" className="lab-secondary-nav">
-      {(Object.entries(tabs) as [View, string][]).map(([key, title]) => {
-        const Icon = icons[key];
-        return <Link key={key} href={url(key)} prefetch={false} scroll={false} aria-current={view === key ? "page" : undefined}>
-          <Icon aria-hidden/>{title}
-        </Link>;
-      })}
-      <Link href="/bot-center/senado" prefetch={false}>El Gran Senado</Link>
-    </nav>
+    <BotNavigation view={view}/>
     {!catalog ? <section role="status" className="lab-panel p-4">
       No se pudo consultar el Centro de Bots. Revisa la conexión con el backend.
     </section> : <>

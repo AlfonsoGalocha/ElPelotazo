@@ -233,6 +233,7 @@ services:
         done) &
         (sleep 300; while true; do
           timeout 90 python -m backend.app.services.senate --weekly || echo "[scheduler] fallo investigación del Senado";
+          timeout 240 python -m backend.app.services.bot_research || echo "[scheduler] fallo Centro de conclusiones";
           sleep 3600;
         done) &
         # Fase 6 -- Supervisor, evaluacion de metodos de capital: bootstrap

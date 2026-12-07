@@ -21,6 +21,7 @@ from backend.app.db.models.matches import Match
 from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
 from backend.app.services.bot_center_constructor import activate_catalog_bots, catalog_capital_configs, catalog_size, ensure_catalog_bots
 from backend.app.services.bot_center_engine import BotCenterError
+from backend.app.services.bot_research import latest as latest_research
 from backend.app.services.bot_center_listing import filter_capital_method, latest_report_ids, paginate, search_bots, with_latest_report
 from backend.app.services.bot_center_supervisor import STATES, latest_states
 from backend.app.services.capital_methods import METHOD_SIZERS
@@ -34,6 +35,34 @@ ARENA_SORT_FIELDS = (
     "net_profit_cents", "final_capital_cents", "roi", "hit_rate", "settled_count", "max_drawdown_cents",
     "stability", "risk_adjusted_return", "simulated_loss_probability", "consistency", "quality",
 )
+
+
+@router.get("/research")
+def research(
+    section: Literal["overview", "selections", "segments", "calibration", "capital", "experiments"] = "overview",
+    page: int = Query(1, ge=1),
+    size: int = Query(25, ge=1, le=50),
+    db: Session = Depends(get_db),
+):
+    snapshot = latest_research(db)
+    if snapshot is None:
+        return None
+    payload = snapshot["payload"]
+    if section == "overview":
+        return {key: value for key, value in payload.items()
+                if key not in ("selections", "segments", "calibration", "capital", "experiments")} | {
+            "experiment_counts": {
+                state: sum(e["state"] == state for e in payload["experiments"])
+                for state in ("en validación", "validado", "refutado", "inconcluso", "control completado")
+            },
+            "next_evaluation": min((e["ends_at"] for e in payload["experiments"] if e["state"] == "en validación"),
+                                   default=None),
+        }
+    if section == "capital":
+        return payload[section]
+    rows = payload[section]
+    return {"at": payload["at"], "total": len(rows), "page": page, "size": size,
+            "rows": rows[(page-1)*size:page*size]}
 
 
 @router.get("/catalog")

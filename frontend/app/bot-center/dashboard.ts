@@ -2,6 +2,8 @@ import {METHOD_LABELS as CONFIG_LABELS} from "../capital-lab/dashboard";
 
 export const route = "/bot-center";
 export const tabs = {
+  conclusions:"Centro de conclusiones", research:"Configuraciones y evidencia", validation:"Validación prospectiva",
+  findings:"Hallazgos e hipótesis", coliseum:"Coliseo",
   summary: "Resumen", bots: "Bots activos", builder: "Constructor", arena: "Arena",
   supervisor: "Supervisor", elite: "Élite", evolution: "Evolución", history: "Histórico",
 } as const;

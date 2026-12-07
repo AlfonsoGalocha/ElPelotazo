@@ -499,8 +499,15 @@ def public(row, selected_day=None):
     if row is None:
         return None
     score = row["estimate"]
+    distribution = None
+    if score:
+        distribution = {k: v for k, v in score.items() if k != "path"}
+        if score.get("path") and score.get("days", 0) >= 5:
+            values = _decode(score["path"])
+            limit = max(1, len(values) // 20)
+            distribution["cvar_final_cents"] = float(np.partition(values, limit-1)[:limit].mean())
     return {**{k: v for k, v in row.items() if k not in ("estimate", "daily")},
-            "estimate": {k: v for k, v in score.items() if k != "path"} if score else None,
+            "estimate": distribution,
             "day_net": row["daily"].get(selected_day, {}).get("net", 0) if selected_day else None,
             "day_settled": row["daily"].get(selected_day, {}).get("settled", 0) if selected_day else None,
             "warning": NOTICE if insufficient(row) else None}
