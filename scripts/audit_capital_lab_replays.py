@@ -124,6 +124,8 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--before")
     parser.add_argument("--before-same-settlement", action="store_true")
+    parser.add_argument("--before-legacy-optimizer", action="store_true")
+    parser.add_argument("--method", help="Limit the replay to one catalog configuration")
     parser.add_argument("--settlement-mode", choices=("auto", "early_payout", "traditional"), default="traditional")
     args = parser.parse_args()
     old = baseline(args.before)
@@ -166,6 +168,8 @@ def main():
 
         def emit(context, strategy, band, cohort, config, raw, capital=30000, mode="cumulative"):
             nonlocal writer
+            if args.method and config.name != args.method:
+                return
             counts["scenarios"] += 1
             if config.method == "optimal_fraction" and config.params.get("computed_at"):
                 universe = config.params.get("universe") or {}
@@ -191,9 +195,14 @@ def main():
                 result = lab._replay(inputs, selected, len(selected), config.method, config_params, capital, mode, timing)
                 if old:
                     baseline_timing = old._observed_history_times(db, selected, evidence=evidence)
-                    old_params = ({"fraction": capital_math.optimize_fraction([
-                        (p["price"], p["outcome"]) for _, p in raw if p["outcome"] in ("won", "lost", "void")
-                    ]).fraction or 0.} if config.name == lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME and not args.before_same_settlement else config_params)
+                    old_params = config_params
+                    if config.name == lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME:
+                        old_pairs = [(p["price"], lab.lab_settlement.economic_outcome(p)
+                                      if args.before_same_settlement else p["outcome"])
+                                     for _, p in raw if p["outcome"] in ("won", "lost", "void")]
+                        old_params = {"fraction": capital_math.optimize_fraction(
+                            old_pairs, include_boundaries=not args.before_legacy_optimizer,
+                        ).fraction or 0.}
                     previous = old._replay(inputs, selected, len(selected), config.method, old_params,
                                            capital, mode, baseline_timing)
                     prior = metrics(previous)

@@ -246,7 +246,7 @@ def summarize(tickets, equity_curve, initial_capital_cents, available_cents, com
 
 # Keys contain the actual frozen inputs, so edits, new matches and settlements
 # select a fresh entry even when they originate outside the Capital Lab.
-MATH_VERSION = 6
+MATH_VERSION = 7
 REPLAYS = CapitalCache(24, max_weight=24_000)
 OPTIMAL_ANALYSES = CapitalCache(64)
 RISK_RESULTS = CapitalCache(64)

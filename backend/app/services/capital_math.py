@@ -66,7 +66,8 @@ class OptimizationResult:
     degenerate: list[str] = field(default_factory=list)
 
 
-def optimize_fraction(pairs: list[tuple[float, str]], *, bounds: tuple[float, float] = (0.0, UPPER_BOUND)) -> OptimizationResult:
+def optimize_fraction(pairs: list[tuple[float, str]], *, bounds: tuple[float, float] = (0.0, UPPER_BOUND),
+                      include_boundaries: bool = True) -> OptimizationResult:
     """Optimizador numerico unidimensional acotado (spec 3): maximiza el
     crecimiento logaritmico medio por operacion -- la media (no la suma) es
     lo que hace comparable el resultado entre muestras de distinto tamano,
@@ -83,6 +84,9 @@ def optimize_fraction(pairs: list[tuple[float, str]], *, bounds: tuple[float, fl
 
     result = minimize_scalar(lambda f: -mean_log_growth(f, informative), bounds=bounds, method="bounded")
     fraction = float(result.x)
+    if include_boundaries:
+        # The bounded search yields an interior point even for a monotone objective.
+        fraction = max((*bounds, fraction), key=lambda f: mean_log_growth(f, informative))
     growth = mean_log_growth(fraction, informative)
     p_hat = wins / n
 

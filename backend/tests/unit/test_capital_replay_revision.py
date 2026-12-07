@@ -3,8 +3,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.app.services import adaptive_capital as cai, capital_lab as lab
+from backend.app.services import adaptive_capital as cai, capital_lab as lab, capital_math
 from backend.app.services.capital_methods import LedgerState, request_stake
+
+
+def test_single_outcome_optima_use_actual_boundaries():
+    assert capital_math.optimize_fraction([(1.5, "lost")]).fraction == 0
+    assert capital_math.optimize_fraction([(1.5, "won")]).fraction == capital_math.UPPER_BOUND
+    assert capital_math.optimize_fraction([(1.5, "lost")], include_boundaries=False).fraction > 0
 
 
 def test_decimal_replay_does_not_drop_a_cent_from_exact_product():
