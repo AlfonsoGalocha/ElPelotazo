@@ -16,6 +16,7 @@ from sqlalchemy import String, cast, func, literal, text
 
 from backend.app.db.models.bot_center import Bot, BotConfig, SupervisorReport
 from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalLabSettlement, CapitalLabTicket, CapitalMethodConfig
+from backend.app.services import lab_settlement
 from backend.app.services import adaptive_capital as cai, capital_lab as lab, capital_math, capital_quality as quality
 from backend.app.services import strategy_shadow as shadow
 from backend.app.services.capital_cache import CapitalCache
@@ -214,6 +215,8 @@ def _period_view(result, timing, members, start, cutoff, accumulated):
                    inherited_pending=inherited_pending, inherited_settled=sum(t["inherited"] for t in history),
                    abstained=sum(t["decision"] == "abstained" for t in opportunities),
                    opportunities=len(opportunities))
+    metrics["early_payout"] = lab_settlement.payout_stats(history)
+    metrics["sports_wins"] = sum(t.get("traditional_outcome", t["status"]) == "won" for t in history)
     return metrics, history, opportunities, curve
 
 
@@ -473,7 +476,7 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
             embargoed = not selected
     timing = lab._observed_history_times(inputs.db, selected, evidence=evidence)
     if fitted:
-        pairs = [(d["price"], d["outcome"]) for r, d in reversed(selected)
+        pairs = [(d["price"], lab_settlement.economic_outcome(d)) for r, d in reversed(selected)
                  if r["match_id"] in members and timing[r["match_id"]] < cutoff and d["outcome"] in (*SETTLED, "void")]
         params = {"fraction": capital_math.optimize_fraction(pairs).fraction or 0.}
     replay = lab._replay(inputs, selected, len(members), family, params, capital, "cumulative", timing, cutoff=cutoff)
@@ -485,10 +488,11 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
     control = _control(history, metrics["volume_cents"], metrics["peak_exposure_cents"],
                        metrics["initial_capital_cents"], replay.protected_reserve_cents)
     scores, diagnostics = _signals(metrics, history, opportunities, risk, control)
+    sports_history = [t for t in history if timing.sports_at.get(t["match_id"], _stamp(t["settled_at"])) < cutoff]
     q = quality.observation_quality([
         cai.Observation(cai.Opportunity(t["match_id"], t["league"], t["market"], _stamp(t["kickoff"]),
                                        t["probability"], t["price"]), _stamp(t["settled_at"]),
-                        t["status"] == "won", t["stake_cents"], t["profit_cents"]) for t in history
+                        t.get("traditional_outcome", t["status"]) == "won", t["stake_cents"], t["profit_cents"]) for t in sports_history
     ])
     reasons = []
     if fitted:
@@ -519,7 +523,8 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
                eligible=bool(history) and not fitted and not embargoed, retrospective_fit=fitted,
                fingerprint=fingerprint, reasons=reasons,
                confidence=dict(sample=len(history), days=diagnostics["settlement_days"],
-                               hit_interval=quality.interval(metrics["wins"], len(history)), **q))
+                               hit_interval=quality.interval(sum(t.get("traditional_outcome", t["status"]) == "won"
+                                                                 for t in sports_history), len(sports_history)), **q))
     if not want_detail:
         return row, None
     scoped_tickets = {t["match_id"]: t for t in (*opportunities, *timed)}
@@ -534,8 +539,8 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
     return row, detail
 
 
-def _build(db, *, period, lower, upper, scope, competition, market_scope, accumulated, capital, now, round_number, only=None):
-    inputs = lab.HistoricalInputs(db)
+def _build(db, *, period, lower, upper, scope, competition, market_scope, accumulated, capital, now, round_number, only=None, settlement_mode="auto"):
+    inputs = lab.HistoricalInputs(db, settlement_mode=lab_settlement.scoped_mode(settlement_mode, scope, competition))
     start, end = _window(period, lower, upper, now)
     data, start, cutoff = _shared_inputs(inputs, scope=scope, competition=competition, period=period,
                                          start=start, end=end, now=now, round_number=round_number)
@@ -650,7 +655,7 @@ def _format(data, weights, category, family, grouped, page, size):
 
 def ranking(db, *, period="weekend", lower=None, upper=None, scope="all", competition=None,
             market_scope="all", accumulated=False, capital=30000, weights=quality.DEFAULT_WEIGHTS,
-            category="general", family=None, grouped=True, page=1, size=20, detail=None, now=None, round_number=None):
+            category="general", family=None, grouped=True, page=1, size=20, detail=None, now=None, round_number=None, settlement_mode="auto"):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None, second=0, microsecond=0)
     _window(period, lower, upper, now)
     if period == "round" and round_number is None:
@@ -664,7 +669,7 @@ def ranking(db, *, period="weekend", lower=None, upper=None, scope="all", compet
             raise ValueError("Combinación desconocida.")
         only = tuple(parts)
     args = dict(period=period, lower=lower, upper=upper, scope=scope, competition=competition,
-                market_scope=market_scope, accumulated=accumulated, capital=capital, now=now, only=only, round_number=round_number)
+                market_scope=market_scope, accumulated=accumulated, capital=capital, now=now, only=only, round_number=round_number, settlement_mode=settlement_mode)
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         revision = db.execute(text("SELECT pg_current_snapshot()::text")).scalar_one()

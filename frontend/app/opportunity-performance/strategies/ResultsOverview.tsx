@@ -1,3 +1,4 @@
+import {EarlyPayoutSummary, SettlementDetailsText} from "@/components/LabSettlement";
 import PrematchStatus from "@/components/PrematchStatus";
 import PrematchRefresh from "@/components/PrematchRefresh";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
@@ -35,7 +36,7 @@ function Summary({stats, focus}: {stats: ShadowEconomics; focus: string}) {
     <div className="lab-identity"><span className="lab-strategy-icon"><Layers3 aria-hidden/></span>
       <div><h2>{labels[focus]}</h2><p>{descriptions[focus] ?? `${model} % modelo original · ${reference} % mercado`}</p></div>
     </div>
-    <dl><Target aria-hidden/><div><dt>Acierto</dt><dd className={stats.settled ? "lab-positive" : ""}>{rate(stats.accuracy)}</dd>
+    <dl><Target aria-hidden/><div><dt>Acierto deportivo</dt><dd className={stats.settled ? "lab-positive" : ""}>{rate(stats.accuracy)}</dd>
       <span>{stats.wins} aciertos · {stats.losses} fallos</span></div></dl>
     <dl><Coins aria-hidden/><div><dt>Beneficio virtual</dt><dd className={tone(stats.settled ? stats.profit_cents : null)}>{money(stats.settled ? stats.profit_cents : null)}</dd></div></dl>
     <dl><TrendingUp aria-hidden/><div><dt>ROI</dt><dd className={tone(stats.roi)}>{rate(stats.roi)}</dd></div></dl>
@@ -86,6 +87,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
   const streakLabel = `${winStreak} aciertos seguidos por fecha de partido`;
   return <div className="lab-overview">
     <Summary stats={stats} focus={focus}/>
+    <EarlyPayoutSummary stats={stats.early_payout}/>
     <div className="lab-panels">
       <section className="lab-panel">
         <PrematchRefresh/>
@@ -125,7 +127,8 @@ export default async function ResultsOverview({report, stats, focus, search, com
               <td><time dateTime={row.kickoff}>{shortDate(row.kickoff)}</time></td>
               <td><Link href={`/matches/${row.match_id}`} prefetch={false} className="lab-match"><Crests teams={row.teams}/><div><strong>{row.match}</strong>
                 <small className={result[1]}>{result[0]}{score}{corners}</small></div></Link></td>
-              <td>{market(row.market)}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
+              <td>{row.early_payout_evidence ? <details><summary className="cursor-pointer">{market(row.market)}</summary>
+                <SettlementDetailsText ticket={row}/></details> : market(row.market)}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
               <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
             </tr>;
           })}</tbody></ResponsiveTable>

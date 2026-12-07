@@ -7,11 +7,14 @@ from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
 
+from backend.app.services.lab_settlement import economic_outcome
+
+
 def ticket_profit(row, stake_cents):
-    if row["outcome"] == "won":
+    if economic_outcome(row) == "won":
         returned = (Decimal(str(row["price"])) * stake_cents).quantize(Decimal(1), rounding=ROUND_HALF_UP)
         return int(returned) - stake_cents
-    if row["outcome"] == "lost":
+    if economic_outcome(row) == "lost":
         return -stake_cents
     return 0 if row["outcome"] == "void" else None
 
@@ -21,7 +24,8 @@ def _search_key(value):
 
 
 HISTORY_FIELDS = ("match_id", "match", "league", "competition", "kickoff", "capture", "market",
-                  "probability", "price", "bookmaker", "ev", "outcome", "profit_cents")
+                  "probability", "price", "bookmaker", "ev", "outcome", "profit_cents", "economic_outcome", "traditional_outcome", "final_score",
+                  "early_payout_evidence")
 
 
 def selection_history(rows, stake_cents, options, *, export=False):

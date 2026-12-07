@@ -50,7 +50,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
   return <section className={panel}>
     <h2 className="text-xl font-semibold">Mejores estrategias por acierto</h2>
     <p className="mt-1 text-sm text-slate-400">
-      Todas las competiciones · {report.configuration_count} combinaciones evaluadas · {money(report.stake_cents)} ficticios por selección.
+      {report.configuration_count} combinaciones evaluadas · {money(report.stake_cents)} ficticios por selección.
     </p>
     <p className="mb-4 text-sm text-slate-400">Solo cuentan los aciertos y fallos liquidados. En caso de empate, se prioriza la muestra más amplia y después el beneficio. La racha actual cuenta los aciertos consecutivos al final del periodo seleccionado, por orden de inicio del partido. Pulsa su columna para ordenar por racha.</p>
     {rows.length > 0 && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">

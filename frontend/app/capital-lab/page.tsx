@@ -1,3 +1,4 @@
+import {EarlyPayoutSummary} from "@/components/LabSettlement";
 import Link from "next/link";
 import {Suspense} from "react";
 import {Activity, BarChart3, ChartNoAxesCombined, Gauge, Info, PiggyBank, Radio} from "lucide-react";
@@ -21,10 +22,10 @@ const icons: Record<View, typeof Gauge> = {simulator:Gauge,comparison:BarChart3,
 const descriptions: Record<string,string> = {
   fixed:"Utiliza un importe fijo cuando la exposición y el capital disponible lo permiten.",
   percent:"Calcula el importe como porcentaje del capital disponible. El capital ya comprometido queda fuera de la base.",
-  reinvestment:"Aplica la regla de reinversión del escenario sobre los beneficios.",
+  reinvestment:"Usa el importe base durante la fase inicial. Después reinvierte la fracción configurada del beneficio neto realizado positivo, hasta el importe base.",
   reserve:"Mantiene una reserva protegida separada del capital disponible.",
   cai:"Dimensiona conjuntamente las selecciones conocidas y ajusta la exposición según resultados liquidados, incertidumbre y drawdown. Usa banca acumulada.",
-  kelly:"Aplica la fracción de Kelly configurada, con los límites de exposición del escenario.",
+  kelly:"Aplica Kelly fraccionado sobre el patrimonio, con confianza estadística, ajuste por drawdown y mínimo configurado.",
   optimal_fraction:"Calcula matemáticamente qué porcentaje constante habría maximizado el crecimiento compuesto sobre los resultados ya conocidos. Óptimo retrospectivo dentro de muestra -- nunca una predicción.",
 };
 
@@ -47,7 +48,8 @@ function CapitalSummaryCard({s}:{s:CapitalSummary}) {
   </section>;
 }
 function CompactStats({s}:{s:CapitalSummary}) {
-  const n=s.wins+s.losses;
+  const sportsWins=s.sports_wins ?? s.wins;
+  const n=sportsWins+(s.sports_losses ?? s.losses);
   return <section className="lab-panel capital-compact">
     <h2>Resultados de las operaciones</h2>
     <div className="p-3">
@@ -55,10 +57,11 @@ function CompactStats({s}:{s:CapitalSummary}) {
         {[[s.wins,"bg-emerald-400"],[s.losses,"bg-red-400"],[s.pending,"bg-amber-400"]].map(([value,color],i)=>
           <i className={String(color)} key={i} style={{width:`${Number(value)/s.operations*100}%`}}/>)}</div>}
       <dl className="mt-2 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-        {[["Acierto",rate(n?s.wins/n:null)],["Aciertos / fallos",`${s.wins} / ${s.losses}`],["Pendientes",s.pending],
+        {[["Acierto deportivo",rate(n?sportsWins/n:null)],["Ganadas / perdidas",`${s.wins} / ${s.losses}`],["Pendientes",s.pending],
           ["Operaciones",s.operations],["Abstenciones",s.abstained],["ROI sobre volumen",rate(s.roi)],
           ["Caída máxima",money(s.max_drawdown_cents)]].map(([label,value])=><div key={label}><dt className="text-slate-400">{label}</dt><dd className="mt-1 text-sm font-semibold">{value}</dd></div>)}
       </dl>
+      <EarlyPayoutSummary stats={s.early_payout}/>
     </div>
   </section>;
 }

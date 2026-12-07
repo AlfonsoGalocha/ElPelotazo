@@ -1,3 +1,4 @@
+import {SettlementDetailsText} from "@/components/LabSettlement";
 import MobileFilters from "@/components/MobileFilters";
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import Link from "next/link";
@@ -65,7 +66,8 @@ export default function History({page, search}: {page: HistoryPage; search: Sear
               {row.match}
             </Link></td>
             <td>{row.competition}</td><td className="min-w-[74px]">{formatMatchDateTime(row.kickoff)}</td><td className="min-w-[74px]">{formatMatchDateTime(row.capture)}</td>
-            <td>{MARKET_DISPLAY_NAMES[row.market] ?? row.market}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
+            <td>{row.early_payout_evidence ? <details><summary className="cursor-pointer">{MARKET_DISPLAY_NAMES[row.market] ?? row.market}</summary>
+              <SettlementDetailsText ticket={row}/></details> : MARKET_DISPLAY_NAMES[row.market] ?? row.market}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
             <td>{row.bookmaker}</td><td>{rate(row.ev)}</td><td className={outcome[1]}>{outcome[0]}</td>
             <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
           </ResponsiveRow>;

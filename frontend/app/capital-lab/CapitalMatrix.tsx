@@ -7,18 +7,17 @@ import {ArrowUpRight, Grid3X3} from "lucide-react";
 import ScenarioTable from "./ScenarioTable";
 import {scenarioQuery, useScenarios, type Scenario} from "./scenarios";
 import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, url,
-  type CapitalSummary, type Search} from "./dashboard";
+  sportsAccuracy, type CapitalSummary, type Search} from "./dashboard";
 
 const strategies = Object.keys(STRATEGY_LABELS);
-const accuracy = (s: CapitalSummary) => s.wins + s.losses ? s.wins / (s.wins + s.losses) : null;
 const perspectives = {method_band: "Métodos × rangos", strategy_band: "Estrategias × rangos", strategy_method: "Estrategias × métodos"} as const;
 const metrics: Record<string, {label:string; value:(s:CapitalSummary)=>number|null; format:(v:number)=>string; tone?:"signed"|"drawdown"}> = {
   profit:{label:"Beneficio neto",value:s=>s.net_profit_cents,format:money,tone:"signed"},
   capital:{label:"Capital final",value:s=>s.final_capital_cents,format:money,tone:"signed"},
   growth:{label:"Crecimiento",value:s=>s.growth_pct,format:rate,tone:"signed"},
   roi:{label:"ROI sobre volumen",value:s=>s.roi,format:rate,tone:"signed"},
-  accuracy:{label:"Porcentaje de acierto",value:accuracy,format:rate},
-  record:{label:"Aciertos y fallos",value:accuracy,format:rate},
+  accuracy:{label:"Acierto deportivo",value:sportsAccuracy,format:rate},
+  record:{label:"Ganadas y perdidas",value:sportsAccuracy,format:rate},
   drawdown:{label:"Caída máxima",value:s=>s.max_drawdown_cents,format:money,tone:"drawdown"},
   settled:{label:"Operaciones liquidadas",value:s=>s.sample_size,format:String},
   risk:{label:"Probabilidad simulada de pérdida",value:()=>null,format:rate,tone:"drawdown"},
@@ -42,9 +41,9 @@ function Detail({selection, summary, search}: {selection:Scenario;summary?:Capit
         ...(summary.protected_reserve_cents ? [["Reserva protegida",money(summary.protected_reserve_cents)]] : []),
         ["Beneficio neto",money(summary.sample_size ? summary.net_profit_cents : null)],["Crecimiento",rate(summary.sample_size ? summary.growth_pct : null)],
         ["ROI",rate(summary.roi)],["Caída máxima",money(summary.sample_size ? summary.max_drawdown_cents : null)],
-        ["Aciertos",summary.wins],["Fallos",summary.losses],["Acierto",rate(accuracy(summary))],
+        ["Ganadas",summary.wins],["Perdidas",summary.losses],["Acierto deportivo",rate(sportsAccuracy(summary))],
         ["Pendientes",summary.pending],["Abstenciones",summary.abstained],["Liquidadas",summary.sample_size],
-      ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd className={label==="Beneficio neto" ? tone(summary.net_profit_cents) : label==="Aciertos" ? "text-emerald-400" : label==="Fallos" ? "text-red-400" : undefined}>{value}</dd></div>)}
+      ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd className={label==="Beneficio neto" ? tone(summary.net_profit_cents) : label==="Ganadas" ? "text-emerald-400" : label==="Perdidas" ? "text-red-400" : undefined}>{value}</dd></div>)}
     </dl> : <p className="capital-note">Sin datos del escenario.</p>}
     <Link className="capital-detail-link" href={url({...search,...selection,tab:"simulator",history_page:undefined})} prefetch={false}>
       Ver análisis completo <ArrowUpRight size={16} aria-hidden/>
@@ -157,7 +156,7 @@ export default function CapitalMatrix({search,selection,onSelect,customMethods,s
       <div className="capital-cell-inspection" aria-live="polite">
         {tooltip ? <><strong>{STRATEGY_LABELS[tooltip.strategy]} · {methodLabel(tooltip.method)} · {bandLabel(tooltip.band)}</strong>
           {hovered ? <p>{money(hovered.initial_capital_cents)} → {money(hovered.final_capital_cents)} · Neto {money(hovered.net_profit_cents)}
-            {" · "}ROI {rate(hovered.roi)} · {hovered.wins} aciertos / {hovered.losses} fallos · {hovered.pending} pendientes
+            {" · "}ROI {rate(hovered.roi)} · {hovered.wins} ganadas / {hovered.losses} perdidas · {hovered.pending} pendientes
             {" · "}{hovered.abstained} abstenciones · {hovered.sample_size} liquidadas · Caída {money(hovered.max_drawdown_cents)}</p> :
             <p>Sin datos para esta celda o consulta en curso.</p>}</> : <p>Pasa el cursor o enfoca una celda para consultar sus métricas.</p>}
       </div>

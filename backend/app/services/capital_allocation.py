@@ -15,7 +15,7 @@ class Request:
     minimum_cents: int = 1
 
 
-def resolve_batch(state: LedgerState, requests, rules=None, *, pending_count=0, daily_stake_cents=0):
+def resolve_batch(state: LedgerState, requests, rules=None, *, pending_count=0, daily_stake_cents=0, include_sizing=False):
     rules = rules or {}
     requests = list(requests)
     if len({request.key for request in requests}) != len(requests):
@@ -88,5 +88,8 @@ def resolve_batch(state: LedgerState, requests, rules=None, *, pending_count=0, 
                      assigned_cents=amount, budget_cents=budget, pending_count=pending_count,
                      settled_count=state.settled_count, rule=request.intent.reason,
                      constraints=constraints[key])
+        if include_sizing:
+            audit.update(minimum_cents=request.minimum_cents, capped_cents=capped.get(key, 0),
+                         proration_factor=min(1., budget / total) if total else 0.)
         result[key] = (StakeDecision("selected" if amount else "abstained", amount, reason), audit)
     return result

@@ -1,3 +1,4 @@
+import type {SettlementDetails} from "@/components/LabSettlement";
 import type { ShadowEconomics, ShadowReport } from "@/lib/api";
 import type { StrategyFilters } from "./Filters";
 
@@ -16,7 +17,7 @@ export type Search = StrategyFilters & {
   history_sort?: string; history_direction?: string; history_page?: string; history_size?: string;
   compare_sort?: string; compare_direction?: string; strategy_only?: string;
 };
-export type Ticket = {
+export type Ticket = SettlementDetails & {
   match_id: number; match: string; league: string; competition: string; kickoff: string; capture: string;
   market: string; probability: number; price: number; bookmaker: string; ev: number | null;
   outcome: string; observed_corners?: number | null; profit_cents: number | null; teams: {name: string; logo_url: string | null}[];
@@ -54,7 +55,7 @@ export function reportQuery(search: Search, view: View | "export", focus: string
   const period = search.period === "latest_round" || search.period === "weekend" ? "weekend" :
     search.period === "round" ? "round" :
     search.period === "custom" || (!search.period && (search.date_from || search.date_to || search.cohort)) ? "custom" : "season";
-  const values = {band: search.band, competition: search.competition, scope: search.scope, strategy: view === "upcoming" ? undefined : search.strategy,
+  const values = {band: search.band, competition: search.competition, scope: search.scope, settlement_mode: search.settlement_mode === "early_payout" ? "early_payout" : undefined, strategy: view === "upcoming" ? undefined : search.strategy,
     cohort: search.cohort, market: search.market, period: period === "custom" ? undefined : period,
     round_number: period === "round" ? search.round_number : undefined,
     date_from: period === "custom" ? search.date_from : undefined, date_to: period === "custom" ? search.date_to : undefined,

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from decimal import Decimal
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -169,8 +170,12 @@ def build_stake_decision(method: str, params: dict, ledger: LedgerState, decisio
     return METHOD_SIZERS[method](params, ledger, candidate)
 
 
-def request_stake(method, params, ledger, decision, *, prediction=None, reliability=None, decision_at=None):
+def request_stake(method, params, ledger, decision, *, prediction=None, reliability=None, decision_at=None,
+                  exact_decimal=False):
     """Return mathematical intent before liquidity and cross-ticket constraints."""
+    if exact_decimal and method in ("percent", "optimal_fraction"):
+        fraction = Decimal(str(params["fraction"]))
+        return size_percent({**params, "fraction": fraction}, ledger, None)
     if method == "fixed":
         return StakeDecision("selected", params["stake_cents"], "importe_fijo")
     if method == "reserve":
@@ -180,7 +185,8 @@ def request_stake(method, params, ledger, decision, *, prediction=None, reliabil
         if ledger.settled_count < params["lockup_selections"]:
             return StakeDecision("selected", base, "fase_inicial_capital_base")
         profit = ledger.realized_profit_cents - ledger.realized_loss_cents
-        amount = min(base, _floor_cents(params["profit_fraction"] * profit))
+        fraction = Decimal(str(params["profit_fraction"])) if exact_decimal else params["profit_fraction"]
+        amount = min(base, _floor_cents(fraction * profit))
         return StakeDecision("selected" if amount else "abstained", amount,
                              "reinversion_de_beneficios" if amount else "sin_beneficios_disponibles_tras_fase_inicial")
     if method == "kelly":

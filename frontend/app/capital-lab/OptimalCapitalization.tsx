@@ -48,7 +48,7 @@ export default function OptimalCapitalization({data}: {data?: OptimalCapitalizat
       <div className="grid grid-cols-2 gap-3 p-4 pt-2 sm:grid-cols-4">
         <div><dt className="text-xs text-slate-400">Fracción óptima retrospectiva</dt>
           <dd className="mt-1 text-lg font-semibold">{rate(fraction)}</dd></div>
-        <div><dt className="text-xs text-slate-400">Acierto histórico de la muestra</dt>
+        <div><dt className="text-xs text-slate-400">Tasa histórica de liquidaciones ganadas</dt>
           <dd className="mt-1 text-lg font-semibold">{rate(data.p_hat)} <span className="text-xs text-slate-400">(n={data.n})</span></dd></div>
         <div><dt className="text-xs text-slate-400">Umbral convencional (1/cuota)</dt>
           <dd className="mt-1 text-lg font-semibold">{rate(data.breakeven_fixed)}</dd></div>

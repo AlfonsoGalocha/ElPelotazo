@@ -5,6 +5,7 @@ import math
 import random
 import statistics
 from collections import defaultdict
+from decimal import Decimal
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from backend.app.prediction.anomaly import CONTRADICTION, HIGH_UNCERTAINTY, LOW_
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.market_labels import DOUBLE_CHANCE_COMPONENTS
 from backend.app.prediction.opportunities import confirmed_quote_age, ranking_score, valid_probability
+from backend.app.services import lab_settlement
 from backend.app.services.publication_service import selection_outcome
 from backend.app.services.strategy_consensus import market_in_variant, research_report
 from backend.app.services.strategy_dashboard import round_performance, selection_calibration, selection_history, ticket_profit
@@ -447,7 +449,13 @@ def economics(rows, *, stake_cents=1000):
         boot = sorted(sum(v for v,_ in sample)/(stake_cents*sum(k for _,k in sample))
                       for _ in range(500) if (sample := rng.choices(blocks, k=len(blocks))))
         interval = [boot[12], boot[-13]]
+    payout = lab_settlement.payout_stats(
+        {**r, "stake_cents": stake_cents, "profit_cents": ticket_profit(r, stake_cents)}
+        for r in settled if r.get("early_payout_evidence")
+    )
     return {
+        "early_payout": payout,
+        "economic_wins": sum(lab_settlement.economic_outcome(r) == "won" for r in settled),
         "selections": len(rows), "settled": n, "wins": sum(r["outcome"] == "won" for r in settled),
         "losses": sum(r["outcome"] == "lost" for r in settled), "void": sum(r["outcome"] == "void" for r in rows),
         "accuracy": sum(r["outcome"] == "won" for r in settled)/n if n else None,
@@ -520,9 +528,11 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False, kickoff_before=None):
+                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False, kickoff_before=None, settlement_mode="traditional", goal_evidence=None, promotion_evidence=None):
     from backend.app.services.prematch import capture_choice, cohort_key, policy, upcoming_provisionals
 
+    if not capital_history:
+        settlement_mode = lab_settlement.scoped_mode(settlement_mode, scope, competition)
     capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
     stake_cents = stake_cents if stake_cents is not None else FIXED_STAKE_CENTS if fixed_bots else 1000
     query = db.query(capture_model, Match, observed_corner_total()).join(
@@ -556,6 +566,17 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         query = query.options(joinedload(Match.home_team), joinedload(Match.away_team),
                               joinedload(Match.competition), joinedload(Match.statistics))
     captures = query.order_by(Match.kickoff_utc, Match.id).all()
+    eligible_captures = [
+        (capture, match) for capture, match, _ in captures if match.status == "finished"
+        and not fixed_bots and lab_settlement.uses_early_payout(match.competition.code, settlement_mode)
+    ]
+    if goal_evidence is None or callable(goal_evidence):
+        eligible_matches = [match for _, match in eligible_captures]
+        goal_evidence = (goal_evidence(eligible_matches) if callable(goal_evidence)
+                         else lab_settlement.archived_goal_leads(db, eligible_matches))
+    if promotion_evidence is None or callable(promotion_evidence):
+        promotion_evidence = (promotion_evidence(eligible_captures) if callable(promotion_evidence)
+                              else lab_settlement.archived_promotions(db, eligible_captures))
     view = "capital_history" if capital_history else dashboard and dashboard["view"]
     focused = dashboard and dashboard["focus"]
     seasons = {}
@@ -589,6 +610,17 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             settled = selection_outcome(market, match.home_goals, match.away_goals, corners)
             return "unverified" if settled is None else "won" if settled else "lost"
 
+        def settlement(pick, result):
+            market = pick["market"]
+            enabled = not fixed_bots and lab_settlement.uses_early_payout(match.competition.code, settlement_mode)
+            promotion = None
+            if enabled and market in lab_settlement.WIN_MARKETS and promotion_evidence:
+                promotion = promotion_evidence.get((capture.match_id, market, pick.get("bookmaker"), Decimal(str(pick["price"]))))
+            return lab_settlement.settlement_details(
+                market, result, goal_evidence.get(match.id), (match.home_goals, match.away_goals),
+                enabled, promotion,
+            )
+
         if view == "ranking":
             if match.status != "finished":
                 continue
@@ -601,10 +633,12 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                         result = outcome(row["market"])
                         if result not in ("won", "lost"):
                             continue
-                        profit = ticket_profit({**row, "outcome": result}, stake_cents)
+                        details = settlement(row, result)
+                        profit = ticket_profit({**row, "outcome": result, **details}, stake_cents)
                         counts = configurations[name, key, variant]
                         counts["wins" if result == "won" else "losses"] += 1
                         counts["profit_cents"] += profit
+                        counts["economic_wins"] = counts.get("economic_wins", 0) + (details.get("economic_outcome", result) == "won")
                         counts["current_win_streak"] = counts["current_win_streak"] + 1 if result == "won" else 0
             continue
 
@@ -629,8 +663,10 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             row = capture_choice(capture.payload, name, band, market)
             if row and not market_in_variant(row["market"], market):
                 row = None
-            tickets[name] = {**fixture, **row, "outcome": outcome(row["market"])} if row else None
+            tickets[name] = None
             if row:
+                result = outcome(row["market"])
+                tickets[name] = {**fixture, **row, "outcome": result, **settlement(row, result)}
                 decisions[name].append(tickets[name])
         if capital_history and capture.payload.get("cohort_decisions"):
             fixture["cohort_decisions"] = {}
@@ -639,7 +675,8 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                 for name in strategies:
                     pick = capture_choice(capture.payload, name, band, variant)
                     if pick and market_in_variant(pick["market"], market):
-                        fixture["cohort_decisions"][variant][name] = {**pick, "outcome": outcome(pick["market"])}
+                        result = outcome(pick["market"])
+                        fixture["cohort_decisions"][variant][name] = {**pick, "outcome": result, **settlement(pick, result)}
         history.append({**fixture, "decisions": tickets, "decision_reasons": {
             name: (capture.payload.get("cohort_reasons", {}).get(f"{name}:{band}:{cohort_key(market)}")
                    or capture.payload.get("decision_reasons", {}).get(f"{name}:{band}")) for name in strategies

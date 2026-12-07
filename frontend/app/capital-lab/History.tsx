@@ -1,3 +1,4 @@
+import {SettlementDetailsText} from "@/components/LabSettlement";
 import CapitalAllocation from "@/components/CapitalAllocation";
 import MobileFilters from "@/components/MobileFilters";
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
@@ -102,11 +103,22 @@ export default function History({page, search}: {page: CapitalHistoryPage; searc
               {row.match}</Link>
               <details className="mt-1 text-slate-300"><summary className="cursor-pointer text-xs">{row.market ? MARKET_DISPLAY_NAMES[row.market]??row.market : "Sin mercado"}</summary>
                 <p>{row.competition} · {formatMatchDateTime(row.kickoff)}</p>
+                <SettlementDetailsText ticket={row}/>
                 <p>Prob. {rate(row.probability)} · Cuota {row.price?.toFixed(2)??"—"} · {row.bookmaker??"—"}</p>
                 <p>Banca al decidir {money(row.capital_before_cents)} · Efectivo disponible {money(row.capital_available_before_cents)} · Posterior {money(row.capital_after_cents)}</p>
                 {row.settled_at && <p>Liquidación {row.settlement_clock==="estimated" ? "estimada" : "registrada"} · {formatMatchDateTime(row.settled_at)}</p>}
                 {row.allocation && <CapitalAllocation allocation={row.allocation}/>}
                 {row.adaptive ? <>
+                  {row.adaptive.sizing_revision && row.adaptive.sizing_revision !== "legacy" && <>
+                    <p>{row.adaptive.sizing_revision} · Patrimonio × Kelly fraccionado con tope × freno ÷ correlación</p>
+                    <p>Kelly robusto {rate(row.adaptive.kelly)} · Teórico sin tope {money(row.adaptive.theoretical_uncapped_cents)} · Tope individual {money(row.adaptive.individual_cap_cents)}</p>
+                    <p>Drawdown actual {rate(row.adaptive.drawdown)} · Histórico {rate(row.adaptive.historical_drawdown)} · Deterioro {rate(row.adaptive.deterioration)}</p>
+                    <p>Ajuste de riesgo {rate(row.adaptive.risk_drag)} · Incertidumbre {rate(row.adaptive.uncertainty_drag)} · Freno {rate(row.adaptive.throttle)} · Correlación ÷{row.adaptive.correlation_penalty?.toFixed(3)}</p>
+                    <p>Solicitado {row.adaptive.pre_proration_cents?.toFixed(3)} céntimos · Presupuesto {money(row.adaptive.batch_budget_cents)} · Prorrateo {rate(row.adaptive.proration_factor)} · Factor final {rate(row.adaptive.final_scale)}</p>
+                    <p>Antes de redondear {row.adaptive.pre_round_cents?.toFixed(3)} céntimos · Asignado {money(row.stake_cents)} por redondeo hacia abajo</p>
+                  </>}
+                  {row.reason && <p>{row.reason.replaceAll("_", " ")}</p>}
+
                   <p>CAI v{row.adaptive.version ?? 1} {row.adaptive.profile} · {rate(row.adaptive.fraction)} de exposición · {money(row.stake_cents)}</p>
                   <p>Probabilidad de la estrategia {rate(row.adaptive.p_prediction)} · adaptada {rate(row.adaptive.p_adapted)} · robusta {rate(row.adaptive.p_robust)}</p>
                   <p>Amplitud de incertidumbre {rate(row.adaptive.uncertainty_width)} · lote de {row.adaptive.batch_size}</p>

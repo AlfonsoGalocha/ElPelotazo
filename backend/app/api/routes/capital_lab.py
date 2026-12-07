@@ -25,6 +25,7 @@ def custom_methods(db: Session = Depends(get_db)):
 
 @router.get("/ranking")
 def rank_combinations(
+    settlement_mode: Literal["auto", "early_payout"] = "auto",
     period: Literal["all", "date", "weekend", "latest_round", "round", "last_7_days", "last_30_days", "season", "custom"] = "weekend",
     date_from: date | None = None,
     round_number: int | None = Query(None, ge=1, le=150),
@@ -49,13 +50,14 @@ def rank_combinations(
         return ranking(db, period=period, lower=date_from, upper=date_to, scope=scope, competition=competition,
                        market_scope=market_scope, accumulated=mode == "accumulated", capital=initial_capital_cents,
                        weights=weights_from_query(weights), category=category, family=family, grouped=grouped,
-                       page=page, size=size, detail=detail, round_number=round_number)
+                       page=page, size=size, detail=detail, round_number=round_number, settlement_mode=settlement_mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/report")
 def report(
+    settlement_mode: Literal["auto", "early_payout"] = "auto",
     strategy: str = Query("original", pattern="^(" + "|".join(WEIGHTS) + ")$"),
     method: str = "fijo_10",
     band: str = "principal",
@@ -107,6 +109,7 @@ def report(
             history_status=history_status, history_sort=history_sort, history_direction=history_direction,
             history_page=history_page, history_size=history_size, history_batch=history_batch, compact=compact,
             include_curves=include_curves and view == "comparison" and compare_by == "strategy", part=part,
+            settlement_mode=settlement_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

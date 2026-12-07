@@ -12,6 +12,7 @@ import httpx
 from backend.app.db.models.matches import Match
 from backend.app.ingestion.api_football.client import ApiFootballClient
 from backend.app.ingestion.api_football.fixtures_provider import _match_status
+from backend.app.services.provider_response_service import archive_raw_responses
 
 logger = logging.getLogger(__name__)
 WINDOW = dt.timedelta(hours=5)
@@ -36,6 +37,7 @@ def refresh_recent_results(db, now=None):
         rows = [row for offset in range(0, len(ids), 20)
                 for row in provider._get("/fixtures", {"ids": "-".join(ids[offset:offset + 20])})]
     closed = 0
+    finished = set()
     for row in rows:
         match = pending.get(str(row["fixture"]["id"]))
         status = _match_status(row["fixture"]["status"].get("short"))
@@ -47,7 +49,13 @@ def refresh_recent_results(db, now=None):
             if not all(type(n) is int and n >= 0 for n in (home, away)):
                 continue
             match.home_goals, match.away_goals = home, away
+            finished.add(row["fixture"]["id"])
         match.status = status
         closed += 1
+    if finished:
+        archive_raw_responses(db, "api_football", "recent_results", None, [
+            raw for raw in getattr(provider, "last_raw_responses", [])
+            if any(row.get("fixture", {}).get("id") in finished for row in raw["response"].get("response", []))
+        ])
     db.flush()
     return closed

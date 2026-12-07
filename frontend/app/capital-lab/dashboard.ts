@@ -1,3 +1,4 @@
+import type {EarlyPayoutStats, SettlementDetails} from "@/components/LabSettlement";
 // Vocabulario propio del Laboratorio de Capital -- no se comparte con
 // frontend/app/opportunity-performance/strategies/dashboard.ts porque los
 // parámetros de consulta difieren (método, capital inicial, modo de banca,
@@ -59,14 +60,26 @@ export type CapitalSummary = {
   initial_capital_cents: number; final_capital_cents: number; available_cents: number; committed_cents: number;
   protected_reserve_cents: number; net_profit_cents: number; growth_pct: number | null; roi: number | null;
   volume_cents: number; operations: number; wins: number; losses: number; pending: number; abstained: number;
+  early_payout?: EarlyPayoutStats; sports_wins?: number; sports_losses?: number;
   max_drawdown_cents: number; max_drawdown_pct: number; sample_size: number;
 };
-export type CapitalTicket = {
+export function sportsAccuracy(summary?: CapitalSummary) {
+  if (!summary) return null;
+  const wins = summary.sports_wins ?? summary.wins;
+  const settled = wins + (summary.sports_losses ?? summary.losses);
+  return settled ? wins / settled : null;
+}
+
+export type CapitalTicket = SettlementDetails & {
   match_id: number; match: string; league: string; competition: string; kickoff: string; decision_at: string;
   market: string | null; probability: number | null; price: number | null; bookmaker: string | null;
   allocation?: import("@/components/CapitalAllocation").AllocationAudit | null;
   batch_id?:string|null; batch_size?:number|null; settlement_clock?:"observed"|"estimated"|null;
-  adaptive?: {profile:string; version?:number; equity_cents?:number; realized_net_cents?:number;
+  adaptive?: {profile:string; version?:number; sizing_revision?:string;
+    theoretical_uncapped_cents?:number; individual_cap_cents?:number; pre_proration_cents?:number;
+    pre_round_cents?:number; batch_budget_cents?:number; proration_factor?:number; final_scale?:number;
+    kelly?:number; drawdown?:number; historical_drawdown?:number; deterioration?:number;
+    risk_drag?:number; uncertainty_drag?:number; correlation_penalty?:number; requested_cents?:number; equity_cents?:number; realized_net_cents?:number;
     effective_reserve_cents?:number; spendable_cents?:number; p_prediction:number; p_adapted:number; p_robust:number; fraction:number;
     uncertainty_width:number; posterior_sigma:number; batch_size:number; throttle:number;
     available_cents:number; committed_cents:number; cash_buffer_cents:number;
@@ -134,7 +147,7 @@ export const rate = (n: number | null | undefined) => n == null ? "—" : pct.fo
 export const money = (n: number | null | undefined) => n == null ? "—" : eur.format(n / 100);
 export const tone = (n: number | null | undefined) => n == null || n === 0 ? "text-slate-400" : n > 0 ? "text-emerald-400" : "text-red-400";
 export const outcomes: Record<string, [string, string]> = {
-  won: ["Acierto", "text-emerald-400"], lost: ["Fallo", "text-red-400"], pending: ["Pendiente", "text-amber-300"],
+  won: ["Ganada", "text-emerald-400"], lost: ["Perdida", "text-red-400"], pending: ["Pendiente", "text-amber-300"],
   void: ["Anulada", "text-slate-400"], abstained: ["Abstención de capital", "text-slate-400"],
 };
 
@@ -150,7 +163,7 @@ export function reportQuery(search: Search, view: View | "export") {
     strategy: search.strategy, method: search.method, band: search.band, market_scope: search.market_scope,
     bankroll_mode: search.bankroll_mode, mode: search.mode,
     initial_capital_cents: Number.isFinite(eur) && eur > 0 ? String(Math.round(eur * 100)) : undefined,
-    scope: search.scope, competition: search.competition,
+    scope: search.scope, settlement_mode: search.settlement_mode === "early_payout" ? "early_payout" : undefined, competition: search.competition,
     period: search.period === "date" ? "custom" : search.period === "all" ? undefined : search.period, round_number: search.round_number, cohort: search.cohort,
     date_from: search.date_from, date_to: search.period === "date" ? search.date_from : search.date_to, compare_by: search.compare_by,
     history_search: search.history_search, history_status: search.history_status,

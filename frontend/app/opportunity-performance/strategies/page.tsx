@@ -1,3 +1,4 @@
+import {EarlyPayoutSummary} from "@/components/LabSettlement";
 import Link from "next/link";
 import { Activity, BarChart3, CalendarClock, ChartNoAxesCombined, Gauge, Layers3, ListChecks, ScrollText, Trophy } from "lucide-react";
 import { apiFetch, getCompetitions, getShadowOperations } from "@/lib/api";
@@ -19,7 +20,7 @@ const icons = {upcoming: CalendarClock, results: ListChecks, history: ScrollText
 export default async function StrategiesPage({searchParams}: {searchParams: Search}) {
   const view = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab! : "results";
   const focus = [searchParams.strategy, searchParams.focus].find(key => key && Object.hasOwn(labels, key)) ?? "original";
-  const filters = view === "upcoming" && !searchParams.scope ? {...searchParams, scope: "all"} : searchParams;
+  const filters = (view === "upcoming" || view === "ranking") && !searchParams.scope ? {...searchParams, scope: "all"} : searchParams;
   const {query, period} = reportQuery(filters, view, focus);
   const scope = filters.scope === "experimental" ? "experimental" : "primary";
   const wantsOperations = view === "upcoming" || view === "history";
@@ -89,6 +90,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
       </div>}
       {view === "results" && <ResultsOverview report={report} stats={stats} focus={focus} search={search} competitions={competitions}/>}
       {view === "history" && <>
+        <EarlyPayoutSummary stats={stats?.early_payout}/>
         {report.selection_history && <History key={url(search)} page={report.selection_history} search={search}/>}
         <details className={panel + " space-y-3"}>
           <summary className="cursor-pointer font-semibold">Estado operativo</summary>
@@ -98,6 +100,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
         </details>
       </>}
       {view === "consensus" && <ConsensusResearch search={search}/>}
+      {(view === "comparison" || view === "evolution" || view === "markets") && <EarlyPayoutSummary stats={stats?.early_payout}/>}
       {view === "comparison" && <Comparison report={report} search={search}/>}
       {view === "evolution" && <><Equity key={focus} selected={focus} strategies={report.strategies} rounds={report.rounds ?? {}}/><Metrics stats={stats}/></>}
       {view === "markets" && <>

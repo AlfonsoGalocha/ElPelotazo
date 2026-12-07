@@ -12,10 +12,12 @@ import {
  * Solo funciona cuando la clave coincide con una de las 8 estrategias
  * (comparación "por estrategia"); al comparar por método se usa `ComparisonTable` abajo. */
 export function toShadowEconomics(summary: CapitalSummary, curve: EquityPoint[]): ShadowEconomics {
-  const settled = summary.wins + summary.losses;
+  const wins = summary.sports_wins ?? summary.wins;
+  const losses = summary.sports_losses ?? summary.losses;
+  const settled = wins + losses;
   return {
-    selections: summary.operations, settled, wins: summary.wins, losses: summary.losses, void: 0,
-    accuracy: settled ? summary.wins / settled : null,
+    selections: summary.operations, settled, wins, losses, void: 0,
+    accuracy: settled ? wins / settled : null,
     mean_odds: null, mean_probability: null, mean_ev: null,
     profit_cents: summary.net_profit_cents, roi: summary.roi, drawdown_cents: summary.max_drawdown_cents,
     roi_interval: null,
@@ -33,7 +35,7 @@ export function SummaryCards({summary, mode}: {summary: CapitalSummary; mode: st
     ["Crecimiento del capital", rate(summary.growth_pct), tone(summary.growth_pct)],
     ["ROI sobre volumen virtual", rate(summary.roi), tone(summary.roi)],
     ["Operaciones", String(summary.operations)],
-    ["Aciertos / Fallos", `${summary.wins} / ${summary.losses}`],
+    ["Ganadas / Perdidas", `${summary.wins} / ${summary.losses}`],
     ["Pendientes", String(summary.pending)],
     ["Abstenciones de capital", String(summary.abstained)],
     ["Caída máxima", `${money(summary.max_drawdown_cents)} (${rate(summary.max_drawdown_pct)})`],

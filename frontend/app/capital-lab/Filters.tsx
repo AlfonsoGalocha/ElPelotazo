@@ -1,5 +1,7 @@
 "use client";
 
+import {SettlementOptions} from "@/components/LabSettlement";
+
 import MobileFilters from "@/components/MobileFilters";
 
 import {useState, useTransition} from "react";
@@ -13,7 +15,7 @@ import {MARKET_DISPLAY_NAMES, type Competition} from "@/types";
 import {bandLabel, CAPITAL_BANDS, METHOD_FAMILY, METHOD_LABELS, route, input} from "./dashboard";
 
 export type CapitalFilters = {
-  strategy?: string; method?: string; band?: string; market_scope?: string; bankroll_mode?: string; mode?: string;
+  strategy?: string; method?: string; band?: string; market_scope?: string; settlement_mode?: string; bankroll_mode?: string; mode?: string;
   initial_capital_eur?: string; scope?: string; competition?: string; period?: string; round_number?: string;
   cohort?: string; date_from?: string; date_to?: string;
 };
@@ -47,6 +49,7 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
     filters.market_scope === "no_corners" || filters.market_scope === "corners_only" ? filters.market_scope :
       filters.market_scope && filters.market_scope !== "all" ? "specific" : "all",
   );
+  const experimental = scope === "experimental" || competitions.some(c => c.code === competition && c.competition_scope === "experimental");
   const available = competitions.filter(c => inCompetitionScope(c, scope));
   const options = (values: Record<string, string>) =>
     Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
@@ -122,6 +125,9 @@ export default function Filters({filters, competitions, tab, customMethods}: {fi
           {available.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
         </select>
       </label>
+      {experimental && tab !== "live" && <label>Liquidación experimental
+        <select name="settlement_mode" defaultValue={filters.settlement_mode ?? "auto"}><SettlementOptions/></select>
+      </label>}
       <label className="flex min-h-9 items-center gap-1.5 rounded-md border border-surface-border bg-surface-raised px-2.5 text-sm">
         <span>Mercado</span>
         <select value={marketMode} className="w-full bg-transparent" onChange={event => setMarketMode(event.target.value)}>

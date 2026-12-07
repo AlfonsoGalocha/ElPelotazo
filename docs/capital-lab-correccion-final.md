@@ -216,3 +216,36 @@ API externa. Ningún volumen, histórico ni backup se tocó ni se eliminó.
   Lab (`test_experimental_competitions.py`, desajuste de huso horario del
   entorno) — fuera de alcance de este pedido (Centro de Bots/Supervisor/
   Coliseo/Senado no se tocan).
+
+## Liquidación histórica por competición (2026-12-07)
+
+Los simuladores reutilizan las selecciones congeladas y el reparto de
+`capital-batch-v1`. El modo `auto` aplica +2 goles a las selecciones de
+victoria en competiciones principales y conserva el resultado final en
+experimentales. El filtro experimental habilita +2 para ese ámbito. Los
+partidos, las métricas predictivas y los registros prospectivos conservan
+el resultado deportivo y sus decisiones originales.
+
+La secuencia se lee del archivo de respuestas de API-Football. Para
+validarla, los goles reglamentarios deben cuadrar con el marcador final
+archivado. La simulación conserva el reloj estándar salvo que exista un
+justificante con la hora de abono de la selección exacta. La ventaja de
+dos goles por sí sola se etiqueta como hipótesis.
+
+La verificación documental admite registros revisados en
+`provider_responses` con operación `verified_early_payout`, ruta
+`/lab/early-payout` y la casa de apuestas como proveedor. Los parámetros
+identifican `match_id`, `captured_at` en UTC, `market` y `price` de la
+cuota congelada. La respuesta guarda `goal_lead: 2` y `source` como
+referencia documental. `receipt_reference` y `credited_at` permiten
+usar una hora de abono acreditada. El archivo deportivo nunca genera
+estos registros.
+
+El informe histórico se regenera al consultar el laboratorio. El
+barrido de auditoría funciona en una transacción de solo lectura y
+acepta los modos `auto`, `early_payout` y `traditional` con
+`python -m scripts.audit_capital_lab_replays --settlement-mode <modo> --out <csv>`.
+El modo de auditoría `early_payout` aplica +2 a principales y a
+experimentales para poder exportar ambas por competición. La opción
+`--before` acepta el motor anterior y añade la liquidación tradicional
+como referencia en cada fila.

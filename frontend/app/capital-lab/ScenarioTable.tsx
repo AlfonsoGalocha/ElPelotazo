@@ -3,21 +3,20 @@
 import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp} from "lucide-react";
-import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, type CapitalSummary} from "./dashboard";
+import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, sportsAccuracy, type CapitalSummary} from "./dashboard";
 import type {Scenario} from "./scenarios";
 
 type Row = {scenario:Scenario; summary?:CapitalSummary; loading:boolean};
-const accuracy = (s?:CapitalSummary) => s && s.wins + s.losses ? s.wins / (s.wins + s.losses) : null;
 const columns: {label:string; value:(r:Row)=>string|number|null|undefined; display?:(r:Row)=>string; signed?:boolean}[] = [
   {label:"Estrategia",value:r=>STRATEGY_LABELS[r.scenario.strategy]},
   {label:"Método",value:r=>METHOD_LABELS[r.scenario.method]??r.scenario.method},
   {label:"Cuota",value:r=>CAPITAL_BANDS.indexOf(r.scenario.band),display:r=>bandLabel(r.scenario.band)},
   {label:"Liquidadas",value:r=>r.summary?.sample_size},
-  {label:"Aciertos",value:r=>r.summary?.wins},
-  {label:"Fallos",value:r=>r.summary?.losses},
+  {label:"Ganadas",value:r=>r.summary?.wins},
+  {label:"Perdidas",value:r=>r.summary?.losses},
   {label:"Pendientes",value:r=>r.summary?.pending},
   {label:"Abstenciones",value:r=>r.summary?.abstained},
-  {label:"Acierto",value:r=>accuracy(r.summary),display:r=>rate(accuracy(r.summary))},
+  {label:"Acierto deportivo",value:r=>sportsAccuracy(r.summary),display:r=>rate(sportsAccuracy(r.summary))},
   {label:"Neto",value:r=>r.summary?.net_profit_cents,display:r=>money(r.summary?.net_profit_cents),signed:true},
   {label:"ROI",value:r=>r.summary?.roi,display:r=>rate(r.summary?.roi),signed:true},
   {label:"Capital final",value:r=>r.summary?.final_capital_cents,display:r=>money(r.summary?.final_capital_cents)},

@@ -1,5 +1,7 @@
 "use client";
 
+import {SettlementOptions} from "@/components/LabSettlement";
+
 import MobileFilters from "@/components/MobileFilters";
 
 import {useState} from "react";
@@ -10,7 +12,7 @@ import {MARKET_DISPLAY_NAMES, type Competition} from "@/types";
 
 export type StrategyFilters = {
   band?: string; competition?: string; cohort?: string; period?: string; round_number?: string;
-  scope?: string; market?: string; strategy?: string; date_from?: string; date_to?: string;
+  scope?: string; settlement_mode?: string; market?: string; strategy?: string; date_from?: string; date_to?: string;
   tab?: string; focus?: string;
 };
 const route = "/opportunity-performance/strategies";
@@ -25,6 +27,7 @@ export default function Filters({filters, competitions, strategies, band, bands}
   const [scope, setScope] = useState<CompetitionScope>(filters.scope === "experimental" || filters.scope === "all" ? filters.scope : "primary");
   const [period, setPeriod] = useState(filters.period ?? "season");
   const [competition, setCompetition] = useState(filters.competition ?? "");
+  const experimental = scope === "experimental" || competitions.some(c => c.code === competition && c.competition_scope === "experimental");
   const available = competitions.filter(c => inCompetitionScope(c, scope));
   const options = (values: Record<string, string>) => Object.entries(values).map(([key, name]) => <option key={key} value={key}>{name}</option>);
   return <MobileFilters><form action={route} className={filters.tab === "ranking" ? "lab-filters lab-ranking-filters" : "lab-filters"} aria-label="Filtros del Laboratorio">
@@ -44,6 +47,9 @@ export default function Filters({filters, competitions, strategies, band, bands}
         {scope !== "experimental" && <option value="continental_champions">Champions UEFA y AFC Elite</option>}
         {available.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
       </select></label>
+      {experimental && <label className="lab-field"><span className="sr-only">Liquidación experimental</span>
+        <select name="settlement_mode" defaultValue={filters.settlement_mode ?? "auto"}><SettlementOptions/></select>
+      </label>}
       <label className="lab-field"><span className="sr-only">Mercado</span><ChartNoAxesColumn aria-hidden/><select name="market" defaultValue={filters.market ?? ""}>
         <option value="">Todos los mercados</option><option value="no_corners">Sin córners</option><option value="only_corners">Solo córners</option>
         <optgroup label="Córners por línea">{markets.filter(([key]) => key.startsWith("corners_")).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>

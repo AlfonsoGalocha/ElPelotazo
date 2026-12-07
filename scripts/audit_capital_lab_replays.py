@@ -10,6 +10,8 @@ import sys
 import types
 from resource import RUSAGE_SELF, getrusage
 from time import perf_counter, process_time
+from statistics import median
+from sqlalchemy import event
 
 from sqlalchemy import text
 
@@ -76,14 +78,41 @@ def _equal_intent_spread(tickets):
 
 
 def metrics(replay):
-    stakes = [row["stake_cents"] for row in replay.tickets if row["stake_cents"]]
+    stakes = sorted(row["stake_cents"] for row in replay.tickets if row["stake_cents"])
     result = replay.summary()
     timeline = getattr(replay, "capital_timeline", [])
     peak = max((point["committed_cents"] for point in timeline), default=None)
-    return dict(final=result["final_capital_cents"], profit=result["net_profit_cents"], roi=result["roi"],
+    payout = result.get("early_payout", {})
+    groups = defaultdict(list)
+    for point in timeline:
+        groups[point.get("round")].append(point)
+    exposure = seconds = 0.
+    for series in groups.values():
+        for left, right in zip(series, series[1:]):
+            duration = (datetime.fromisoformat(right["at"].rstrip("Z")) -
+                        datetime.fromisoformat(left["at"].rstrip("Z"))).total_seconds()
+            exposure += duration * left["committed_cents"]
+            seconds += duration
+    limits = Counter(constraint for ticket in replay.tickets
+                     for constraint in (ticket.get("allocation") or {}).get("constraints", []))
+    for ticket in replay.tickets:
+        adaptive = ticket.get("adaptive")
+        if adaptive and adaptive.get("proration_factor", 1) < 1 and adaptive.get("requested_cents", 0):
+            limits["prorrateo CAI"] += 1
+        if adaptive and not adaptive.get("kelly"):
+            limits["sin ventaja CAI"] += 1
+    distribution = {f"p{p}_stake": stakes[(len(stakes)-1)*p//100] if stakes else None
+                    for p in (5, 25, 75, 95)}
+    distribution.update({f"below_{threshold}": sum(stake < threshold for stake in stakes)
+                         for threshold in (10, 50, 100, 200, 500)})
+
+    return dict(payout_hypothetical=payout.get("hypothetical", 0), payout_verified=payout.get("verified", 0),
+                payout_converted=payout.get("converted", 0), payout_insufficient=payout.get("insufficient", 0), final=result["final_capital_cents"], profit=result["net_profit_cents"], roi=result["roi"],
                 drawdown=result["max_drawdown_cents"], peak=peak, committed=result["committed_cents"],
                 min_stake=min(stakes, default=0), max_stake=max(stakes, default=0),
                 mean_stake=round(sum(stakes)/len(stakes), 2) if stakes else 0,
+                median_stake=median(stakes) if stakes else None, mean_exposure_cents=round(exposure/seconds, 2) if seconds else None,
+                constraints=json.dumps(limits, sort_keys=True), **distribution,
                 volume=result["volume_cents"], operations=result["operations"], abstentions=result["abstained"],
                 reduced=sum(bool((row.get("allocation") or {}).get("constraints")) for row in replay.tickets),
                 max_concurrent=_max_concurrent_count(replay.tickets),
@@ -94,14 +123,20 @@ def main():
     parser = ArgumentParser()
     parser.add_argument("--out", required=True)
     parser.add_argument("--before")
+    parser.add_argument("--before-same-settlement", action="store_true")
+    parser.add_argument("--settlement-mode", choices=("auto", "early_payout", "traditional"), default="traditional")
     args = parser.parse_args()
     old = baseline(args.before)
     start, cpu = perf_counter(), process_time()
     counts = Counter()
     seen = set()
     with SessionLocal() as db, open(args.out, "w", newline="") as output:
+        def count_query(*_):
+            counts["sql_queries"] += 1
+
+        event.listen(db.connection(), "before_cursor_execute", count_query)
         db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-        inputs = lab.HistoricalInputs(db)
+        inputs = lab.HistoricalInputs(db, settlement_mode=args.settlement_mode)
         configs = _catalog(db)
         ledgers = db.query(CapitalLabLedger, CapitalMethodConfig).join(
             CapitalMethodConfig, CapitalMethodConfig.id == CapitalLabLedger.method_config_id
@@ -143,7 +178,7 @@ def main():
             mode = "cumulative" if config.method == "cai" else mode
             config_params = config.params
             if config.name == lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME:
-                pairs = [(pick["price"], pick["outcome"]) for _, pick in raw
+                pairs = [(pick["price"], lab.lab_settlement.economic_outcome(pick)) for _, pick in raw
                          if pick["outcome"] in ("won", "lost", "void")]
                 config_params = {"fraction": capital_math.optimize_fraction(pairs).fraction or 0.}
             selected = raw if config.method != "cai" else [(row, lab._adaptive_prediction(row, pick, inputs.predictions))
@@ -156,7 +191,10 @@ def main():
                 result = lab._replay(inputs, selected, len(selected), config.method, config_params, capital, mode, timing)
                 if old:
                     baseline_timing = old._observed_history_times(db, selected, evidence=evidence)
-                    previous = old._replay(inputs, selected, len(selected), config.method, config_params,
+                    old_params = ({"fraction": capital_math.optimize_fraction([
+                        (p["price"], p["outcome"]) for _, p in raw if p["outcome"] in ("won", "lost", "void")
+                    ]).fraction or 0.} if config.name == lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME and not args.before_same_settlement else config_params)
+                    previous = old._replay(inputs, selected, len(selected), config.method, old_params,
                                            capital, mode, baseline_timing)
                     prior = metrics(previous)
                 else:
@@ -184,7 +222,7 @@ def main():
             counts["stored_ledgers"] += context.startswith("ledger:")
             seen.update((row["match_id"], pick["market"]) for row, pick in selected)
             row = dict(context=context, strategy=strategy, band=band, cohort=cohort, method=config.name,
-                       mode=mode, capital=capital, selections=len(selected), observed_clock=len(timing.observed),
+                       mode=mode, settlement_mode=args.settlement_mode, capital=capital, selections=len(selected), observed_clock=len(timing.observed),
                        reconciled=not invalid, **current, **{f"before_{k}": value for k, value in prior.items()})
             if writer is None:
                 writer = csv.DictWriter(output, fieldnames=row)

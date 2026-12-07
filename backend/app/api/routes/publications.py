@@ -277,6 +277,7 @@ def bot_bankroll_simulations():
 
 @router.get("/strategies")
 def strategies(
+    settlement_mode: Literal["auto", "early_payout"] = "auto",
     band: str = "principal", competition: str | None = None,
     scope: str = Query("primary", pattern="^(primary|experimental|all)$"),
     cohort: str = Query("all", pattern="^(all|baseline|prospective)$"),
@@ -315,12 +316,12 @@ def strategies(
                  "kickoff_until": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
                  if history_preview else None} if view else None
     if view == "ranking":
-        return strategy_report(db, scope="all", cohort=cohort, period=period, round_number=round_number,
-                               date_from=date_from, date_to=date_to, dashboard=dashboard)
+        return strategy_report(db, scope=scope, competition=competition, cohort=cohort, period=period, round_number=round_number,
+                               date_from=date_from, date_to=date_to, dashboard=dashboard, settlement_mode=settlement_mode)
     selected = focus if view in ("results", "markets", "calibration", "export") else strategy
     report = strategy_report(db, band, competition, scope=scope, market=market, strategy=selected,
                              date_from=date_from, date_to=date_to, cohort=cohort, period=period, round_number=round_number,
-                             dashboard=dashboard)
+                             dashboard=dashboard, settlement_mode=settlement_mode if view else "traditional")
     if view == "export":
         from backend.app.services.strategy_dashboard import history_csv
 

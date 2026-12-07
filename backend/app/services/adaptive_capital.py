@@ -138,7 +138,7 @@ def _posterior(candidate, history, at):
     return p, robust, sigma, total
 
 
-def allocate(params, ledger, candidates, observations, pending, at):
+def allocate(params, ledger, candidates, observations, pending, at, *, historical_revision=False):
     """Allocate one known batch. Pending contains (opportunity, stake) pairs."""
     index = profile_index(params)
     version = engine_version(params)
@@ -176,6 +176,9 @@ def allocate(params, ledger, candidates, observations, pending, at):
             window = history[-n:]
             count = len(window)
             calibration = sum(row.won - row.opportunity.probability for row in window) / (20 + count)
+            if historical_revision and count == len(tail) and window == tail:
+                # The exact same residual and denominator already enter deterioration.
+                calibration = 0.
             roi = recent[n]["roi"] or 0.
             aggregate_drag += (max(0., -calibration) + .25 * max(0., -roi) * count / (20 + count)) / len(WINDOWS)
         aggregate_drag += .10 * max(0., -historical_roi) * len(history) / (24 + len(history))
@@ -197,11 +200,18 @@ def allocate(params, ledger, candidates, observations, pending, at):
     audit = {}
     objective = params.get("objective", "robust")
     groups = {}
-    for candidate in sorted(candidates, key=lambda x: x.match_id):
-        p, robust, sigma, weight = _posterior(candidate, history, at)
+    posteriors = {candidate.match_id: _posterior(candidate, history, at) for candidate in candidates}
+    fractions = {}
+    for candidate in candidates:
+        p, robust, _, _ = posteriors[candidate.match_id]
         effective = p if objective == "log" else robust
-        kelly = max(0., (effective * candidate.price - 1) / (candidate.price - 1))
-        overlap = sum(other.group == candidate.group for other in candidates) - 1
+        fractions[candidate.match_id] = max(0., (effective * candidate.price - 1) / (candidate.price - 1))
+    for candidate in sorted(candidates, key=lambda x: x.match_id):
+        p, robust, sigma, weight = posteriors[candidate.match_id]
+        kelly = fractions[candidate.match_id]
+        overlap = sum(other.group == candidate.group and
+                      (not historical_revision or fractions[other.match_id] > 0)
+                      for other in candidates if other.match_id != candidate.match_id)
         pending_group = sum(stake for other, stake in pending if other.group == candidate.group)
         penalty = 1 + .20 * overlap + 2 * pending_group / max(1, equity)
         desired[candidate.match_id] = equity * min(individual, multiplier * kelly) * throttle / penalty
@@ -212,6 +222,10 @@ def allocate(params, ledger, candidates, observations, pending, at):
             evidence_weight=weight, history=performance, recent=recent, deterioration=deterioration,
             throttle=throttle, drawdown=drawdown, historical_drawdown=historical_drawdown,
             kelly=kelly, correlation_penalty=penalty,
+            overlap_count=overlap, pending_group_cents=pending_group,
+            theoretical_uncapped_cents=equity * multiplier * kelly,
+            individual_cap_cents=equity * individual,
+            sizing_revision="cai-replay-1" if historical_revision else "legacy",
             available_cents=ledger.available_cents, committed_cents=ledger.committed_cents,
             protected_reserve_cents=ledger.protected_reserve_cents, cash_buffer_cents=cash_buffer,
             equity_cents=equity, initial_capital_cents=initial, realized_net_cents=realized,
@@ -235,13 +249,16 @@ def allocate(params, ledger, candidates, observations, pending, at):
                     desired[key] *= factor
     total = sum(desired.values())
     scale = min(1., budget / total) if total else 0.
+    proration = scale
     if objective == "tail" and scale:
         scale *= _tail_scale(candidates, desired, audit, pending, equity, scale)
     allocations = {key: math.floor(amount * scale) for key, amount in desired.items()}
     batch_stake = sum(allocations.values())
     for key, stake in allocations.items():
         audit[key].update(stake_cents=stake, requested_cents=theoretical[key], fraction=stake / max(1, equity),
-                          batch_stake_cents=batch_stake, simultaneous_worst_loss_cents=ledger.committed_cents + batch_stake)
+                          batch_stake_cents=batch_stake, simultaneous_worst_loss_cents=ledger.committed_cents + batch_stake,
+                          proration_factor=proration, final_scale=scale, pre_round_cents=desired[key] * scale,
+                          theoretical_cents=theoretical[key], pre_proration_cents=desired[key])
     return allocations, audit
 
 
