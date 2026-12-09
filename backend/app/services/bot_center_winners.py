@@ -21,7 +21,7 @@ from backend.app.services import bot_center_supervisor as supervisor, capital_qu
 
 PERIODS = ("weekend", "week", "last_week", "historical")
 SORTS = ("general", "profit", "efficiency", "defensive", "risk", "strategy")
-DEFAULT_WEIGHTS = dict(growth=30, efficiency=20, protection=25, robustness=15, consistency=10)
+DEFAULT_WEIGHTS = dict(profit=15, growth=20, efficiency=10, protection=35, robustness=15, consistency=5)
 CLOSE_SCORE = 0.25
 CORRELATED = .98
 COMPONENTS = tuple(DEFAULT_WEIGHTS)
@@ -52,16 +52,17 @@ def iso(date):
 
 def periods(now, first=None):
     local = now.replace(tzinfo=timezone.utc).astimezone(metrics.MADRID).date()
-    monday = local - timedelta(days=local.weekday())
+    tuesday = local - timedelta(days=(local.weekday() - 1) % 7)
 
     def midnight(day):
         return datetime.combine(day, time(), metrics.MADRID).astimezone(timezone.utc).replace(tzinfo=None)
 
-    start = midnight(monday)
+    close = midnight(tuesday)
+    week = midnight(tuesday - timedelta(days=7)), close
     return {
-        "weekend": (midnight(monday - timedelta(days=3)), start),
-        "week": (start, now),
-        "last_week": (midnight(monday - timedelta(days=7)), start),
+        "weekend": (midnight(tuesday - timedelta(days=4)), close),
+        "week": week,
+        "last_week": week,  # Existing bookmarked URL for the same completed cycle.
         "historical": (first, now),
     }
 
@@ -176,7 +177,7 @@ def _observed_stats(observations, cache):
 
 
 def _period_row(name, window, now, bot, ledger, rows, events, by_operation, configs, configurations,
-                status, arena, bootstrap, policy, stats):
+                status, arena, bootstrap, policy, stats, *, reconstructed=False):
     start, end = window
     if start is None or end <= start or ledger.created_at >= end:
         return None
@@ -190,6 +191,10 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
     book = _book(ledger.initial_capital_cents, ledger.protected_reserve_cents, ledger.created_at, events, start, end)
     opening = book["opening_cents"]
     profit = sum(r.profit_cents for r in cohort)
+    late_profit = sum(r.profit_cents for r in cohort if r.settled_at >= end)
+    carry_profit = sum(r.profit_cents for r in rows if r.settled_at is not None
+                       and start <= r.settled_at < end and not start <= r.kickoff_utc < end)
+    book_delta = book["closing_cents"] - opening
     curve, sample, quality, z = _observed_stats(observations, stats)
     days = defaultdict(int)
     for r in cohort:
@@ -199,18 +204,23 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
     exposure = book["peak_exposure"]
     roi = curve["roi"]
     growth = capital_quality.growth_score(opening, max(0, opening+profit), days.values())[1] if opening > 0 else None
-    protection = 100 * (1 - (min(1., pct(curve["max_drawdown_cents"]) or 0.)
-                            + min(1., pct(curve["current_drawdown_cents"]) or 0.) + min(1., exposure)) / 3) if observations and opening > 0 else None
+    risk = (.35 * min(1., pct(curve["max_drawdown_cents"]) or 0.)
+            + .15 * min(1., pct(curve["current_drawdown_cents"]) or 0.) + .50 * min(1., exposure))
+    protection = 100 * (1-risk) if observations and opening > 0 else None
     robustness = capital_quality.growth_score(opening, max(0, opening+profit-day_best), days.values())[1] if opening > 0 and len(days)>1 else None
     stability = 1/(1+(pct(curve["max_drawdown_cents"]) or 0.)) if opening > 0 and observations else None
     state, validated = _report_status(status, now)
     data = dict(id=bot.id, name=cfg.name, bot_status=bot.status, strategy=cfg.strategy, method=cfg.capital_method,
-                stake_rule=coliseum.stake_rule(cfg), band=cfg.band, market_scope=cfg.market_scope,
+                stake_rule=coliseum.stake_rule(cfg), method_params=cfg.capital_method_params,
+                source="replay" if reconstructed else "observed", band=cfg.band, market_scope=cfg.market_scope,
                 competition_scope=cfg.competition_scope, competition_codes=cfg.competition_codes or [],
                 initial_capital_cents=ledger.initial_capital_cents, config_versions=len(versions),
                 coverage_start=iso(max(start,ledger.created_at)), first_match=iso(min(r.kickoff_utc for r in cohort)),
                 last_match=iso(max(r.kickoff_utc for r in cohort)), last_settled=iso(cohort[-1].settled_at),
                 profit_cents=profit, attributed_final_cents=opening+profit, growth=pct(profit), roi=roi,
+                book_profit_cents=book_delta, book_growth=pct(book_delta), late_profit_cents=late_profit,
+                carry_profit_cents=carry_profit, reconciliation_cents=book_delta-profit+late_profit-carry_profit,
+                volume_cents=sum(o.stake for o in observations),
                 wins=curve["wins"], losses=len(observations)-curve["wins"], voids=len(cohort)-len(observations),
                 settled=len(cohort), hit_rate=curve["accuracy"], max_drawdown_cents=curve["max_drawdown_cents"],
                 max_drawdown=pct(curve["max_drawdown_cents"]), current_drawdown=pct(curve["current_drawdown_cents"]),
@@ -219,12 +229,13 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
                 best_day_profit_cents=day_best, without_best_day_cents=profit-day_best, **quality,
                 z_full=z, supervisor_state=state,
                 supervisor_validated=validated, supervisor_at=iso(status.run_at) if status else None,
-                confidence="validated" if validated else "observation" if sample["distinct_matches"] >= supervisor.MIN_OBSERVATION_N
+                confidence="simulated" if reconstructed else "validated" if validated else "observation" if sample["distinct_matches"] >= supervisor.MIN_OBSERVATION_N
                 else "provisional" if observations else "observed",
                 risk_category=coliseum.category(book["mean_exposure"], coliseum.progression(cfg), policy),
                 estimated_risk=_stored_risk(name, observations, end, cfg, versions, arena, bootstrap),
                 late_settlements=sum(r.settled_at >= end for r in cohort), **book)
-    components = dict(growth=growth, efficiency=50+50*tanh(roi) if roi is not None else None,
+    profit_component = 50+50*tanh(5*profit/max(opening,ledger.initial_capital_cents)) if opening > 0 else None
+    components = dict(profit=profit_component,growth=growth, efficiency=50+50*tanh(roi) if roi is not None else None,
                       protection=protection, robustness=robustness,
                       consistency=100*curve["consistency"] if curve["consistency"] is not None and len(days)>1 else None)
     if not observations:
@@ -288,11 +299,13 @@ def _build(db, now):
         events = sorted(_events(rows))
         observed = [r for r in rows if r.settlement_status in ("won","lost")]
         by_operation = {r.id:o for r,o in zip(observed,_observations(observed))}
-        for name, window in windows.items():
+        for name in ("weekend","week","historical"):
+            window = windows[name]
             value = _period_row(name, window, now, bot, ledger, rows, events, by_operation, configs, configurations,
                                 status, arena, bootstraps[bot.id], policy, stats)
             if value is not None:
                 result[name].append(value)
+    result["last_week"] = result["week"]
     return windows, result
 
 
@@ -308,14 +321,26 @@ def _snapshot(db, now):
         return _cached[1:], False
 
 
-def _score(row, weights):
+def score_breakdown(row, weights):
     coverage = sum(weights[k] for k, v in row["components"].items() if v is not None)
     if not coverage:
-        return None
-    adjusted = sum(weights[k]*v for k, v in row["components"].items() if v is not None) / coverage
+        return None, {}
     n = row["matches"]
     strength = n / (n + supervisor.MIN_OBSERVATION_N)
-    return round(50 + strength * (adjusted-50), 2)
+    participation = min(1., row["volume_cents"] / max(1, row["opening_cents"]))
+    contributions = {}
+    for key, value in row["components"].items():
+        if value is None:
+            continue
+        signal = value - (100 if key == "protection" else 50)
+        if key in ("efficiency", "consistency") and signal > 0:
+            signal *= participation if row["profit_cents"] > 0 else 0
+        contributions[key] = signal * weights[key] / coverage * strength
+    return round(max(0., min(100., 50 + sum(contributions.values()))), 2), contributions
+
+
+def _score(row, weights):
+    return score_breakdown(row, weights)[0]
 
 
 def _sort_value(row, mode):
@@ -366,7 +391,8 @@ def _public(row):
 
 
 def _ranking(rows, mode, weights, group, *, similarities=True):
-    scored = [dict(r, score=_score(r,weights)) for r in rows]
+    scored = [dict(r, score=value, score_contributions=detail) for r in rows
+              for value, detail in [score_breakdown(r,weights)]]
     values = [(_sort_value(r,mode),r) for r in scored]
     values.sort(key=lambda t:(t[0] is None, -(t[0] or 0), -t[1]["matches"], t[1]["id"]))
     equivalent = _equivalents([r for _,r in values],group)
@@ -401,11 +427,18 @@ def _ranking(rows, mode, weights, group, *, similarities=True):
 
 
 def report(db, *, period=None, mode="general", strategy=None, category=None, page=1, size=25,
-           group=True, weights=None, now=None):
+           group=True, weights=None, source="observed", now=None):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     weights = weights or DEFAULT_WEIGHTS
-    (computed, windows, rows, settlement), cached = _snapshot(db,now)
-    selected = (period,) if period else ("weekend","week","historical")
+    coverage = None
+    if source=="replay":
+        from backend.app.services import bot_center_winners_replay
+        (computed,windows,rows,coverage), cached = bot_center_winners_replay.snapshot(db,now)
+        settlement = None
+        selected = ("historical",)
+    else:
+        (computed, windows, rows, settlement), cached = _snapshot(db,now)
+        selected = (period,) if period else ("weekend","week","historical")
     periods_data = {}
     for name in selected:
         all_rows = rows[name]
@@ -429,4 +462,4 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
                                   total=total,page=page_number,page_size=size,
                                   rows=ranking[(page_number-1)*size:page_number*size])
     return dict(computed_at=iso(computed), last_settlement_at=iso(settlement), update_status="cached" if cached else "updated",
-                weights=weights, periods=periods_data, categories=list(coliseum.CATEGORIES))
+                weights=weights, periods=periods_data, categories=list(coliseum.CATEGORIES), source=source, coverage=coverage)

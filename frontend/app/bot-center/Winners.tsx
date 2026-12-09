@@ -5,19 +5,19 @@ import {BAND_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, STRATEGY_LABELS, type Q
 import WinnersRefresh from "./WinnersRefresh";
 import "./winners.css";
 
-const periods = {weekend:"Último fin de semana",week:"Esta semana",last_week:"Última semana completa",historical:"Histórico"};
+const periods = {weekend:"Último fin de semana",week:"Última semana",last_week:"Última semana",historical:"Histórico"};
 const modes = {general:"General ajustada al riesgo",profit:"Mayor beneficio observado",efficiency:"Eficiencia del capital · ROI",
   defensive:"Comportamiento defensivo",risk:"Por categoría de riesgo",strategy:"Por estrategia predictiva"};
 const categories = {legionarios:"Legionarios",gladiadores:"Gladiadores",campeones:"Campeones",kamikazes:"Kamikazes"};
-const confidence = {observed:"Solo liquidaciones anuladas",provisional:"Muestra provisional",
+const confidence = {simulated:"Simulación histórica",observed:"Solo liquidaciones anuladas",provisional:"Muestra provisional",
   observation:"Candidato en observación",validated:"Bot validado por el Supervisor"};
 const scopes:Record<string,string> = {main:"Principales",experimental:"Experimentales",all:"Todas las competiciones",individual:"Competiciones seleccionadas"};
-const components:Record<string,string> = {growth:"Crecimiento",efficiency:"Eficiencia",protection:"Protección",robustness:"Robustez",consistency:"Consistencia"};
+const components:Record<string,string> = {profit:"Beneficio relativo",growth:"Crecimiento",efficiency:"Eficiencia",protection:"Protección",robustness:"Robustez",consistency:"Consistencia"};
 type PeriodName = keyof typeof periods;
 type Mode = keyof typeof modes;
 type Member = {id:number;name:string;correlation?:number};
 type Bot = Member & {
-  strategy:string;method:string;stake_rule:string;band:string;market_scope:string;competition_scope:string;competition_codes:string[];
+  strategy:string;method:string;method_params:Record<string,number|string>;stake_rule:string;band:string;market_scope:string;competition_scope:string;competition_codes:string[];
   config_versions:number;initial_capital_cents:number;opening_cents:number;closing_cents:number;profit_cents:number;
   attributed_final_cents:number;pending_opening_cents:number;pending_closing_cents:number;reserve_cents:number;cash_closing_cents:number;
   carried_open_count:number;open_count:number;coverage_start:string;last_match:string;first_match:string;last_settled:string;late_settlements:number;
@@ -27,14 +27,18 @@ type Bot = Member & {
   best_day_profit_cents:number;matches:number;days:number;score:number|null;confidence:keyof typeof confidence;
   risk_category:keyof typeof categories; supervisor_state:string|null;supervisor_at:string|null;z_full:number|null;
   equivalent_count:number;equivalent_bots:Member[];configuration_peers:Member[];correlated_bots:Member[];position:number;tied:boolean;near:boolean;
-  components:Record<string,number|null>;
+  components:Record<string,number|null>; score_contributions:Record<string,number>;
+  source:"observed"|"replay";replay_config_id?:number;replay_config_version?:number;
+  book_profit_cents:number;book_growth:number|null;late_profit_cents:number;carry_profit_cents:number;reconciliation_cents:number;
   estimated_risk:null|{loss_probability:number|null;ruin_probability:number|null;heavy_drawdown_probability:number|null;
     arena_at:string|null;bootstrap_at:string|null};
 };
 type Period = {start:string|null;end:string;bots:number;settlements:number;winner:Bot|null;category_leaders:Partial<Record<keyof typeof categories,Bot>>;
   strategy_leaders:Record<string,Bot>;total:number;page:number;page_size:number;rows:Bot[]};
 type Report = {computed_at:string;last_settlement_at:string|null;update_status:string;weights:Record<string,number>;
-  periods:Partial<Record<PeriodName,Period>>};
+  periods:Partial<Record<PeriodName,Period>>;
+  coverage?:{archive_start:string|null;reconstruction_start:string|null;archive_captures:number;configurations_considered:number;
+    engine:string;excluded:Record<string,number>} };
 
 const money = new Intl.NumberFormat("es-ES",{style:"currency",currency:"EUR"});
 const num = new Intl.NumberFormat("es-ES");
@@ -56,7 +60,7 @@ function rankingUrl(period:PeriodName, query:Query={}) {
 }
 
 function PeriodRange({data,period}:{data:Period;period:PeriodName}) {
-  const end=period==="weekend" || period==="last_week" ? new Date(Date.parse(data.end)-60000).toISOString() : data.end;
+  const end=period!=="historical" ? new Date(Date.parse(data.end)-60000).toISOString() : data.end;
   return <p className="win-range">{date(data.start)} → {date(end)}</p>;
 }
 
@@ -83,13 +87,34 @@ function Groups({bot}:{bot:Bot}) {
   </details>;
 }
 
+function shortMethod(bot:Bot) {
+  const params=bot.method_params;
+  if (bot.method==="percent") return `Proporcional ${percent(Number(params.fraction))}`;
+  if (bot.method==="fixed") return `Fijo ${eur(Number(params.stake_cents))}`;
+  if (bot.method==="kelly") return params.profile==="prudente" ? "Kelly prudente" : "Kelly moderado";
+  if (bot.method==="cai") {
+    const policy=typeof params.policy==="string" ? params.policy : ["prudente","equilibrada","intensiva"][Number(params.profile)];
+    return policy ? `CAI ${policy}` : "CAI";
+  }
+  return METHOD_LABELS[bot.method] ?? bot.method;
+}
+
 function Contract({bot}:{bot:Bot}) {
-  return <p className="win-contract">{STRATEGY_LABELS[bot.strategy] ?? bot.strategy} · {METHOD_LABELS[bot.method] ?? bot.method}
-    {" · "}{BAND_LABELS[bot.band] ?? bot.band} · {marketLabel(bot.market_scope)}<br/>
-    {scopes[bot.competition_scope] ?? bot.competition_scope}
+  const band=bot.band==="principal" ? "1,35–1,90" : bot.band.replaceAll(".",",").replace("-","–");
+  return <p className="win-contract">Cuotas {band} · {marketLabel(bot.market_scope)} · {scopes[bot.competition_scope] ?? bot.competition_scope}
     {!!bot.competition_codes.length && ` · ${bot.competition_codes.join(", ")}`}
+    {bot.replay_config_version && ` · Configuración v${bot.replay_config_version}`}
     {bot.config_versions > 1 && ` · ${bot.config_versions} versiones en el periodo · se muestra la última liquidada`}
   </p>;
+}
+
+function ScoreBreakdown({bot}:{bot:Bot}) {
+  return <details className="win-row-coverage"><summary>Desglose</summary><dl>
+    {Object.entries(bot.components).map(([key,value])=><div key={key}>
+      <dt>{components[key]}</dt><dd>{score(value)} / 100 · {(bot.score_contributions[key] ?? 0)>0 && "+"}
+        {bot.score_contributions[key]===undefined ? "—" : score(bot.score_contributions[key])} puntos</dd>
+    </div>)}
+  </dl></details>;
 }
 
 function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
@@ -97,6 +122,7 @@ function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
   const Icon=period==="historical" ? Crown : period==="week" || period==="last_week" ? Medal : Trophy;
   const driver=bot && Object.entries(bot.components).filter(([,v])=>v!==null).sort((a,b)=>(b[1]??0)-(a[1]??0))[0];
   const explanations:Record<string,string> = {
+    profit:`Beneficio de ${eur(bot?.profit_cents ?? 0)} sobre su banca de referencia`,
     growth:`Crecimiento atribuido de ${percent(bot?.growth ?? null)}`,
     efficiency:`ROI de ${percent(bot?.roi ?? null)} sobre el volumen liquidado`,
     protection:`Caída máxima del ${percent(bot?.max_drawdown ?? null)} y exposición máxima del ${percent(bot?.peak_exposure ?? null)}`,
@@ -106,12 +132,15 @@ function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
   return <article className="win-card" data-period={period}>
     <div className="win-card-title"><Icon size={22} aria-hidden/><h2>{periods[period]}</h2></div>
     <PeriodRange data={data} period={period}/>
+    {period==="historical" && <p className="win-range">{bot?.source==="replay" ? "Simulación reconstruida" : "Seguimiento observado"}</p>}
     {bot ? <>
       <div className="win-tags">
-        <span>{bot.tied ? "Liderazgo compartido" : bot.confidence==="provisional" ? "Líder provisional" : "Líder actual"}</span>
+        <span>{bot.tied ? "Liderazgo compartido" : bot.confidence==="simulated" ? "Líder de la simulación" : bot.confidence==="provisional" ? "Líder provisional" : "Líder actual"}</span>
         <span>{categories[bot.risk_category]}</span>{bot.near && <span>Puntuaciones muy próximas</span>}
       </div>
-      <h3 className="win-name"><BotLink bot={bot}/></h3>
+      <h3 className="win-name"><Link href={`/bot-center/bots/${bot.id}`} prefetch={false}>
+        {bot.strategy==="original" ? "Original" : bot.strategy==="corregida" ? "Corregida" : STRATEGY_LABELS[bot.strategy] ?? bot.strategy}
+        {" · "}{shortMethod(bot)}</Link></h3>
       <Contract bot={bot}/>
       <div className="win-result"><strong className={sign(bot.profit_cents)}>{eur(bot.profit_cents)}</strong><span>Beneficio virtual</span></div>
       <dl className="win-stats">
@@ -144,7 +173,10 @@ function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
           <div><dt>Estabilidad de Arena</dt><dd>{percent(bot.stability)}</dd></div>
           <div><dt>Exposición media temporal</dt><dd>{percent(bot.mean_exposure)}</dd></div>
           <div><dt>Sin la mejor jornada</dt><dd>{eur(bot.without_best_day_cents)}</dd></div>
-          <div><dt>Liquidaciones después del cierre</dt><dd>{bot.late_settlements}</dd></div>
+          <div><dt>Liquidaciones del periodo tras su cierre</dt><dd>{bot.late_settlements} · {eur(bot.late_profit_cents)}</dd></div>
+          <div><dt>Asientos de partidos fuera del periodo</dt><dd>{eur(bot.carry_profit_cents)}</dd></div>
+          <div><dt>Variación por asientos al cierre</dt><dd>{eur(bot.book_profit_cents)} · {percent(bot.book_growth)}</dd></div>
+          <div><dt>Diferencia de conciliación</dt><dd>{eur(bot.reconciliation_cents)}</dd></div>
           <div><dt>Estado del Supervisor</dt><dd>{bot.supervisor_state?.replaceAll("_"," ") ?? "Sin evaluación"} {bot.supervisor_at && `· ${date(bot.supervisor_at)}`}</dd></div>
         </dl>
         <p>Estimaciones materializadas para este historial</p>
@@ -171,6 +203,7 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
     <form className="win-filters" action={`/bot-center#ranking-${period}`} method="get">
       <input type="hidden" name="tab" value="winners"/>
       <input type="hidden" name="winner_period" value={period}/>
+      {query.winner_source && <input type="hidden" name="winner_source" value={query.winner_source}/>}
       {query.winner_weights && <input type="hidden" name="winner_weights" value={query.winner_weights}/>}
       <label>Clasificación<select name="winner_sort" defaultValue={mode}>
         {Object.entries(modes).map(([v,label])=><option key={v} value={v}>{label}</option>)}
@@ -188,7 +221,7 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
     </form>
     {data.rows.length ? <div className="win-table-wrap"><table className="win-table">
       <thead><tr>{labels.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
-      <tbody>{data.rows.map(bot=><tr key={bot.id}>
+      <tbody>{data.rows.map(bot=><tr key={bot.replay_config_id ?? bot.id}>
         <td data-label={labels[0]}>{bot.position}{bot.tied && <small>Empate</small>}{bot.near && <small>Muy próximo</small>}</td>
         <td data-label={labels[1]}><BotLink bot={bot}/><Groups bot={bot}/><small>{categories[bot.risk_category]}</small>
           <details className="win-row-coverage"><summary>Cobertura y banca</summary>
@@ -203,7 +236,7 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
         <td data-label={labels[6]}>{percent(bot.max_drawdown)}</td>
         <td data-label={labels[7]}>{percent(bot.peak_exposure)}</td>
         <td data-label={labels[8]}>{bot.settled}</td>
-        <td data-label={labels[9]}>{score(bot.score)}</td>
+        <td data-label={labels[9]}>{score(bot.score)}<ScoreBreakdown bot={bot}/></td>
         <td data-label={labels[10]}>{confidence[bot.confidence]}</td>
       </tr>)}</tbody>
     </table></div> : <p className="win-empty">No hay liquidaciones para esta selección de filtros.</p>}
@@ -235,12 +268,15 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
 }
 
 export default async function Winners({query}:{query:Query}) {
-  const current=own(periods,query.winner_period) ? query.winner_period : null;
+  const replay=query.winner_source==="replay";
+  const current=replay ? "historical" : own(periods,query.winner_period)
+    ? query.winner_period==="last_week" ? "week" : query.winner_period : null;
   const mode=own(modes,query.winner_sort) ? query.winner_sort : "general";
   const weights=query.winner_weights?.trim();
-  const validWeights=weights && /^\d{1,3}(,\d{1,3}){4}$/.test(weights) && weights.split(",").reduce((total,v)=>total+Number(v),0)===100;
+  const validWeights=weights && /^\d{1,3}(,\d{1,3}){5}$/.test(weights) && weights.split(",").reduce((total,v)=>total+Number(v),0)===100;
   const filters:Query={
     winner_sort:mode,
+    winner_source:replay ? "replay" : undefined,
     winner_strategy:own(STRATEGY_LABELS,query.winner_strategy) ? query.winner_strategy : undefined,
     winner_category:own(categories,query.winner_category) ? query.winner_category : undefined,
     winner_group:query.winner_group==="false" ? "false" : "true",
@@ -251,6 +287,7 @@ export default async function Winners({query}:{query:Query}) {
   const expanded=new URLSearchParams({size:"25",sort:mode,group:filters.winner_group ?? "true",
     page:String(Math.max(1,Number.parseInt(query.winner_page ?? "1",10)||1))});
   if (current) expanded.set("period",current);
+  if (replay) expanded.set("source","replay");
   if (filters.winner_strategy) expanded.set("strategy",filters.winner_strategy);
   if (filters.winner_category) expanded.set("category",filters.winner_category);
   if (validWeights && weights) expanded.set("weights",weights);
@@ -269,18 +306,23 @@ export default async function Winners({query}:{query:Query}) {
       {base.last_settlement_at && <span> · Última liquidación {date(base.last_settlement_at)}</span>}</p>
     </div>
     <div className="win-cards">{primary.map(period=><WinnerCard key={period} period={period} data={base.periods[period]!}/>)}</div>
-    <Link className="win-week-link" href={rankingUrl("last_week",{winner_weights:filters.winner_weights})} prefetch={false}>
-      Consultar la última semana completa
+    <Link className="win-week-link" href={rankingUrl("historical",{winner_source:replay ? undefined : "replay",winner_weights:filters.winner_weights})} prefetch={false}>
+      {replay ? "Consultar seguimiento observado" : "Consultar histórico reconstruido con Capital Lab"}
     </Link>
+    {replay && <section className="win-ranking" aria-label="Simulación histórica">
+      <h2>Simulación histórica reconstruida</h2>
+      <p>Usa capturas prepartido archivadas y liquidaciones con hora verificable. Cada versión se evalúa por separado. Su banca y operaciones son simuladas.</p>
+      {full?.coverage && <p>Archivo prepartido desde {date(full.coverage.archive_start)} · Primera operación financiada reconstruible {date(full.coverage.reconstruction_start)}
+        {" · "}{full.coverage.configurations_considered} configuraciones examinadas · {full.coverage.engine}</p>}
+      {expandedPeriod && <div className="win-last-week"><WinnerCard period="historical" data={expandedPeriod}/></div>}
+    </section>}
     {!!current && !expandedPeriod && <p className="win-empty" role="status">No se pudo cargar la clasificación ampliada.</p>}
-    {current && expandedPeriod && <>{current==="last_week" && mode==="general" && !filters.winner_strategy && !filters.winner_category &&
-      <div className="win-last-week"><WinnerCard period="last_week" data={expandedPeriod}/></div>}
-      <Ranking key={current} period={current} data={expandedPeriod} full query={filters} mode={mode}/></>}
+    {current && expandedPeriod && <Ranking key={`${current}-${replay}`} period={current} data={expandedPeriod} full query={filters} mode={mode}/>}
     {primary.filter(period=>period!==current || !expandedPeriod).map(period=>
       <Ranking key={period} period={period} data={base.periods[period]!} full={false} mode="general"
                query={{winner_weights:filters.winner_weights}}/>)}
     <details className="win-how"><summary>Cómo se calcula el ranking</summary>
-      <p>La posición general combina crecimiento sobre la banca de inicio, ROI sobre volumen liquidado, protección frente a caídas y saldo abierto, beneficio sin la mejor jornada y consistencia. Las métricas se llevan a una escala de 0 a 100 y los pesos disponibles se renormalizan.</p>
+      <p>La posición general combina beneficio relativo, crecimiento sobre la banca de inicio, ROI sobre volumen liquidado, protección frente a caídas y saldo abierto, beneficio sin la mejor jornada y consistencia. Las métricas se llevan a una escala de 0 a 100. La protección solo resta puntos por riesgo. Un volumen pequeño reduce los aportes positivos de ROI y consistencia. El Top 10 desglosa las contribuciones de cada componente.</p>
       <p>El resultado se acerca a 50 con muestras pequeñas: la fracción observada es partidos distintos / (partidos distintos + 50). Con una liquidación válida ya hay clasificación descriptiva. El estado de validación procede del informe del Supervisor.</p>
       <p>La clasificación por beneficio absoluto muestra «Cobertura y banca» para comparar capital, antigüedad y universo. El beneficio sigue la fecha del partido y usa las liquidaciones registradas a la hora de actualización. El patrimonio al cierre sigue el reloj de caja. Una liquidación tardía puede hacer que ambas cifras difieran. El riesgo se mide sobre la exposición del periodo y las caídas de su resultado atribuido.</p>
       <p>La puntuación redondeada determina el empate. El número de partidos y el ID ordenan su presentación. Una diferencia de hasta 0,25 puntos se marca como próxima. La cercanía es descriptiva. La categoría aplica las reglas de exposición media del Coliseo.</p>
@@ -288,7 +330,7 @@ export default async function Winners({query}:{query:Query}) {
       <form className="win-filters" action="/bot-center" method="get">
         <input type="hidden" name="tab" value="winners"/>
         <label>Pesos separados por comas<input name="winner_weights" inputMode="text" defaultValue={Object.values(base.weights).join(",")}
-          pattern="[0-9]+(,[0-9]+){4}" aria-describedby="winner-weights-help"/></label>
+          pattern="[0-9]+(,[0-9]+){5}" aria-describedby="winner-weights-help"/></label>
         <button type="submit">Actualizar pesos</button>
       </form>
       <small id="winner-weights-help">{Object.entries(base.weights).map(([key,value])=>`${components[key]} ${value} %`).join(" · ")}. Total requerido 100.</small>

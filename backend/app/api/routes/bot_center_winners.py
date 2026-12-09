@@ -13,6 +13,7 @@ router = APIRouter(prefix="/bot-center", tags=["bot-center"])
 @router.get("/winners")
 def report(
     period: Literal["weekend", "week", "last_week", "historical"] | None = None,
+    source: Literal["observed", "replay"] = "observed",
     sort: Literal["general", "profit", "efficiency", "defensive", "risk", "strategy"] = "general",
     strategy: str | None = None,
     category: str | None = None,
@@ -24,6 +25,8 @@ def report(
 ):
     if (strategy and strategy not in strategy_shadow.WEIGHTS) or (category and category not in coliseum.CATEGORIES):
         raise HTTPException(422, "Filtro desconocido")
+    if source == "replay" and period not in (None, "historical"):
+        raise HTTPException(422, "La reconstrucción se presenta en el histórico")
     custom = None
     if weights is not None:
         try:
@@ -31,7 +34,7 @@ def report(
             if len(values) != len(winners.COMPONENTS) or min(values) < 0 or sum(values) != 100:
                 raise ValueError
         except ValueError as exc:
-            raise HTTPException(422, "Indica cinco pesos enteros no negativos que sumen 100") from exc
+            raise HTTPException(422, "Indica seis pesos enteros no negativos que sumen 100") from exc
         custom = dict(zip(winners.COMPONENTS, values))
     return winners.report(db, period=period, mode=sort, strategy=strategy, category=category, page=page,
-                          size=size, group=group, weights=custom)
+                          size=size, group=group, weights=custom, source=source)

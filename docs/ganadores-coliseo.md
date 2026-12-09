@@ -1,44 +1,55 @@
 # Ganadores del Coliseo
 
-Entrada local en `/bot-center`. Los accesos previos a Arena, Supervisor, Senado, Centro de Conclusiones, Coliseo y las herramientas de catálogo permanecen accesibles. El servicio `GET /bot-center/winners` presenta resultados virtuales de liquidaciones y decisiones persistidas del Centro de Bots.
+Entrada en `/bot-center`. El ranking observado consulta decisiones y liquidaciones persistidas del Centro de Bots. El histórico reconstruido se consulta aparte con `source=replay` y muestra exclusivamente una simulación con el motor de Capital Lab. Ambos resultados conservan su propio universo y cobertura.
 
-## Periodos y patrimonio
+## Periodos y conciliación
 
-| Periodo | Ventana de inicio del partido en Europe/Madrid |
+| Periodo | Intervalo de inicio del partido en Europe/Madrid |
 |---|---|
-| Último fin de semana | Desde las 00:00 del viernes hasta las 00:00 del lunes siguiente, extremo derecho excluido |
-| Esta semana | Desde las 00:00 del lunes en curso hasta el instante de evaluación |
-| Última semana completa | Entre los dos últimos lunes a las 00:00, extremo derecho excluido |
-| Histórico | Primer partido liquidado válido disponible hasta el instante de evaluación |
+| Último fin de semana | Desde las 00:00 del viernes hasta las 00:00 del martes siguiente |
+| Última semana | Desde las 00:00 del martes hasta las 00:00 del martes siguiente |
+| Histórico | Primera operación liquidada válida de la fuente elegida hasta el instante de evaluación |
 
-El P&L de los partidos se asigna por su fecha de inicio. Se exigen decisiones prospectivas registradas antes de comenzar el partido y liquidaciones disponibles al evaluar. Los nulos figuran en el recuento de liquidaciones y quedan fuera de ROI, acierto y muestra efectiva, igual que en Arena. Las liquidaciones tardías se imputan al periodo de su partido y se cuentan por separado. El estado patrimonial usa el reloj del ledger y se obtiene reconstruyendo únicamente los compromisos y asientos registrados. Por ejemplo, el cierre del fin de semana puede conservar un importe abierto cuyo P&L se conozca el lunes y sí aparezca en el resultado atribuido. Se muestran ambos importes y se puede consultar el efectivo, las operaciones pendientes y la reserva. El ledger actual inicia la reserva en cero y la conserva sin mutaciones durante el seguimiento.
+El fin de semana y la semana terminan en el último martes ya alcanzado. Los intervalos son inclusivos al inicio y exclusivos al cierre. El 9 de diciembre de 2026 corresponden al 4–7 y al 1–7 de diciembre. La URL anterior `period=last_week` sigue resolviendo la última semana futbolística.
 
-El ámbito y método que muestra una fila corresponden a su última operación liquidada en el periodo. Si hubo varias versiones, la ficha indica cuántas. El periodo histórico puede reflejar bots pausados o archivados con seguimiento registrado. El corte excluye abstenciones y operaciones simuladas por replay. No hay un mínimo de partidos para listar liquidaciones válidas.
+Se atribuye el resultado al inicio del partido, con liquidaciones conocidas al evaluar. La banca de cierre cuenta los asientos por la hora en que se registraron. En céntimos:
 
-## Puntuación descriptiva
+```text
+patrimonio de cierre − patrimonio inicial
+  = beneficio atribuido al partido
+  − beneficio de partidos del periodo liquidados después de su cierre
+  + beneficio de partidos fuera del periodo liquidado dentro de él
+```
 
-El Supervisor conserva su árbol científico, sus umbrales de 50/100/300/500, ajustes por huella de selección, puertas de calibración y dependencia, y prueba posterior al hito para Élite. Ganadores muestra su último estado existente con fecha. Solo se llama validado al bot cuyo estado persistido es Élite con contraste fuera de muestra. Ese estado corresponde al seguimiento del Supervisor y no certifica por sí solo el liderazgo del periodo.
+Por tanto, el crecimiento atribuido y el crecimiento de caja al cierre pueden diferir. El detalle muestra ambos, las partidas de conciliación, los compromisos de apertura y cierre y la reserva. Cada liquidación se atribuye a un único partido y entra una sola vez en la curva de caja. El fin de semana está dentro de la semana futbolística, por lo que ambos rankings se presentan como comparaciones independientes.
 
-Ganadores reutiliza `adaptive_capital.performance_curve`, `bot_center_capital_metrics.drawdown_series/effective_sample_size`, `capital_quality.growth_score/observation_quality`, `bot_center_supervisor.edge_z_score` y la política `coliseum.category`. No ejecuta `evaluate_bot` ni un bootstrap. El Supervisor no publica un escalar comparable para ordenar ventanas cortas y universos distintos. La capa de presentación documenta sus pesos y acepta una configuración de cinco enteros no negativos que sumen 100, en URL y desde la pantalla.
+## Procedencia histórica
 
-| Componente | Peso | Normalización de 0 a 100 |
+- **Partidos y liquidaciones generales.** La base contiene partidos terminados desde el 7 de junio de 2008 y registros en `prediction_results` liquidados desde el 29 de septiembre de 2026. Estos conjuntos tienen usos deportivos y de calibración. Por sí solos carecen de la selección congelada, cuota y estado de caja del bot.
+- **Strategy Lab.** La primera captura de `strategy_captures` se escribió el 23 de noviembre de 2026 a las 19:24 de Madrid. Su primer partido empieza ese día a las 20:00. El catálogo fijo de Strategy Lab tiene una colección distinta que comienza el 30 de noviembre. La reconstrucción usa la selección para estrategia, rango y córners de `HistoricalInputs.history` y `_historical_pick`. Consulta el archivo completo, sin filtro de temporada.
+- **Capital Lab.** `capital_lab._replay` calcula importes, lotes, compromisos, frenos y capitalización. Se elige liquidación tradicional para comparar con el resultado deportivo de Bot Center. Se exigen identificadores archivados de predicción y cuota, y que sus fechas de disponibilidad precedan o coincidan con el sello de captura, anterior al partido. Se usa el reloj real archivado que devuelve `_observed_history_times`. Cuando este reloj solo ofrece una estimación, se mantiene el importe pendiente en la reconstrucción y se excluye su P&L de los resultados conocidos.
+- **Bot Center y versiones.** El primer bot se creó el 3 de diciembre a las 10:41 de Madrid. La primera decisión financiada registrada es del 3 de diciembre a las 16:01 para un partido de las 21:00, y la primera liquidación del mismo día a las 23:06. El primer evento etiquetado `active` disponible en el registro parcial de transiciones data del 4 de diciembre a las 14:24. Se conserva la fecha de decisión como evidencia de actividad cuando falta el evento anterior. La vista observada de Ganadores solo leía `BotCenterDecision.sequence_label=real_time` con `BotSettlement`, de ahí su comienzo el 3 de diciembre.
+- **Versiones de método.** Cada configuración archivada se evalúa por separado usando sus parámetros, incluida su versión declarada de CAI cuando existe. La serie reconstruida aplica la versión del código de replay en ejecución a cada configuración. Para una fracción óptima congelada se conserva su embargo temporal. Se excluyen opciones sin equivalente directo en el replay, como políticas personalizadas o reglas de exposición ajenas a Capital Lab. La reconstrucción es contrafactual aunque anteceda a la creación del bot y queda separada de su ledger.
+
+La evidencia disponible son las referencias y los sellos archivados en las capturas. Las filas históricas más antiguas de resultados generales carecen de un archivo suficiente para recrear una operación de ese bot con el mismo rigor. Los asientos observados después de activación siguen siendo la evidencia principal de seguimiento.
+
+## Puntuación ajustada al riesgo
+
+| Componente | Peso predeterminado | Normalización de 0 a 100 |
 |---|---:|---|
-| Crecimiento | 30 | `capital_quality.growth_score` sobre banca de inicio, P&L atribuido y dispersión por fecha local de partido |
-| Eficiencia | 20 | `50 + 50*tanh(ROI)` sobre volumen liquidado |
-| Protección | 25 | `100*(1-media(Dmáx, Dactual, Epico))`. Los drawdowns se dividen por banca de inicio y cada razón se acota superiormente a 1 |
-| Robustez | 15 | El mismo cálculo de crecimiento tras deducir el P&L positivo de la mejor fecha de partido, disponible con más de una fecha |
-| Consistencia | 10 | Fracción de días de liquidación positivos en la curva de Arena, disponible con más de una fecha de partido |
+| Beneficio | 15 | `50 + 50 × tanh(5 × beneficio / max(banca inicial original, banca de inicio del periodo))` |
+| Crecimiento | 20 | Crecimiento logarítmico y dispersión por fecha mediante `capital_quality.growth_score` |
+| ROI | 10 | `50 + 50 × tanh(ROI)` sobre volumen liquidado |
+| Protección | 35 | `100 × (1 − 0,35×DDmáx − 0,15×DDactual − 0,50×exposiciónPico)`. Cocientes acotados a 1 |
+| Robustez | 15 | Crecimiento tras restar el P&L positivo de la mejor fecha de partido |
+| Consistencia | 5 | Fracción de días de liquidación positivos en la curva de Arena |
 
-Se renormalizan los pesos de los componentes disponibles. La puntuación publicada es `50 + n/(n+50) * (media_ponderada - 50)`, redondeada a dos decimales. `n` cuenta partidos distintos, no apuestas ni copias de un bot. El 50 reutiliza el primer umbral observacional del Supervisor como escala de contracción para resultados extremos. Los partidos diferentes pueden seguir correlacionados. Una liquidación da posición provisional y nunca acredita superioridad. Las puntuaciones sin componentes calculables quedan sin posición de liderazgo.
+Cada señal económica se centra en 50. Protección se centra en 100, así que **solo deduce puntos por el riesgo asumido**. Los aportes positivos de ROI y consistencia se multiplican por `min(1, volumen liquidado / banca de apertura)` y requieren beneficio positivo. Con ello, el volumen insignificante y un drawdown pequeño aportan poco o nada, mientras que la exposición alta y la dependencia de un día extraordinario reducen la puntuación. El desglose de cada bot parte de 50 puntos y muestra las contribuciones tras aplicar los pesos y el factor de muestra.
 
-La caída máxima y la actual se calculan sobre la trayectoria del resultado atribuido ordenada por liquidación. El pico y la media de exposición usan compromisos simultáneos reales dentro del intervalo, incluida la exposición heredada. La categoría reutiliza los umbrales y progresiones del Coliseo sobre esa exposición media, ponderada por tiempo en el periodo. La ventana y el denominador temporal pueden diferir del Coliseo acumulado. El rango de pérdida de Arena y el bootstrap materializado de ruina/caída se muestran como estimaciones únicamente para el histórico y cuando su muestra coincide con el seguimiento disponible. No se imputan estimaciones faltantes ni se usan para la comparación global entre cohortes diferentes.
+Los pesos disponibles se renormalizan y la suma se contrae hacia 50 con `partidos distintos / (partidos distintos + 50)`. No hay un mínimo para visualizar una fila. Los porcentajes de confianza y la equivalencia financiera son descriptivos. Se conserva el estado científico emitido por el Supervisor, incluidos sus umbrales, calibración y contraste fuera de muestra. Las estimaciones materializadas de Arena y Supervisor se muestran aparte cuando existe compatibilidad con el histórico observado.
 
-En cada vista, el valor de ordenación se muestra junto a muestra y universo. Beneficio usa céntimos observados, eficiencia usa ROI y defensivo usa el componente de protección. Riesgo y estrategia permiten acotar el universo, con líderes de grupo. Los empates comparten posición. La muestra y el ID solo fijan el orden visual. Se marcan valores próximos a 0,25 puntos o 0,25 puntos porcentuales de ROI. Estas diferencias no constituyen una prueba de indistinguibilidad estadística.
+Los empates comparten posición. Se agrupan operaciones equivalentes por partidos, mercados, cuotas, importes, resultado y P&L, incluyendo pendientes del intervalo. Los bots del grupo siguen accesibles. Se identifican también configuraciones equivalentes con distintas trayectorias y correlaciones de al menos 0,98 sobre un universo común de cinco o más partidos. Banca, mercado, fechas y competiciones se muestran para interpretar las diferencias entre universos. La API y la interfaz aceptan seis pesos enteros no negativos cuya suma sea 100.
 
-Se agrupan trayectorias con los mismos partidos, mercados, cuotas, importes, resultados y P&L, incluyendo pendientes del periodo. El detalle conserva los IDs. Se identifican también configuraciones idénticas con trayectorias distintas y grupos descriptivos por correlación de Pearson del P&L por partido y mercado sobre un universo idéntico, con al menos cinco partidos y `r ≥ 0,98`. La correlación por sí sola no colapsa filas.
+## Operación local
 
-## Actualización y verificación
-
-El scheduler existente escribe las liquidaciones. Ganadores detecta nuevos asientos, nuevas decisiones, cambios de catálogo e informes desde su caché local, sin contactar con fuentes externas. El caché se invalida también en un cambio de semana, y se reconstruye como máximo a los 120 segundos aunque no cambien los datos, para avanzar el límite «hasta ahora». La UI revalida cada 30 segundos mientras está visible y al recuperar foco. La API calcula los universos mediante lecturas en bloque y devuelve la página solicitada. No crea ni actualiza balances, bots, promociones ni resultados.
-
-La prueba `backend/tests/unit/test_bot_center_winners.py` cubre el cambio de semana con horario de verano, el cierre con abiertas, atribución tardía, una sola liquidación, pérdidas, empates, equivalencias, categorías y concordancia con Arena y Supervisor. La verificación de navegador `frontend/scripts/check-winners.mjs` prueba 375, 390, 430 y 1920 píxeles, navegación, filtros y paginación. Usa Chromium con CDP en el puerto 9334 y el frontend local en 3001. Las variables `CDP_ORIGIN`, `APP_ORIGIN` y `SCREENSHOT_DIR` permiten sustituirlos.
+El scheduler existente actualiza los registros que Ganadores lee. La pantalla revalida mientras está visible. La reconstrucción usa un caché separado del ranking observado y se ejecuta al solicitar su pestaña. En ningún caso se escriben bots, balances ni resultados históricos desde este servicio.

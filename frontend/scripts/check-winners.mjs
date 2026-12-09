@@ -78,18 +78,18 @@ try {
     console.log(`${width} px: tres tarjetas, Top 10 y sin desbordamiento`);
   }
   await navigate("/bot-center?tab=winners&winner_period=last_week",
-    "document.querySelector('.win-last-week .win-card[data-period=last_week]')");
-  assert.ok(await inspect("document.querySelector('#ranking-last_week tbody').rows.length <= 25"));
+    "document.querySelector('#ranking-week tbody')");
+  assert.ok(await inspect("document.querySelector('#ranking-week tbody').rows.length <= 25"));
   await inspect(`(() => {
-    const form=document.querySelector('#ranking-last_week form');
+    const form=document.querySelector('#ranking-week form');
     form.elements.winner_sort.value='risk';
     form.elements.winner_category.value='legionarios';
     form.requestSubmit();
     return true;
   })()`);
-  await wait("location.search.includes('winner_category=legionarios') && document.querySelector('#ranking-last_week tbody')");
-  assert.ok(await inspect("document.querySelector('#ranking-last_week .win-pager a[href*=winner_page]').href.includes('winner_category=legionarios')"));
-  const firstBot=await inspect("document.querySelector('#ranking-last_week tbody a[href^=\"/bot-center/bots/\"]').getAttribute('href')");
+  await wait("location.search.includes('winner_category=legionarios') && document.querySelector('#ranking-week tbody')");
+  assert.ok(await inspect("document.querySelector('#ranking-week .win-pager a[href*=winner_page]').href.includes('winner_category=legionarios')"));
+  const firstBot=await inspect("document.querySelector('#ranking-week tbody a[href^=\"/bot-center/bots/\"]').getAttribute('href')");
   await navigate(firstBot,"document.querySelector('h1') && !document.querySelector('.win-cards')");
   console.log("Última semana, filtro de riesgo, enlace paginado y ficha del bot verificados");
 } finally {

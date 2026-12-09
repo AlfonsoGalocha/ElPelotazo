@@ -7,13 +7,18 @@ from backend.app.services.bot_center_engine import capture_bot_center_due, creat
 from backend.tests.unit.test_bot_center import capture_for, decision, make_league, make_match
 
 
-def test_madrid_weekend_uses_dst_and_excludes_current_sunday():
-    before = winners.periods(datetime(2026, 3, 29, 21, 59, 59))
-    after = winners.periods(datetime(2026, 3, 29, 22))
-    assert before["weekend"][1] == datetime(2026, 3, 22, 23)
-    assert after["weekend"] == (datetime(2026, 3, 26, 23), datetime(2026, 3, 29, 22))
-    assert after["last_week"][0] == datetime(2026, 3, 22, 23)
-    assert after["week"][0] == datetime(2026, 3, 29, 22)
+def test_madrid_football_cycle_crosses_dst_month_and_midnight():
+    before = winners.periods(datetime(2026, 3, 30, 21, 59, 59))
+    after = winners.periods(datetime(2026, 3, 30, 22))
+    assert before["weekend"][1] == datetime(2026, 3, 23, 23)
+    assert after["weekend"] == (datetime(2026, 3, 26, 23), datetime(2026, 3, 30, 22))
+    assert after["week"] == after["last_week"] == (datetime(2026, 3, 23, 23), datetime(2026, 3, 30, 22))
+    friday = winners.periods(datetime(2026, 12, 4, 22, 59, 59))
+    saturday = winners.periods(datetime(2026, 12, 4, 23))
+    assert all(friday[key] == saturday[key] for key in ("weekend","week","last_week"))
+    requested = winners.periods(datetime(2026, 12, 9, 10))
+    assert requested["weekend"] == (datetime(2026, 12, 3, 23),datetime(2026, 12, 7, 23))
+    assert requested["week"] == (datetime(2026, 11, 30, 23),datetime(2026, 12, 7, 23))
 
 
 def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monkeypatch):
@@ -23,8 +28,8 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     db = db_session
     friday = datetime(2026, 12, 4, 10)
     sunday_kickoff = datetime(2026, 12, 6, 21)
-    late_result = datetime(2026, 12, 7, 0, 30)
-    monday_kickoff = datetime(2026, 12, 7, 18)
+    late_result = datetime(2026, 12, 8, 0, 30)
+    tuesday_kickoff = datetime(2026, 12, 8, 18)
     league, season = make_league(db)
 
     def enroll(name, initial=30_000):
@@ -59,25 +64,29 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     assert winner["profit_cents"] == 500 and winner["confidence"]=="provisional"
     assert winner["opening_cents"] == winner["closing_cents"]
     assert winner["pending_closing_cents"] == 1000
-    assert result["periods"]["week"]["winner"] is None
+    assert result["periods"]["week"]["winner"]["profit_cents"]==500
+    assert winner["late_profit_cents"]==500 and winner["reconciliation_cents"]==0
     assert winners.report(db, now=evaluated+timedelta(seconds=1))["update_status"]=="cached"
     previous = winners.report(db, period="last_week", now=evaluated)["periods"]["last_week"]
     assert previous["winner"]["profit_cents"]==500
     assert len(weekend["category_leaders"]) >= 2
 
-    second = capture(monday_kickoff)
+    second = capture(tuesday_kickoff)
     second.status, second.home_goals, second.away_goals = "finished", 0, 2
     db.flush()
-    finish = monday_kickoff + timedelta(hours=2)
+    finish = tuesday_kickoff + timedelta(hours=2)
     settle_bot_center_due(db, now=finish)
     refresh_arena_snapshots(db, now=finish, bot_ids=[a,b,small])
     db.add(SupervisorReport(run_at=finish, scope=f"bot:{a}", report_type="state_classification",
                             payload={"state":"en_observacion","n":2}, created_at=finish))
     db.flush()
     updated = winners.report(db, now=finish+timedelta(seconds=1), group=False)
-    week = updated["periods"]["week"]
+    next_cycle = winners.report(db, now=datetime(2026, 12, 15, 0, 1), group=False)
+    week = next_cycle["periods"]["week"]
     assert week["winner"]["profit_cents"]==-1000
     assert week["winner"]["carried_open_count"]==1
+    assert week["winner"]["carry_profit_cents"]==500
+    assert week["winner"]["book_profit_cents"]==-500 and week["winner"]["reconciliation_cents"]==0
     assert week["winner"]["cash_closing_cents"]==week["winner"]["closing_cents"]
     assert any(row["tied"] for row in week["rows"])
     historical = next(row for row in updated["periods"]["historical"]["rows"] if row["id"]==a)
@@ -95,5 +104,36 @@ def test_correlated_trades_and_sparse_score():
     second = dict(id=2,name="B",matches=5,_operations=tuple((i,"home",20,"won",i*2,1.5) for i in range(5)))
     other = {**second,"id":3,"_operations":tuple((i,"away",20,"won",i*2,1.5) for i in range(5))}
     assert winners._similar([first,second,other]) == {1:[{"id":2,"name":"B","correlation":1.0}]}
-    row = dict(matches=1,components={"growth":100})
+    row = dict(matches=1,opening_cents=30000,volume_cents=1000,profit_cents=500,components={"growth":100})
     assert winners._score(row,winners.DEFAULT_WEIGHTS) == 50.98
+
+
+def test_risk_cannot_add_points_to_flat_low_stakes():
+    row = dict(matches=100,opening_cents=30_000,volume_cents=5,profit_cents=1,
+               components=dict(profit=50,growth=50,efficiency=80,protection=100,robustness=50,consistency=80))
+    low, detail = winners.score_breakdown(row,winners.DEFAULT_WEIGHTS)
+    assert low == 50 and detail["protection"] == 0
+    productive = {**row,"profit_cents":4000,"volume_cents":30_000,
+                  "components":{**row["components"],"profit":75,"growth":75,"protection":90}}
+    assert winners._score(productive,winners.DEFAULT_WEIGHTS)>low
+    extreme = {**productive,"components":{**productive["components"],"protection":0}}
+    assert winners._score(extreme,winners.DEFAULT_WEIGHTS)<winners._score(productive,winners.DEFAULT_WEIGHTS)
+
+
+def test_replay_needs_frozen_references_and_verified_settlement():
+    from types import SimpleNamespace
+    from backend.app.services import bot_center_winners_replay as replay
+
+    now = datetime(2026,12,9,10)
+    r = dict(match_id=1,capture="2026-12-01T10:00:00Z",kickoff="2026-12-01T19:00:00Z")
+    p = dict(prediction_id=1,quote_id=1,prediction_at=r["capture"],recorded_at=r["capture"],fetched_at=r["capture"],
+             market="home_win",outcome="won")
+    assert replay.admissible(r,p,now)
+    assert not replay.admissible(r,{**p,"recorded_at":r["kickoff"]},now)
+    assert not replay.admissible(r,{**p,"quote_id":None},now)
+    inputs = SimpleNamespace(db=None,settlement_evidence=lambda ids:{})
+    eligible,clock,n = replay.verified_clock(inputs,[(r,p)],now)
+    assert n==0 and clock[1]>now and eligible[0][1]["outcome"]=="pending"
+    inputs.settlement_evidence=lambda ids:{(1,"home_win",True):datetime(2026,12,1,21)}
+    _,clock,n = replay.verified_clock(inputs,[(r,p)],now)
+    assert n==1 and clock[1]==datetime(2026,12,1,21)
