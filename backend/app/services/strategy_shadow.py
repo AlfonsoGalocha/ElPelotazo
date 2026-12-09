@@ -635,11 +635,11 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                             continue
                         details = settlement(row, result)
                         profit = ticket_profit({**row, "outcome": result, **details}, stake_cents)
+                        paid_win = details.get("economic_outcome", result) == "won"
                         counts = configurations[name, key, variant]
-                        counts["wins" if result == "won" else "losses"] += 1
+                        counts["wins" if paid_win else "losses"] += 1
                         counts["profit_cents"] += profit
-                        counts["economic_wins"] = counts.get("economic_wins", 0) + (details.get("economic_outcome", result) == "won")
-                        counts["current_win_streak"] = counts["current_win_streak"] + 1 if result == "won" else 0
+                        counts["current_win_streak"] = counts["current_win_streak"] + 1 if paid_win else 0
             continue
 
         label = f"{match.home_team.canonical_name} – {match.away_team.canonical_name}"

@@ -68,3 +68,15 @@ def test_preview_pages_only_started_matches():
     pages = [selection_history(tickets, 1000, {**options, "page": page}) for page in (1, 2, 3)]
     assert [page["total"] for page in pages] == [11, 11, 11]
     assert [row["match_id"] for page in pages for row in page["rows"]] == list(range(11, 0, -1))
+
+
+def test_plus_two_payout_wins_history_and_streak_but_keeps_sports_loss():
+    paid = {**ticket(2, outcome="lost"), "economic_outcome": "won", "traditional_outcome": "lost",
+            "early_payout_evidence": "hypothetical", "final_score": [5, 6], "price": 1.50}
+    rows = [ticket(1), paid]
+    winners = selection_history(rows, 1000, {"outcome": "won"})
+    assert winners["win_streak"] == 2
+    assert winners["rows"][0]["profit_cents"] == 500
+    assert winners["rows"][0]["traditional_outcome"] == "lost"
+    assert selection_history(rows, 1000, {"outcome": "lost"})["total"] == 0
+    assert economics(rows)["accuracy"] == .5

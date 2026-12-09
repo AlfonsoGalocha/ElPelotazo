@@ -41,7 +41,8 @@ def selection_history(rows, stake_cents, options, *, export=False):
             continue
         if market and row["market"] != market:
             continue
-        if outcome and row["outcome"] != outcome and not (outcome == "pending" and row["outcome"] == "unverified"):
+        status = economic_outcome(row)
+        if outcome and status != outcome and not (outcome == "pending" and status == "unverified"):
             continue
         if needle and not all(token in _search_key(row["match"]) for token in needle):
             continue
@@ -53,9 +54,10 @@ def selection_history(rows, stake_cents, options, *, export=False):
     results.sort(key=lambda row: (row["kickoff"], row["match_id"]), reverse=True)
     win_streak = 0
     for row in results:
-        if row["outcome"] == "lost":
+        status = row["economic_outcome"] or row["outcome"]
+        if status == "lost":
             break
-        if row["outcome"] == "won":
+        if status == "won":
             win_streak += 1
     results.sort(key=lambda row: (row[sort] is None, 0 if row[sort] is None else row[sort]))
     if options.get("direction", "desc") == "desc":
