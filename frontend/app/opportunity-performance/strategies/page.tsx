@@ -21,16 +21,20 @@ const icons = {upcoming: CalendarClock, results: ListChecks, history: ScrollText
 export default async function StrategiesPage({searchParams}: {searchParams: Search}) {
   const view = Object.hasOwn(tabs, searchParams.tab ?? "") ? searchParams.tab! : "results";
   const focus = [searchParams.strategy, searchParams.focus].find(key => key && Object.hasOwn(labels, key)) ?? "original";
-  const filters = (view === "upcoming" || view === "ranking") && !searchParams.scope ? {...searchParams, scope: "all"} : searchParams;
+  const filters = {
+    ...((view === "upcoming" || view === "ranking") && !searchParams.scope ? {...searchParams, scope: "all"} : searchParams),
+    capital_method: searchParams.capital_method ?? "fijo_10",
+  };
   const {query, period} = reportQuery(filters, view, focus);
   const scope = filters.scope === "experimental" ? "experimental" : "primary";
   const wantsOperations = view === "upcoming" || view === "history";
-  const [report, competitions, operations, experimentalOperations, ranking] = await Promise.all([
+  const [report, competitions, operations, experimentalOperations, ranking, capitalMethods] = await Promise.all([
     view === "ranking" ? Promise.resolve(null) : apiFetch<Dashboard>(`/publications/strategies?${query}`).catch(() => null),
     getCompetitions().catch(() => []),
     wantsOperations ? getShadowOperations(scope).catch(() => null) : null,
     wantsOperations && filters.scope === "all" ? getShadowOperations("experimental").catch(() => null) : null,
     view === "ranking" ? apiFetch<RankingReport>(`/publications/strategies?${query}`).catch(() => null) : null,
+    apiFetch<string[]>("/capital-lab/methods").catch(() => []),
   ]);
   const search = {...filters, tab: view, focus};
   const stats = report?.strategies[focus];
@@ -41,7 +45,8 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
     <FootballHeader/>
     <div className="my-3"><ExperimentalCalibration/></div>
     <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
-      band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1, "1.30-1.70": 1})}/>
+      band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1, "1.30-1.70": 1})}
+      capitalMethods={capitalMethods}/>
     {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
       {Object.keys(labels).map((key, index) => <Link key={key} href={url({...search, focus: key,
         strategy: search.strategy ? key : undefined, history_page: undefined, upcoming_page: undefined,

@@ -9,20 +9,29 @@ import Link from "next/link";
 import {CalendarRange, ChartNoAxesColumn, Filter, Globe2, Layers, RotateCcw, Target, Trophy} from "lucide-react";
 import {inCompetitionScope, type CompetitionScope} from "@/components/CompetitionScope";
 import {MARKET_DISPLAY_NAMES, type Competition} from "@/types";
+import {METHOD_FAMILY, METHOD_LABELS} from "@/app/capital-lab/dashboard";
+import {Coins} from "lucide-react";
 
 export type StrategyFilters = {
   band?: string; competition?: string; cohort?: string; period?: string; round_number?: string;
   scope?: string; settlement_mode?: string; market?: string; strategy?: string; date_from?: string; date_to?: string;
-  tab?: string; focus?: string;
+  tab?: string; focus?: string; capital_method?: string;
 };
 const route = "/opportunity-performance/strategies";
 const periodOptions = {season: "Toda la temporada", round: "Jornada por número", weekend: "Último fin de semana", custom: "Fechas personalizadas"};
 const scopes = {primary: "Principales", experimental: "Experimentales", all: "Todas las ligas"};
 const markets = Object.entries(MARKET_DISPLAY_NAMES).filter(([key]) => !key.startsWith("cards_"));
+const capitalMethodsByFamily: Record<string, string[]> = {};
+for (const [name, family] of Object.entries(METHOD_FAMILY)) (capitalMethodsByFamily[family] ??= []).push(name);
+const capitalFamilyLabel: Record<string, string> = {
+  fixed: "Importe fijo", percent: "Porcentaje del capital disponible", reinvestment: "Reinversión de beneficios",
+  reserve: "Capital protegido", kelly: "Kelly fraccionado", optimal_fraction: "Capitalización Matemática Optimizada",
+  cai: "Capitalización Adaptativa Inteligente",
+};
 
-export default function Filters({filters, competitions, strategies, band, bands}: {
+export default function Filters({filters, competitions, strategies, band, bands, capitalMethods}: {
   filters: StrategyFilters; competitions: Competition[]; strategies: Record<string, string>; band: string;
-  bands: string[];
+  bands: string[]; capitalMethods: string[];
 }) {
   const [scope, setScope] = useState<CompetitionScope>(filters.scope === "experimental" || filters.scope === "all" ? filters.scope : "primary");
   const [period, setPeriod] = useState(filters.period ?? "season");
@@ -61,6 +70,17 @@ export default function Filters({filters, competitions, strategies, band, bands}
       <label className="lab-field" title="Estrategias incluidas al comparar"><span className="sr-only">Estrategia</span><Layers aria-hidden/><select name="strategy" defaultValue={filters.strategy ?? ""}>
         <option value="">Todas las estrategias</option>{options(strategies)}
       </select></label>
+      <label className="lab-field" title="Método de capital usado para estimar importes y beneficio virtual">
+        <span className="sr-only">Método de capital</span><Coins aria-hidden/>
+        <select name="capital_method" defaultValue={filters.capital_method ?? "fijo_10"}>
+          {Object.entries(capitalMethodsByFamily).map(([family, names]) => <optgroup key={family} label={capitalFamilyLabel[family]}>
+            {names.map(name => <option key={name} value={name}>{METHOD_LABELS[name]}</option>)}
+          </optgroup>)}
+          {!!capitalMethods.length && <optgroup label="Configuraciones personalizadas">
+            {capitalMethods.map(name => <option key={name}>{name}</option>)}
+          </optgroup>}
+        </select>
+      </label>
       <button className="lab-apply" type="submit"><Filter aria-hidden/>Aplicar filtros</button>
       <Link href={route} className="lab-reset" title="Restablecer filtros" aria-label="Restablecer filtros"><RotateCcw className="h-4 w-4" aria-hidden/></Link>
     </div>

@@ -5,7 +5,7 @@ import Link from "next/link";
 import type {ShadowOperations, ShadowReport} from "@/lib/api";
 import {formatMatchDateTime} from "@/lib/dates";
 import {MARKET_DISPLAY_NAMES} from "@/types";
-import {chip, idle, labels, number, panel, rate, short, url, type Search} from "./dashboard";
+import {chip, idle, labels, money, number, panel, rate, short, url, type Search} from "./dashboard";
 
 const reasons: Record<string, string> = {
   no_prediction: "Sin predicción en el corte", no_valid_quotes: "Sin cuota verificable en el corte",
@@ -81,6 +81,7 @@ export default function NextMatches({operations, captured, names, search, recent
                   </summary>
                   <div className="mt-2 space-y-1 text-slate-300">
                     <p>{pick.bookmaker} · Prob. {rate(pick.probability)} · EV {rate(pick.ev)}</p>
+                    {pick.capital_stake_cents != null && <p>Importe estimado {money(pick.capital_stake_cents)}</p>}
                     <p>{sources[key] ?? `Mezcla ${mix[0]} % modelo original y ${mix[1]} % referencia de mercado.`}</p>
                     <p>Cumplió la probabilidad mínima y el rango de cuota, con EV positivo. Obtuvo la mejor puntuación entre las opciones elegibles.</p>
                     {pick.score != null && <p>Puntuación registrada {number(pick.score)}</p>}

@@ -20,7 +20,8 @@ export type Search = StrategyFilters & {
 export type Ticket = SettlementDetails & {
   match_id: number; match: string; league: string; competition: string; kickoff: string; capture: string;
   market: string; probability: number; price: number; bookmaker: string; ev: number | null;
-  outcome: string; observed_corners?: number | null; profit_cents: number | null; teams: {name: string; logo_url: string | null}[];
+  outcome: string; observed_corners?: number | null; profit_cents: number | null; stake_cents?: number;
+  teams: {name: string; logo_url: string | null}[];
 };
 export type HistoryPage = {rows: Ticket[]; total: number; page: number; page_size: number; win_streak?: number};
 export type Bucket = {low: number; high: number; n: number; wins: number; mean: number | null; frequency: number | null};
@@ -57,6 +58,7 @@ export function reportQuery(search: Search, view: View | "export", focus: string
     search.period === "custom" || (!search.period && (search.date_from || search.date_to || search.cohort)) ? "custom" : "season";
   const values = {band: search.band, competition: search.competition, scope: search.scope, settlement_mode: search.settlement_mode === "early_payout" ? "early_payout" : undefined, strategy: view === "upcoming" ? undefined : search.strategy,
     cohort: search.cohort, market: search.market, period: period === "custom" ? undefined : period,
+    capital_method: search.capital_method,
     round_number: period === "round" ? search.round_number : undefined,
     date_from: period === "custom" ? search.date_from : undefined, date_to: period === "custom" ? search.date_to : undefined,
     history_search: search.history_search, history_market: search.history_market, history_outcome: search.history_outcome,

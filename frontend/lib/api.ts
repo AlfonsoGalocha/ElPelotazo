@@ -733,6 +733,7 @@ export type ShadowReport = {
     decisions: Record<string, {
       market: string; price: number; bookmaker: string; probability: number;
       outcome: string; ev?: number; score?: number; corrected_source: string; corrected_model_version_id?: number; reference: { houses: number } | null;
+      capital_stake_cents?: number | null;
     } | null>;
   }[];
 };

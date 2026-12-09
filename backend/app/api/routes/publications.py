@@ -287,6 +287,7 @@ def strategies(
     date_from: date | None = None, date_to: date | None = None,
     view: Literal["results", "upcoming", "comparison", "evolution", "markets", "calibration", "ranking", "export"] | None = None,
     focus: str | None = None,
+    capital_method: str | None = None,
     history_search: str = Query("", max_length=120),
     history_market: str | None = Query(None, max_length=100),
     history_outcome: Literal["won", "lost", "pending", "void"] | None = None,
@@ -321,7 +322,8 @@ def strategies(
     selected = focus if view in ("results", "markets", "calibration", "export") else strategy
     report = strategy_report(db, band, competition, scope=scope, market=market, strategy=selected,
                              date_from=date_from, date_to=date_to, cohort=cohort, period=period, round_number=round_number,
-                             dashboard=dashboard, settlement_mode=settlement_mode if view else "traditional")
+                             dashboard=dashboard, settlement_mode=settlement_mode if view else "traditional",
+                             capital_method=capital_method)
     if view == "export":
         from backend.app.services.strategy_dashboard import history_csv
 

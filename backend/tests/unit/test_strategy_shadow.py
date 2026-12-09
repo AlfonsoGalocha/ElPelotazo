@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import numpy as np
@@ -375,3 +375,57 @@ def test_ranking_counts_only_current_run_of_settled_wins(db_session):
     ranking = strategy_report(db_session, date_to=start.replace(hour=0) + timedelta(days=2),
                               dashboard={"view": "ranking", "focus": "original"})
     assert all(row["current_win_streak"] == 0 for row in ranking["ranking"])
+
+
+def _results_dashboard(**overrides):
+    return {"view": "results", "focus": "original", "search": "", "market": None, "outcome": None,
+            "sort": "kickoff", "direction": "desc", "page": 1, "page_size": 25, "kickoff_until": None, **overrides}
+
+
+def test_capital_method_overlays_only_the_focused_strategy(db_session):
+    from backend.tests.unit.test_capital_lab import capture_for, decision, make_league, make_match
+
+    db = db_session
+    now = datetime(2026, 12, 2, 18)
+    real_now = datetime.now(timezone.utc).replace(tzinfo=None)
+    league, season = make_league(db, code="laliga")
+    won = make_match(db, league, season, kickoff=now - timedelta(hours=3), status="finished", home_goals=2, away_goals=0)
+    lost = make_match(db, league, season, kickoff=now - timedelta(hours=2), status="finished", home_goals=0, away_goals=1)
+    future = make_match(db, league, season, kickoff=real_now + timedelta(hours=2), status="scheduled")
+    for match in (won, lost):
+        db.add(capture_for(match, captured_at=match.kickoff_utc - timedelta(hours=1), decisions={
+            "original:principal": decision(probability=.7, price=1.6),
+            "corregida:principal": decision(probability=.6, price=1.6)}))
+    db.add(capture_for(future, captured_at=real_now - timedelta(hours=1), decisions={
+        "original:principal": decision(probability=.7, price=1.6),
+        "corregida:principal": decision(probability=.6, price=1.6)}))
+    db.flush()
+
+    baseline = strategy_report(db, "principal", scope="all", dashboard=_results_dashboard())
+    overlaid = strategy_report(db, "principal", scope="all", dashboard=_results_dashboard(), capital_method="fijo_10")
+
+    # Capital amplio (300 EUR) frente a dos apuestas de 10 EUR: "fijo_10"
+    # reproduce EXACTAMENTE la contabilidad plana de siempre.
+    assert overlaid["strategies"]["original"] == baseline["strategies"]["original"]
+    # Las otras 7 estrategias nunca pasan por el motor de capital.
+    assert overlaid["strategies"]["corregida"] == baseline["strategies"]["corregida"]
+    assert [row["stake_cents"] for row in overlaid["selection_history"]["rows"]] == [1000, 1000, 1000]
+
+    upcoming = strategy_report(db, "principal", scope="all", dashboard=_results_dashboard(view="upcoming"),
+                               capital_method="fijo_10")
+    pick = next(row["decisions"]["original"] for row in upcoming["upcoming"] if row["match_id"] == future.id)
+    assert pick["capital_stake_cents"] == 1000
+
+
+def test_unknown_capital_method_leaves_flat_accounting_untouched(db_session):
+    from backend.tests.unit.test_capital_lab import capture_for, decision, make_league, make_match
+
+    db = db_session
+    now = datetime(2026, 12, 2, 20)
+    league, season = make_league(db, code="laliga")
+    won = make_match(db, league, season, kickoff=now - timedelta(hours=1), status="finished", home_goals=2, away_goals=0)
+    db.add(capture_for(won, captured_at=now - timedelta(hours=2), decisions={
+        "original:principal": decision(probability=.7, price=1.6)}))
+    db.flush()
+    report = strategy_report(db, "principal", scope="all", dashboard=_results_dashboard(), capital_method="no_existe")
+    assert report["strategies"]["original"]["profit_cents"] == 600

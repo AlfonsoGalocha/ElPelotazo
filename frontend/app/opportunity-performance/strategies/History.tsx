@@ -9,7 +9,7 @@ import {input, money, number, outcomes, panel, params, rate, route, tone, url, t
 
 const sorting = {kickoff: "Fecha del partido", capture: "Fecha del corte", probability: "Probabilidad",
   price: "Cuota", ev: "EV", profit_cents: "Beneficio o pérdida"};
-const columns = ["Partido", "Competición", "Inicio", "Corte", "Mercado", "Prob.", "Cuota", "Casa", "EV", "Resultado", "Neto"];
+const columns = ["Partido", "Competición", "Inicio", "Corte", "Mercado", "Prob.", "Cuota", "Casa", "EV", "Resultado", "Importe", "Neto"];
 
 export default function History({page, search}: {page: HistoryPage; search: Search}) {
   const {history_search, history_outcome, history_sort, history_direction, history_size, history_page, ...base} = search;
@@ -69,6 +69,7 @@ export default function History({page, search}: {page: HistoryPage; search: Sear
             <td>{row.early_payout_evidence ? <details><summary className="cursor-pointer">{MARKET_DISPLAY_NAMES[row.market] ?? row.market}</summary>
               <SettlementDetailsText ticket={row}/></details> : MARKET_DISPLAY_NAMES[row.market] ?? row.market}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
             <td>{row.bookmaker}</td><td>{rate(row.ev)}</td><td className={outcome[1]}>{outcome[0]}</td>
+            <td>{money(row.stake_cents)}</td>
             <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
           </ResponsiveRow>;
         })}</tbody>

@@ -80,3 +80,28 @@ def test_plus_two_payout_wins_history_and_streak_but_keeps_sports_loss():
     assert winners["rows"][0]["traditional_outcome"] == "lost"
     assert selection_history(rows, 1000, {"outcome": "lost"})["total"] == 0
     assert economics(rows)["accuracy"] == .5
+
+
+def test_variable_stake_matches_flat_accounting_when_constant():
+    tickets = [ticket(number, outcome="won" if number % 3 else "lost") for number in range(1, 20)]
+    flat = economics(tickets, stake_cents=1000)
+    constant = economics(tickets, stake_cents=1000, stake_for=lambda row: 1000)
+    assert constant == flat
+
+
+def test_variable_stake_rescales_profit_and_roi_per_ticket():
+    rows = [ticket(1, outcome="won"), ticket(2, outcome="lost")]
+    result = economics(rows, stake_for=lambda row: 500 if row["match_id"] == 1 else 2000)
+    won_profit = round(1.4555 * 500) - 500
+    assert result["profit_cents"] == won_profit - 2000
+    assert result["roi"] == (won_profit - 2000) / 2500
+    # El acierto deportivo nunca depende del importe arriesgado.
+    assert result["accuracy"] == economics(rows)["accuracy"] == .5
+
+
+def test_selection_history_reports_variable_stake_and_recomputed_net():
+    rows = [ticket(1, outcome="won"), ticket(2, outcome="lost")]
+    page = selection_history(rows, 1000, {}, stake_for=lambda row: 500 if row["match_id"] == 1 else 2000)
+    by_id = {row["match_id"]: row for row in page["rows"]}
+    assert by_id[1]["stake_cents"] == 500 and by_id[1]["profit_cents"] == round(1.4555 * 500) - 500
+    assert by_id[2]["stake_cents"] == 2000 and by_id[2]["profit_cents"] == -2000

@@ -101,7 +101,9 @@ export default async function ResultsOverview({report, stats, focus, search, com
               <time dateTime={row.kickoff}>{shortDate(row.kickoff!)}</time></div>
             <div className="lab-match"><Crests teams={teamsFor(match)}/><div><strong>{row.match}</strong>
               <span>{market(pick.market)} <PrematchStatus provisional={!!row.provisional}/></span></div></div>
-            <dl className="lab-pick-prices"><div><dt>Prob.</dt><dd>{rate(pick.probability)}</dd></div><div><dt>Cuota</dt><dd>{number(pick.price, 2)}</dd></div></dl>
+            <dl className="lab-pick-prices"><div><dt>Prob.</dt><dd>{rate(pick.probability)}</dd></div><div><dt>Cuota</dt><dd>{number(pick.price, 2)}</dd></div>
+              {pick.capital_stake_cents != null && <div><dt>Importe</dt><dd>{money(pick.capital_stake_cents)} <small>(estimación)</small></dd></div>}
+            </dl>
           </Link></li>;
         })}</ul> : <div className="lab-empty"><CalendarDays aria-hidden/><p>Sin próximas selecciones</p>
           <span>Por ahora, esta estrategia no tiene selecciones capturadas para los filtros activos.</span></div>}
@@ -116,7 +118,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
           </span>}
         </h2>
         {history.length ? <div className="lab-history-preview lab-history-scroll" tabIndex={0} role="region" aria-label="Desplazar historial de selecciones">
-          <ResponsiveTable mode="matrix"><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
+          <ResponsiveTable mode="matrix"><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Importe", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
           <tbody>{history.map(row => {
             const result = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
             const match = matches.get(row.match_id);
@@ -129,6 +131,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
                 <small className={result[1]}>{result[0]}{score}{corners}</small></div></Link></td>
               <td>{row.early_payout_evidence ? <details><summary className="cursor-pointer">{market(row.market)}</summary>
                 <SettlementDetailsText ticket={row}/></details> : market(row.market)}</td><td>{rate(row.probability)}</td><td>{number(row.price, 2)}</td>
+              <td>{money(row.stake_cents)}</td>
               <td className={tone(row.profit_cents)}>{money(row.profit_cents)}</td>
             </tr>;
           })}</tbody></ResponsiveTable>

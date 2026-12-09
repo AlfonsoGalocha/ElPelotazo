@@ -28,7 +28,11 @@ HISTORY_FIELDS = ("match_id", "match", "league", "competition", "kickoff", "capt
                   "early_payout_evidence")
 
 
-def selection_history(rows, stake_cents, options, *, export=False):
+def selection_history(rows, stake_cents, options, *, export=False, stake_for=None):
+    """`stake_for(row) -> int`, when given, overrides the flat `stake_cents`
+    per row (Capital Lab's own engine, never duplicated here -- see
+    `strategy_shadow._capital_overlay`). Never used for `export` so the CSV
+    keeps the flat-stake accounting it always had."""
     needle = _search_key(options.get("search", "")).split()
     outcome = options.get("outcome")
     market = options.get("market")
@@ -46,8 +50,10 @@ def selection_history(rows, stake_cents, options, *, export=False):
             continue
         if needle and not all(token in _search_key(row["match"]) for token in needle):
             continue
+        amount = stake_for(row) if stake_for else stake_cents
         result = {key: row.get(key) for key in HISTORY_FIELDS}
-        result["profit_cents"] = ticket_profit(row, stake_cents)
+        result["stake_cents"] = amount
+        result["profit_cents"] = ticket_profit(row, amount)
         result["teams"] = row.get("teams", [])
         result["observed_corners"] = row.get("observed_corners")
         results.append(result)
