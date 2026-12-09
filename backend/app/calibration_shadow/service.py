@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.calibration_shadow.coherence import bernoulli, family, project
 from backend.app.calibration_shadow.estimators import METHODS, apply, apply_partial, fit
-from backend.app.calibration_shadow.protocol import LEGACY_UNVERIFIED, at, day, digest, metrics, train_and_evaluate
+from backend.app.calibration_shadow.protocol import LEGACY_UNVERIFIED, MIN_EVALUATION_MATCHES, at, day, digest, metrics, train_and_evaluate
 from backend.app.db.models import Match, Prediction, PredictionResult
 from backend.app.db.models.calibration_shadow import CalibrationArtifact, CalibrationCut
 from backend.app.prediction.eligibility import observed_corner_total
@@ -199,6 +199,18 @@ def experimental_fit(rows):
                                  for group in {family(r["market"]) for r in rows}})
 
 
+def sufficient_new_settlements(previous_payload, rows):
+    """Only worth reajusting a (version, competition, hash) group once enough
+    NEW settlements arrived since the artifact already covering it -- without
+    this, the scheduler would redo the same fit every cycle on an unchanged
+    sample and append a near-duplicate artifact each time."""
+    if previous_payload is None:
+        return True
+    previous_latest = at(previous_payload["latest_result"])
+    new_matches = {r["match_id"] for r in rows if at(r["settled_at"]) > previous_latest}
+    return len(new_matches) >= MIN_EVALUATION_MATCHES
+
+
 def train(db, as_of):
     groups = defaultdict(list)
     exclusions = Counter()
@@ -229,8 +241,17 @@ def train(db, as_of):
                                   prediction_batch=key[2], settled_at=stamp(result.settled_at), day=day(match.kickoff_utc)))
     artifacts = []
     candidates = []
+    skipped = []
     for (version, competition, base_hash), rows in sorted(groups.items()):
         candidates.append(dict(version=version, competition=competition, matches=len({r["match_id"] for r in rows}), rows=len(rows)))
+        previous = db.scalars(select(CalibrationArtifact).where(
+            CalibrationArtifact.base_version_id == version, CalibrationArtifact.base_hash == base_hash,
+            CalibrationArtifact.competition == competition,
+        ).order_by(CalibrationArtifact.trained_at.desc()).limit(1)).first()
+        if not sufficient_new_settlements(previous.payload if previous else None, rows):
+            exclusions["awaiting_new_settlements"] += 1
+            skipped.append(dict(version=version, competition=competition, base_hash=base_hash))
+            continue
         report = train_and_evaluate(rows, as_of)
         certified_protocol = report is not None
         if not certified_protocol:
@@ -246,7 +267,7 @@ def train(db, as_of):
         db.add(CalibrationArtifact(artifact_hash=sha, base_version_id=version, base_hash=base_hash,
                                    competition=competition, trained_at=created, payload=report))
         artifacts.append(dict(hash=sha, **report))
-    return dict(artifacts=artifacts, exclusions=dict(exclusions), scopes=candidates, as_of=stamp(as_of))
+    return dict(artifacts=artifacts, exclusions=dict(exclusions), scopes=candidates, skipped=skipped, as_of=stamp(as_of))
 
 
 def economics(pairs, method):
@@ -267,7 +288,29 @@ def economics(pairs, method):
             result["disappeared"] += 1
         elif pick and original and pick["market"] != original["market"]:
             result["changed"] += 1
-    return dict(result, virtual_profit=profit, roi=profit/result["settled"] if result["settled"] else None)
+    return dict(result, hits=result["won"], misses=result["settled"] - result["won"],
+                virtual_profit=profit, roi=profit/result["settled"] if result["settled"] else None)
+
+
+def metric_row(method, competition, market, pairs):
+    candidate = metrics([row for row, _ in pairs])
+    original = metrics([base for _, base in pairs])
+    return dict(method=method, competition=competition, market=market, candidate=candidate, original=original,
+                brier_delta=candidate["brier"] - original["brier"], log_loss_delta=candidate["log_loss"] - original["log_loss"],
+                insufficient_sample=candidate["matches"] < MIN_EVALUATION_MATCHES)
+
+
+def evolution(pairs):
+    """Cumulative Brier (candidate vs Original) day by day, over the exact
+    same frozen predictions/versions/capture instants already paired for
+    `metric_row` -- nunca una muestra distinta."""
+    by_day = {}
+    candidate_sq, original_sq = 0., 0.
+    for n, (row, base) in enumerate(sorted(pairs, key=lambda pair: pair[0]["day"]), start=1):
+        candidate_sq += (row["forecast"] - row["y"]) ** 2
+        original_sq += (base["forecast"] - row["y"]) ** 2
+        by_day[row["day"]] = (n, candidate_sq / n, original_sq / n)
+    return [dict(day=d, n=v[0], brier=v[1], original_brier=v[2]) for d, v in sorted(by_day.items())]
 
 
 def report(db, as_of, limit=None, scope="all", band="principal", competition=None):
@@ -303,15 +346,21 @@ def report(db, as_of, limit=None, scope="all", band="principal", competition=Non
             values = record["values"]
             for method, p in values.items():
                 row = dict(match_id=match.id, day=day(match.kickoff_utc), y=observed[market][0], forecast=p)
-                for key in ((method,"all","all"), (method,cut.payload["competition"],market)):
+                for key in ((method,"all","all"), (method,cut.payload["competition"],market), (method,"family",family(market))):
                     forecast_metrics[key].append((row, dict(row, forecast=values["original"])))
+    artifact_rows = list(db.execute(select(
+        CalibrationArtifact.artifact_hash, CalibrationArtifact.competition, CalibrationArtifact.base_version_id,
+        CalibrationArtifact.trained_at, CalibrationArtifact.payload)))
+    artifacts = [dict(hash=h, competition=c, base_version_id=v, trained_at=stamp(t),
+                      evaluation_status=payload.get("evaluation_status")) for h, c, v, t, payload in artifact_rows]
     return dict(as_of=stamp(as_of), captured=len(cuts), settled_matches=len(settled_ids),
                 evaluated_matches=len(selected) if selected is not None else len(settled_ids),
                 first_capture=stamp(cuts[0][0].captured_at) if cuts else None,
                 last_capture=stamp(cuts[-1][0].captured_at) if cuts else None,
                 competitions=sorted({cut.payload["competition"] for cut, _ in cuts}),
-                metrics=[dict(method=m,competition=c,market=k,candidate=metrics([row for row,_ in pairs]),
-                              original=metrics([base for _,base in pairs]))
-                         for (m,c,k),pairs in sorted(forecast_metrics.items())],
+                metrics=[metric_row(m, c, k, pairs) for (m,c,k),pairs in sorted(forecast_metrics.items())],
+                evolution={m: evolution(forecast_metrics.get((m,"all","all"), [])) for m in FORECASTS if m != "market"},
                 selection={m:economics(economics_pairs,m) for m in FORECASTS if m != "market"},
-                artifacts=db.scalars(select(CalibrationArtifact.artifact_hash)).all())
+                artifacts=artifacts, last_trained_at=stamp(max(t for *_, t, _ in artifact_rows)) if artifact_rows else None,
+                reconstructed_artifacts=sum(1 for a in artifacts if a["evaluation_status"] == "historical_holdout"),
+                prospective_only_artifacts=sum(1 for a in artifacts if a["evaluation_status"] == "awaiting_prospective_holdout"))

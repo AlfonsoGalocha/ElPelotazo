@@ -4,6 +4,7 @@ import { Activity, BarChart3, CalendarClock, ChartNoAxesCombined, Gauge, Layers3
 import { apiFetch, getCompetitions, getShadowOperations } from "@/lib/api";
 import { formatMatchDateTime } from "@/lib/dates";
 import ConsensusResearch from "./ConsensusResearch";
+import ExperimentalCalibration from "./ExperimentalCalibration";
 import NextMatches from "./NextMatches";
 import Operations from "./Operations";
 import Filters from "./Filters";
@@ -38,7 +39,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
     history_direction, compare_sort, compare_direction, upcoming_page, ...filterState} = search;
   return <div className="lab-shell">
     <FootballHeader/>
-    <Link href="/opportunity-performance/strategies/calibration-shadow" className="my-3 inline-block text-sm text-teal-300">Calibración predictiva en sombra →</Link>
+    <div className="my-3"><ExperimentalCalibration/></div>
     <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
       band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1, "1.30-1.70": 1})}/>
     {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">

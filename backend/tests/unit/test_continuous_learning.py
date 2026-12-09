@@ -119,6 +119,53 @@ def test_promote_from_frozen_evidence_requires_sustained_evidence(db_session, mo
     assert candidate.hyperparameters["frozen_promotion"]["status"] == "promoted"
 
 
+def test_frozen_promotion_never_touches_experimental_calibration_artifacts(db_session, monkeypatch):
+    """La calibracion en sombra vive en `CalibrationArtifact`/`CalibrationCut`,
+    tablas separadas de `ModelVersion` -- `promote_from_frozen_evidence` solo
+    consulta `ModelVersion` via `versions_for` (dataset_version LIKE), nunca
+    esas tablas. Verifica que la mera presencia de un candidato experimental
+    "prometedor" (incluso con pinta de llevar ya tiempo cualificando) no
+    activa ni promueve nada por si sola, sin evidencia congelada real."""
+    from backend.app.db.models.calibration_shadow import CalibrationArtifact
+    from backend.app.db.models.core import Competition
+    from backend.app.db.models.modeling import ModelVersion
+    from backend.app.services import continuous_learning as learning
+
+    competition = Competition(code="promo-shadow-test", name="Promo Shadow Test", country="Testland")
+    db_session.add(competition)
+    db_session.flush()
+    created = dt.datetime(2026, 1, 1)
+    active = ModelVersion(name="m", version="a", market_family="goals", training_end=dt.date(2025, 12, 31),
+                          features=[], hyperparameters={}, metrics={}, dataset_version="promo-shadow-test:100_matches",
+                          artifact_path="active.joblib", is_active=True, created_at=created)
+    candidate = ModelVersion(name="m", version="b", market_family="goals", training_end=dt.date(2026, 1, 5),
+                             features=[], hyperparameters={}, metrics={}, dataset_version="learning:promo-shadow-test:120_matches",
+                             artifact_path="candidate.joblib", is_active=False, created_at=created + dt.timedelta(days=6))
+    db_session.add_all([active, candidate])
+    db_session.flush()
+    # Artefacto de calibracion en sombra apuntando al MISMO candidato, ya
+    # marcado como hallazgo favorable y "entrenado" hace mucho tiempo -- si
+    # `promote_from_frozen_evidence` lo leyera por error como evidencia de
+    # promocion, promoveria sin pasar por `_frozen_observations` real.
+    db_session.add(CalibrationArtifact(artifact_hash="f" * 64, base_version_id=candidate.id, base_hash="a" * 64,
+                                       competition="promo-shadow-test",
+                                       trained_at=created - dt.timedelta(days=30),
+                                       payload={"latest_result": (created - dt.timedelta(days=30)).isoformat() + "Z",
+                                               "evaluation_status": "historical_holdout",
+                                               "final": {"platt": {"result": {"suggested_for_review": True}}}}))
+    db_session.flush()
+
+    # Sin evidencia congelada real (observaciones vacias): no debe
+    # cualificar ni promover, sin importar lo que diga el artefacto en sombra.
+    monkeypatch.setattr(learning, "_frozen_observations",
+                        lambda db, cutoff: ({(active.id, candidate.id): {}}, {}, {}, {}))
+    report = learning.promote_from_frozen_evidence(db_session, now=created + dt.timedelta(days=6),
+                                                    competition_codes=("promo-shadow-test",))
+    assert report == [{"competition": "promo-shadow-test", "promoted": False, "reason": "insufficient_frozen_sample"}]
+    assert candidate.is_active is False and active.is_active is True
+    assert "frozen_promotion" not in (candidate.hyperparameters or {})
+
+
 def test_real_rolling_fit_dedup_and_prospective_capture(db_session, monkeypatch):
     from backend.app.db.models.core import Competition
     from backend.app.db.models.matches import Match

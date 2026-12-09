@@ -123,6 +123,16 @@ La captura corre en cada ciclo de prematch (ya en producción); el reajuste de
 parámetros (`calibration-shadow-train`) corre cada 30 minutos vía el nuevo bucle del
 scheduler en `docker-compose.yml`, usando solo liquidaciones deportivas ya asentadas.
 
+`train()` nunca reajusta un grupo (versión base + hash + competición) que ya tiene
+un `CalibrationArtifact` vigente a menos que hayan asentado al menos
+`MIN_EVALUATION_MATCHES` (8) partidos nuevos desde el `latest_result` de ese
+artefacto (`service.sufficient_new_settlements`) — evita reentrenar y duplicar
+artefactos casi idénticos cada 30 minutos cuando no hay liquidaciones nuevas. Los
+grupos omitidos por este motivo quedan en `train()["skipped"]` y
+`exclusions["awaiting_new_settlements"]`, nunca se descartan en silencio. La
+primera captura de un grupo nunca se bloquea por este umbral (solo aplica a
+reentrenamientos posteriores al primer artefacto).
+
 ## 7. Informe y selección de oportunidades (`service.report`, endpoint, UI)
 
 `GET /publications/calibration-shadow` (filtros `limit∈{10,20,30,50,100}`, `scope`,
@@ -140,6 +150,24 @@ scheduler en `docker-compose.yml`, usando solo liquidaciones deportivas ya asent
   (§4 del informe), pero corriendo de forma continua sobre capturas nuevas.
 - No hay ningún botón ni mecanismo de "promover" un candidato: la tabla de
   `CalibrationArtifact`/`CalibrationCut` es puramente de lectura para esta vista.
+- `service.report` además separa, por método: `brier_delta`/`log_loss_delta` (diferencia
+  directa vs Original), `insufficient_sample` (cuando `candidate.matches` queda por debajo
+  de `MIN_EVALUATION_MATCHES`), un desglose por familia de mercado (misma clave
+  `forecast_metrics` que el desglose por competición/mercado, con `competition="family"`),
+  `evolution` (Brier acumulado candidato vs Original día a día, sobre exactamente las
+  mismas predicciones/versiones/capturas emparejadas que el resto de métricas), y
+  `hits`/`misses` en `selection()` (aciertos/fallos de las selecciones liquidadas). También
+  expone `last_trained_at` y cuántos artefactos tienen histórico reconstruido
+  (`evaluation_status="historical_holdout"`, con partición ajuste→validación→prueba
+  certificada) frente a solo seguimiento prospectivo
+  (`"awaiting_prospective_holdout"`, únicamente ajuste inicial a la espera de más
+  jornadas) — el histórico reconstruido vive en el `payload` de cada artefacto
+  (`final`/`walk_forward`); lo que `report()` agrega en vivo es siempre seguimiento
+  prospectivo (capturas reales, nunca reconstruidas).
+- Sección compacta en Strategy Lab (`ExperimentalCalibration.tsx`, dentro de
+  `/opportunity-performance/strategies`, sin entrada propia en el menú lateral): un
+  `<details>` colapsado con las métricas de arriba, que enlaza a la página de detalle
+  completo (`.../strategies/calibration-shadow`) para filtrar por competición/banda/muestra.
 
 ## 8. Qué no se tocó (restricciones del encargo)
 
@@ -147,7 +175,12 @@ Sin cambios en: las ocho estrategias de Strategy Lab, las seis mezclas restantes
 Corregida activa y sus selecciones, Capital Lab, Ganadores, Bot Center, balances y
 liquidaciones históricas. El único punto de contacto con código existente es la
 inyección de datos ya calculados en `prematch.py` y el alta del router en `main.py`;
-ninguno altera el camino que usan las predicciones activas.
+ninguno altera el camino que usan las predicciones activas. La promoción diaria de
+modelos base (`continuous_learning.promote_from_frozen_evidence`, `learning-promote`)
+solo consulta `ModelVersion` filtrado por `dataset_version` — nunca lee
+`CalibrationArtifact`/`CalibrationCut` — por lo que un candidato de calibración en
+sombra no puede alcanzarla ni ser promovido por error
+(`test_frozen_promotion_never_touches_experimental_calibration_artifacts`).
 
 ## 9. Recomendación actual y limitaciones pendientes
 
