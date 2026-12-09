@@ -50,6 +50,75 @@ def test_paired_metrics_keep_binary_and_multiclass_separate():
     assert multi["delta"]["brier_interval"] is None
 
 
+def _one_sided_rows(n, *, rounds=5, candidate_right=True):
+    """Synthetic frozen 1x2 pairs: candidate consistently closer to the
+    true outcome (or consistently worse, if `candidate_right` is False)
+    than the titular, spread over several rounds so `_scores` can bootstrap
+    a confidence interval instead of returning `None`."""
+    sharp = [.75, .15, .1]  # confidently, correctly leans toward the true outcome (index 0)
+    flat = [.3, .35, .35]   # weaker / flatter guess
+    titular, candidate = (flat, sharp) if candidate_right else (sharp, flat)
+    return [(i, (1, i % rounds), titular, candidate, [True, False, False]) for i in range(n)]
+
+
+def test_qualifies_demands_significant_primary_improvement_and_no_regression():
+    from backend.app.services.continuous_learning import _qualifies, MIN_FROZEN_PROMOTION_MATCHES
+
+    too_few = {"1x2": _scores(_one_sided_rows(MIN_FROZEN_PROMOTION_MATCHES - 1))}
+    assert _qualifies(too_few) == (False, "insufficient_frozen_sample")
+
+    clearly_better = {"1x2": _scores(_one_sided_rows(MIN_FROZEN_PROMOTION_MATCHES + 50))}
+    assert _qualifies(clearly_better) == (True, None)
+
+    with_regression = {**clearly_better,
+                       "btts": _scores(_one_sided_rows(MIN_FROZEN_PROMOTION_MATCHES + 50, candidate_right=False))}
+    qualifies, reason = _qualifies(with_regression)
+    assert qualifies is False and reason == "regression_on_btts"
+
+
+def test_promote_from_frozen_evidence_requires_sustained_evidence(db_session, monkeypatch):
+    from backend.app.db.models.core import Competition
+    from backend.app.db.models.modeling import ModelVersion
+    from backend.app.services import continuous_learning as learning
+
+    competition = Competition(code="promo-test", name="Promo Test", country="Testland")
+    db_session.add(competition)
+    db_session.flush()
+    created = dt.datetime(2026, 1, 1)
+    active = ModelVersion(name="m", version="a", market_family="goals", training_end=dt.date(2025, 12, 31),
+                          features=[], hyperparameters={}, metrics={}, dataset_version="promo-test:100_matches",
+                          artifact_path="active.joblib", is_active=True, created_at=created)
+    candidate = ModelVersion(name="m", version="b", market_family="goals", training_end=dt.date(2026, 1, 5),
+                             features=[], hyperparameters={}, metrics={}, dataset_version="learning:promo-test:120_matches",
+                             artifact_path="candidate.joblib", is_active=False, created_at=created + dt.timedelta(days=6))
+    db_session.add_all([active, candidate])
+    db_session.flush()
+
+    rows = _one_sided_rows(learning.MIN_FROZEN_PROMOTION_MATCHES + 50)
+    monkeypatch.setattr(learning, "_frozen_observations",
+                        lambda db, cutoff: ({(active.id, candidate.id): {"1x2": rows}}, {}, {}, {}))
+
+    day_zero = created + dt.timedelta(days=6)
+    first = learning.promote_from_frozen_evidence(db_session, now=day_zero, competition_codes=("promo-test",))
+    assert first == [{"competition": "promo-test", "promoted": False, "reason": "qualifying",
+                      "sustained_days": 0, "required_days": learning.PROMOTION_SUSTAIN_DAYS}]
+    assert candidate.is_active is False
+    assert candidate.hyperparameters["frozen_promotion"]["status"] == "qualifying"
+
+    too_soon = learning.promote_from_frozen_evidence(
+        db_session, now=day_zero + dt.timedelta(days=learning.PROMOTION_SUSTAIN_DAYS - 1),
+        competition_codes=("promo-test",),
+    )
+    assert too_soon[0]["promoted"] is False and candidate.is_active is False
+
+    later = day_zero + dt.timedelta(days=learning.PROMOTION_SUSTAIN_DAYS)
+    promoted = learning.promote_from_frozen_evidence(db_session, now=later, competition_codes=("promo-test",))
+    assert promoted == [{"competition": "promo-test", "promoted": True, "previous_model_version_id": active.id,
+                        "new_model_version_id": candidate.id, "sustained_days": learning.PROMOTION_SUSTAIN_DAYS}]
+    assert candidate.is_active is True and active.is_active is False
+    assert candidate.hyperparameters["frozen_promotion"]["status"] == "promoted"
+
+
 def test_real_rolling_fit_dedup_and_prospective_capture(db_session, monkeypatch):
     from backend.app.db.models.core import Competition
     from backend.app.db.models.matches import Match
@@ -129,7 +198,10 @@ def test_real_rolling_fit_dedup_and_prospective_capture(db_session, monkeypatch)
     assert before["metrics"] == {}
     report, = learning.comparison_report(db, as_of=cutoff + dt.timedelta(hours=3))
     assert report["metrics"]["btts"]["matches"] == 1
-    assert report["promotion_status"] == "blocked_uncertified_provenance"
+    # A single frozen match is nowhere near `MIN_FROZEN_PROMOTION_MATCHES` --
+    # real promotion (see `promote_from_frozen_evidence`) stays blocked until
+    # there is a large, statistically real improvement, never from this.
+    assert report["promotion_status"] == "not_qualified:insufficient_frozen_sample"
 
 
 def test_pinned_corners_freeze_with_no_rolling_pair_and_no_market(db_session, monkeypatch):

@@ -598,6 +598,17 @@ def learning_train() -> None:
             typer.echo(json.dumps({key: value for key, value in report.items() if key != "metrics"}, default=str))
 
 
+@app.command("learning-promote")
+def learning_promote() -> None:
+    """Unica via de activacion real para un candidato reentrenado a diario --
+    ver el docstring de `continuous_learning.promote_from_frozen_evidence`."""
+    from backend.app.services.continuous_learning import promote_from_frozen_evidence
+
+    with session_scope() as db:
+        for report in promote_from_frozen_evidence(db):
+            typer.echo(json.dumps(report, default=str))
+
+
 @app.command("learning-capture")
 def learning_capture() -> None:
     from backend.app.services.continuous_learning import capture_comparisons

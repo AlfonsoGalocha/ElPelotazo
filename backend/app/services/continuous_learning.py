@@ -32,10 +32,26 @@ from backend.app.services.prediction_service import ALL_MARKET_TO_ODDS_LOOKUP, _
 from backend.app.services.publication_service import selection_outcome
 
 TRAIN_LOCK = 16420825
+PROMOTION_LOCK = 16420826
 COVERED = ("laliga", "premier_league", "bundesliga", "ligue_1", "serie_a",
            *CONTINENTAL_CHAMPIONS, "liga_f")
 TERMINAL = {"finished", "cancelled"}
 RESULT = ("home_win", "draw", "away_win")
+
+# Cuanta evidencia PAREADA y SIN FUGAS (congelada antes del partido, ver
+# `capture_comparisons`) hace falta para dejar que un candidato sustituya
+# al modelo que de verdad sirve predicciones. Mucho mas exigente que
+# `promotion_service.MIN_OUT_OF_SAMPLE_MATCHES` (20, ese umbral solo
+# decide si hay "algo que mostrar" en el informe) -- esto decide una
+# activacion real, exige una muestra de varias semanas, nunca una sola
+# jornada de suerte.
+MIN_FROZEN_PROMOTION_MATCHES = 100
+# Un candidato debe seguir cumpliendo el umbral en CADA revision diaria
+# durante al menos esto, de forma continuada, antes de poder coronarse --
+# mismo principio que `CHALLENGE_MIN_DAYS` del Campeon-Aspirante de Centro
+# de Bots (`bot_center_champion.py`): alcanzar la barra una vez nunca
+# basta, tiene que sostenerse.
+PROMOTION_SUSTAIN_DAYS = 7
 
 
 def utcnow():
@@ -290,10 +306,13 @@ def _scores(rows):
     }
 
 
-def comparison_report(db, *, as_of=None):
-    from backend.app.services.promotion_service import MIN_OUT_OF_SAMPLE_MATCHES
-
-    cutoff = as_of or utcnow()
+def _frozen_observations(db, cutoff):
+    """Pareja, partido a partido y mercado a mercado, lo que predijo cada
+    `ModelVersion` ANTES del pitido inicial (`ModelComparisonCut`, escrito
+    por `capture_comparisons`) con lo que de verdad paso. Nunca recalcula
+    features con el estado actual de la base de datos -- por eso esta
+    evidencia (a diferencia de `promotion_service.evaluate_and_promote`)
+    si puede sustentar una activacion real, ver `promote_from_frozen_evidence`."""
     observations = defaultdict(lambda: defaultdict(list))
     corner_cuts = defaultdict(list)
     experimental_cuts = defaultdict(list)
@@ -344,6 +363,15 @@ def comparison_report(db, *, as_of=None):
             actual = selection_outcome(market, match.home_goals, match.away_goals, corners)
             if actual is not None:
                 observations[key][market].append((match.id, round_id, row["titular"], row["candidate"], actual))
+    return observations, corner_cuts, experimental_cuts, experimental_pairs
+
+
+def comparison_report(db, *, as_of=None):
+    from backend.app.services.promotion_service import MIN_OUT_OF_SAMPLE_MATCHES
+
+    cutoff = as_of or utcnow()
+    observations, corner_cuts, experimental_cuts, experimental_pairs = _frozen_observations(db, cutoff)
+
     def info(version):
         if version is None:
             return None
@@ -378,7 +406,7 @@ def comparison_report(db, *, as_of=None):
             "comparison_status": "no_titular" if not active else (
                 "insufficient_sample" if paired < MIN_OUT_OF_SAMPLE_MATCHES else "paired_evidence_available"
             ),
-            "promotion_status": "blocked_uncertified_provenance",
+            "promotion_status": _promotion_status(candidate, metrics),
             "history": [{"id": row.id, "created_at": row.created_at.isoformat() + "Z",
                          "state": "in_service" if active and row.id == active.id else
                          "inactive" if row.is_active is False else "legacy"}
@@ -402,3 +430,108 @@ def comparison_report(db, *, as_of=None):
             entry["corner_tracking"] = dict(candidate=pinned, **summarize_corners(corner_cuts[pinned["sha256"]]))
         output.append(entry)
     return output
+
+
+def _qualifies(metrics):
+    """Puerta de calidad para una activacion real. El mercado `1x2` (el
+    unico que toda competicion tiene siempre) debe mostrar una mejora
+    ESTADISTICAMENTE real (intervalo de confianza de la diferencia de
+    Brier por debajo de cero entero, nunca solo la media) sobre una
+    muestra pareada grande (`MIN_FROZEN_PROMOTION_MATCHES`). Ningun OTRO
+    mercado puede mostrar una regresion igual de real -- nunca cambiar un
+    1x2 mejor por un cordners/btts peor."""
+    primary = metrics.get("1x2")
+    if not primary or primary["matches"] < MIN_FROZEN_PROMOTION_MATCHES:
+        return False, "insufficient_frozen_sample"
+    interval = primary["delta"]["brier_interval"]
+    if not interval or interval[1] >= 0:
+        return False, "no_significant_improvement"
+    for market, metric in metrics.items():
+        if market == "1x2":
+            continue
+        regression_interval = metric["delta"]["brier_interval"]
+        if regression_interval and regression_interval[0] > 0:
+            return False, f"regression_on_{market}"
+    return True, None
+
+
+def _promotion_status(candidate, metrics):
+    if candidate is None:
+        return "no_candidate"
+    tracking = (candidate.hyperparameters or {}).get("frozen_promotion") or {}
+    if tracking.get("status") == "promoted":
+        return "promoted"
+    qualifies, reason = _qualifies(metrics)
+    if not qualifies:
+        return f"not_qualified:{reason}"
+    sustained = tracking.get("sustained_days", 0)
+    return f"qualifying:{sustained}/{PROMOTION_SUSTAIN_DAYS}_days"
+
+
+def promote_from_frozen_evidence(db, *, now=None, competition_codes=COVERED):
+    """Trabajo diario: la UNICA via por la que un candidato reentrenado
+    puede llegar a sustituir al modelo que de verdad sirve predicciones
+    (`learning-train`/`train_due` solo crea candidatos inactivos, nunca
+    activa nada). Usa EXCLUSIVAMENTE la evidencia congelada sin fugas de
+    `_frozen_observations` (capturada ANTES del pitido inicial) -- nunca
+    la comparacion "replay" de `promotion_service.evaluate_and_promote`,
+    que recalcula features con el estado ACTUAL de la base de datos y
+    puede filtrar informacion que el sistema solo supo despues (ver el
+    docstring de ese modulo).
+
+    Peticion real del usuario: "quiero que el modelo aprenda... necesito
+    un modelo que este aprendiendo cada dia" -- sin renunciar a la otra
+    peticion real detras de `ModelVersion.is_active` (ver su comentario en
+    `db/models/modeling.py`): "no quiero reentrenamientos automaticos que
+    puedan empeorar el sistema sin validacion". Ambas se cumplen aqui: los
+    candidatos se reentrenan sin parar, pero solo sustituyen al titular
+    tras sostener una mejora real, sin fugas y significativa durante
+    `PROMOTION_SUSTAIN_DAYS` dias seguidos -- igual que el Campeon-Aspirante
+    de Centro de Bots nunca corona por una sola jornada.
+    """
+    now = now or utcnow()
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": PROMOTION_LOCK})
+    observations, *_ = _frozen_observations(db, now)
+    reports = []
+    for code in competition_codes:
+        active, candidate = versions_for(db, code, now)
+        if not active or not candidate or not candidate.artifact_path:
+            continue
+        metrics = {k: _scores(rows) for k, rows in observations[active.id, candidate.id].items() if rows}
+        qualifies, reason = _qualifies(metrics)
+        tracking = (candidate.hyperparameters or {}).get("frozen_promotion") or {}
+        if not qualifies:
+            if tracking.get("status") == "qualifying":
+                candidate.hyperparameters = {
+                    **(candidate.hyperparameters or {}),
+                    "frozen_promotion": {"status": "not_qualified", "reason": reason, "checked_at": now.isoformat()},
+                }
+                db.flush()
+            reports.append({"competition": code, "promoted": False, "reason": reason})
+            continue
+        first_qualified_at = tracking.get("first_qualified_at")
+        first_qualified = dt.datetime.fromisoformat(first_qualified_at) if first_qualified_at else now
+        sustained_days = (now - first_qualified).days
+        if sustained_days < PROMOTION_SUSTAIN_DAYS:
+            candidate.hyperparameters = {
+                **(candidate.hyperparameters or {}),
+                "frozen_promotion": {"status": "qualifying", "first_qualified_at": first_qualified.isoformat(),
+                                     "sustained_days": sustained_days, "checked_at": now.isoformat()},
+            }
+            db.flush()
+            reports.append({"competition": code, "promoted": False, "reason": "qualifying",
+                            "sustained_days": sustained_days, "required_days": PROMOTION_SUSTAIN_DAYS})
+            continue
+        active.is_active = False
+        candidate.is_active = True
+        candidate.hyperparameters = {
+            **(candidate.hyperparameters or {}),
+            "frozen_promotion": {"status": "promoted", "promoted_at": now.isoformat(), "sustained_days": sustained_days,
+                                 "previous_model_version_id": active.id,
+                                 "matched_fixtures_1x2": metrics["1x2"]["matches"]},
+        }
+        db.flush()
+        reports.append({"competition": code, "promoted": True, "previous_model_version_id": active.id,
+                        "new_model_version_id": candidate.id, "sustained_days": sustained_days})
+    return reports
