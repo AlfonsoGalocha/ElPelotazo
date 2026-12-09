@@ -91,3 +91,10 @@
 .win-row-coverage { margin-top:.22rem; }
 .win-row-coverage summary { font-size:.69rem; }
 .win-row-coverage .win-contract { font-size:.69rem; margin-top:.25rem; }
+.win-market-filter { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .75rem; }
+.win-market-filter button { display:flex; align-items:center; gap:.5rem; min-height:2.75rem; padding:.35rem .65rem;
+  border:1px solid var(--win-border); border-radius:.55rem; background:var(--win-base); font-size:.85rem; }
+.win-switch-track { display:inline-flex; align-items:center; width:2.05rem; height:1.13rem; padding:.16rem; border-radius:999px; background:#654d70; }
+.win-switch-track::before { content:""; display:block; width:.81rem; height:.81rem; border-radius:50%; background:#f0d7fa; }
+.win-market-filter button[aria-checked=true] .win-switch-track { background:#7953a0; justify-content:flex-end; }
+.win-market-filter button[aria-checked=true] .win-switch-track::before { background:var(--win-gold); }

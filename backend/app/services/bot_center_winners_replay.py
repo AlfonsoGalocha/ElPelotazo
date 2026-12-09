@@ -13,7 +13,7 @@ from backend.app.services import bot_center_winners as winners, capital_lab as l
 from backend.app.services.capital_methods import METHOD_SIZERS
 
 _lock = Lock()
-_cached = None
+_cached = {}
 
 
 def stamp(value):
@@ -50,7 +50,7 @@ def verified_clock(inputs, selected, now):
     return usable,timing,observed
 
 
-def replay_rows(db, now):
+def replay_rows(db, now, *, no_corners=False):
     inputs = lab.HistoricalInputs(db, settlement_mode="traditional")
     configs = (db.query(Bot,BotConfig).join(BotConfig,BotConfig.bot_id==Bot.id)
                .filter(BotConfig.created_at<=now).order_by(Bot.id,BotConfig.version).all())
@@ -77,7 +77,8 @@ def replay_rows(db, now):
             selected = []
             for row in raw:
                 pick = lab._historical_pick(row,cfg.strategy,cfg.market_scope)
-                if (pick and admissible(row,pick,now) and lab._market_scope_matches(pick["market"],cfg.market_scope)
+                if (pick and (not no_corners or lab._market_scope_matches(pick["market"],"no_corners"))
+                        and admissible(row,pick,now) and lab._market_scope_matches(pick["market"],cfg.market_scope)
                         and (not source[4] or row["league"] in source[4])
                         and (not source[5] or pick["market"] in source[5])):
                     selected.append((row,pick))
@@ -124,7 +125,7 @@ def replay_rows(db, now):
                                  created_at=min(r.decision_at for r in records))
         value = winners._period_row("historical",window,now,bot,ledger,records,sorted(winners._events(records)),
                                     by_operation,{cfg.id:cfg},{cfg.id:winners._configuration(cfg)},
-                                    None,None,None,policy,stats,reconstructed=True)
+                                    None,None,None,policy,stats,reconstructed=True,no_corners=no_corners)
         if value is not None:
             rows.append(dict(value, replay_config_id=cfg.id, replay_config_version=cfg.version,
                              replay_config_created_at=winners.iso(cfg.created_at), replay_opportunities=available))
@@ -134,13 +135,14 @@ def replay_rows(db, now):
     return {"historical":window},{"historical":rows},coverage
 
 
-def snapshot(db, now):
-    global _cached
+def snapshot(db, now, *, no_corners=False):
     with _lock:
         caps = db.query(func.count(StrategyCapture.match_id),func.max(StrategyCapture.captured_at)).one()
         configs = db.query(func.count(BotConfig.id),func.max(BotConfig.id)).one()
         key = (db.get_bind().engine,tuple(caps),tuple(configs))
-        if _cached and _cached[0]==key and timedelta(0)<=now-_cached[1]<timedelta(minutes=5):
-            return _cached[1:], True
-        _cached = (key,now,*replay_rows(db,now))
-        return _cached[1:], False
+        cached = _cached.get(no_corners)
+        if cached and cached[0]==key and timedelta(0)<=now-cached[1]<timedelta(minutes=5):
+            return cached[1:], True
+        cached = (key,now,*replay_rows(db,now,no_corners=no_corners))
+        _cached[no_corners] = cached
+        return cached[1:], False

@@ -53,3 +53,9 @@ Los empates comparten posición. Se agrupan operaciones equivalentes por partido
 ## Operación local
 
 El scheduler existente actualiza los registros que Ganadores lee. La pantalla revalida mientras está visible. La reconstrucción usa un caché separado del ranking observado y se ejecuta al solicitar su pestaña. En ningún caso se escriben bots, balances ni resultados históricos desde este servicio.
+
+### Interruptor Sin córners
+
+`no_corners=true` retira los mercados cuyo identificador empieza por `corners_` antes de calcular tarjetas, métricas, agrupaciones y posiciones. Se conservan las operaciones de otros mercados de los bots mixtos. En seguimiento observado se usan sus importes registrados y se reconstruye el saldo y la exposición del subconjunto. En el replay se dimensionan las selecciones archivadas restantes con Capital Lab. El filtro no sustituye una selección de córners por otro mercado. Las estimaciones materializadas de Arena y Supervisor sobre la muestra completa quedan fuera de la vista filtrada.
+
+La tarjeta semanal muestra el número de partidos y liquidaciones del martes al jueves y la participación del líder en esos días. Para el ciclo del 1 al 7 de diciembre de 2026, Strategy Lab conserva capturas de 17 partidos del martes, 30 del miércoles y 17 del jueves. El Centro de Bots solo registró liquidaciones de ese tramo para Tottenham–Fulham, el jueves 3. Sus 182 operaciones explican la diferencia de cobertura entre los dos periodos. El bot #2524 no participó, de modo que sus importes y su puntuación coinciden en ambas ventanas.

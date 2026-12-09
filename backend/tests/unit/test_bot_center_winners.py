@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from backend.app.db.models.bot_center import BotArenaSnapshot, BotLedger, SupervisorReport
+from backend.app.db.models.bot_center import BotArenaSnapshot, BotCenterDecision, BotLedger, SupervisorReport
 from backend.app.services import bot_center_winners as winners
 from backend.app.services.bot_center_arena import refresh_arena_snapshots
 from backend.app.services.bot_center_engine import capture_bot_center_due, create_bot, settle_bot_center_due, start_bot
@@ -97,6 +97,16 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     assert historical["closing_cents"] == ledger.available_cents + ledger.committed_cents + ledger.protected_reserve_cents
     assert historical["supervisor_state"]=="en_observacion"
     assert historical["estimated_risk"] is None
+
+    monkeypatch.setattr(winners, "_cached_without_corners", None)
+    for operation in db.query(BotCenterDecision).filter_by(match_id=first.id, decision="selected"):
+        operation.market = "corners_over_8_5"
+    db.flush()
+    filtered = winners.report(db, no_corners=True, now=finish+timedelta(seconds=1))
+    assert filtered["periods"]["weekend"]["winner"] is None
+    rest = filtered["periods"]["historical"]["winner"]
+    assert rest["settled"] == 1 and rest["profit_cents"] == -1000
+    assert rest["no_corners"] and rest["estimated_risk"] is None
 
 
 def test_correlated_trades_and_sparse_score():

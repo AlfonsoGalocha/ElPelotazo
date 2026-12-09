@@ -27,6 +27,7 @@ CORRELATED = .98
 COMPONENTS = tuple(DEFAULT_WEIGHTS)
 _lock = Lock()
 _cached = None
+_cached_without_corners = None
 
 class Decision(NamedTuple):
     id: int
@@ -177,7 +178,7 @@ def _observed_stats(observations, cache):
 
 
 def _period_row(name, window, now, bot, ledger, rows, events, by_operation, configs, configurations,
-                status, arena, bootstrap, policy, stats, *, reconstructed=False):
+                status, arena, bootstrap, policy, stats, *, reconstructed=False, no_corners=False):
     start, end = window
     if start is None or end <= start or ledger.created_at >= end:
         return None
@@ -185,6 +186,8 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
                      and r.settled_at is not None), key=lambda r: (r.settled_at, r.id))
     if not cohort:
         return None
+    weekend_open = periods(now)["weekend"][0] if name == "week" else None
+    early = [r for r in cohort if weekend_open is not None and r.kickoff_utc < weekend_open]
     observations = tuple(by_operation[r.id] for r in cohort if r.id in by_operation)
     cfg = configs[cohort[-1].bot_config_id]
     versions = {r.bot_config_id for r in cohort}
@@ -233,7 +236,8 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
                 else "provisional" if observations else "observed",
                 risk_category=coliseum.category(book["mean_exposure"], coliseum.progression(cfg), policy),
                 estimated_risk=_stored_risk(name, observations, end, cfg, versions, arena, bootstrap),
-                late_settlements=sum(r.settled_at >= end for r in cohort), **book)
+                late_settlements=sum(r.settled_at >= end for r in cohort), no_corners=no_corners,
+                early_week_settled=len(early), early_week_profit_cents=sum(r.profit_cents for r in early), **book)
     profit_component = 50+50*tanh(5*profit/max(opening,ledger.initial_capital_cents)) if opening > 0 else None
     components = dict(profit=profit_component,growth=growth, efficiency=50+50*tanh(roi) if roi is not None else None,
                       protection=protection, robustness=robustness,
@@ -243,7 +247,8 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
     operations = tuple(sorted((r.match_id,r.market,r.stake_cents,r.settlement_status or "pending",
                                r.profit_cents or 0,r.odds_price)
                               for r in rows if start <= r.kickoff_utc < end))
-    return dict(data, components=components, _operations=operations, _configuration=configurations[cfg.id])
+    return dict(data, components=components, _operations=operations, _configuration=configurations[cfg.id],
+                _early_week_matches={r.match_id for r in early})
 
 
 def _configuration(cfg):
@@ -263,7 +268,7 @@ def _revision(db, now):
     return tuple(settlements), decisions, report, arena, tuple(bots)
 
 
-def _build(db, now):
+def _build(db, now, *, no_corners=False):
     query = db.query(Bot, BotLedger, BotArenaSnapshot, Report).join(BotLedger, BotLedger.bot_id == Bot.id)
     query = query.outerjoin(BotArenaSnapshot, (BotArenaSnapshot.bot_id == Bot.id) & (BotArenaSnapshot.period=="cumulative"))
     bots = _report_join(query, "state_classification", now).all()
@@ -277,6 +282,8 @@ def _build(db, now):
         & ((S.status=="void") | (S.settled_at>=D.kickoff_utc)),
     ).filter(D.decision=="selected", D.stake_cents>0, D.decision_at<=now, D.decision_at<D.kickoff_utc,
              D.sequence_label=="real_time", D.market.is_not(None), D.probability.is_not(None), D.odds_price>1)
+    if no_corners:
+        entries = entries.filter(~D.market.startswith("corners_", autoescape=True))
     grouped = defaultdict(list)
     config_ids = set()
     first = None
@@ -302,23 +309,29 @@ def _build(db, now):
         for name in ("weekend","week","historical"):
             window = windows[name]
             value = _period_row(name, window, now, bot, ledger, rows, events, by_operation, configs, configurations,
-                                status, arena, bootstraps[bot.id], policy, stats)
+                                status, None if no_corners else arena, None if no_corners else bootstraps[bot.id],
+                                policy, stats, no_corners=no_corners)
             if value is not None:
                 result[name].append(value)
     result["last_week"] = result["week"]
     return windows, result
 
 
-def _snapshot(db, now):
-    global _cached
+def _snapshot(db, now, *, no_corners=False):
+    global _cached, _cached_without_corners
     with _lock:
         revision = _revision(db, now)
         key = (db.get_bind().engine, tuple(start for start, _ in periods(now).values()), revision)
-        if _cached and _cached[0] == key and now >= _cached[1] and now - _cached[1] < timedelta(seconds=120):
-            return _cached[1:], True
-        windows, rows = _build(db, now)
-        _cached = (key, now, windows, rows, revision[0][1])
-        return _cached[1:], False
+        cached = _cached_without_corners if no_corners else _cached
+        if cached and cached[0] == key and now >= cached[1] and now - cached[1] < timedelta(seconds=120):
+            return cached[1:], True
+        windows, rows = _build(db, now, no_corners=no_corners)
+        cached = (key, now, windows, rows, revision[0][1])
+        if no_corners:
+            _cached_without_corners = cached
+        else:
+            _cached = cached
+        return cached[1:], False
 
 
 def score_breakdown(row, weights):
@@ -427,17 +440,17 @@ def _ranking(rows, mode, weights, group, *, similarities=True):
 
 
 def report(db, *, period=None, mode="general", strategy=None, category=None, page=1, size=25,
-           group=True, weights=None, source="observed", now=None):
+           group=True, weights=None, source="observed", no_corners=False, now=None):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     weights = weights or DEFAULT_WEIGHTS
     coverage = None
     if source=="replay":
         from backend.app.services import bot_center_winners_replay
-        (computed,windows,rows,coverage), cached = bot_center_winners_replay.snapshot(db,now)
+        (computed,windows,rows,coverage), cached = bot_center_winners_replay.snapshot(db,now,no_corners=no_corners)
         settlement = None
         selected = ("historical",)
     else:
-        (computed, windows, rows, settlement), cached = _snapshot(db,now)
+        (computed, windows, rows, settlement), cached = _snapshot(db,now,no_corners=no_corners)
         selected = (period,) if period else ("weekend","week","historical")
     periods_data = {}
     for name in selected:
@@ -459,6 +472,8 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
         periods_data[name] = dict(start=iso(start),end=iso(end),end_exclusive=True, bots=len(all_rows),
                                   settlements=sum(r["settled"] for r in all_rows), winner=winner, category_leaders=leaders,
                                   strategy_leaders=strategies if mode=="strategy" else {},
+                                  early_week_matches=len(set().union(*(r["_early_week_matches"] for r in all_rows))),
+                                  early_week_settled=sum(r["early_week_settled"] for r in all_rows),
                                   total=total,page=page_number,page_size=size,
                                   rows=ranking[(page_number-1)*size:page_number*size])
     return dict(computed_at=iso(computed), last_settlement_at=iso(settlement), update_status="cached" if cached else "updated",

@@ -20,6 +20,7 @@ def report(
     page: int = Query(1, ge=1),
     size: int = Query(10, ge=1, le=50),
     group: bool = True,
+    no_corners: bool = False,
     weights: str | None = Query(None, max_length=30),
     db: Session = Depends(get_db),
 ):
@@ -37,4 +38,4 @@ def report(
             raise HTTPException(422, "Indica seis pesos enteros no negativos que sumen 100") from exc
         custom = dict(zip(winners.COMPONENTS, values))
     return winners.report(db, period=period, mode=sort, strategy=strategy, category=category, page=page,
-                          size=size, group=group, weights=custom, source=source)
+                          size=size, group=group, weights=custom, source=source, no_corners=no_corners)

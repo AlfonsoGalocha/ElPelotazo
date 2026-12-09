@@ -77,6 +77,11 @@ try {
     await writeFile(join(output,`ganadores-${width}.png`),Buffer.from(screenshot.data,"base64"));
     console.log(`${width} px: tres tarjetas, Top 10 y sin desbordamiento`);
   }
+  await inspect("document.querySelector('.win-market-filter button').click(); true");
+  await wait("location.search.includes('winner_no_corners=true') && document.querySelector('.win-market-filter button[aria-checked=true]')");
+  assert.ok(await inspect("document.querySelector('.win-cards').textContent.includes('Sin córners')"));
+  await inspect("document.querySelector('.win-market-filter button').click(); true");
+  await wait("location.search.includes('winner_no_corners=false') && document.querySelector('.win-market-filter button[aria-checked=false]')");
   await navigate("/bot-center?tab=winners&winner_period=last_week",
     "document.querySelector('#ranking-week tbody')");
   assert.ok(await inspect("document.querySelector('#ranking-week tbody').rows.length <= 25"));

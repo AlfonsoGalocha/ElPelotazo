@@ -29,12 +29,13 @@ type Bot = Member & {
   equivalent_count:number;equivalent_bots:Member[];configuration_peers:Member[];correlated_bots:Member[];position:number;tied:boolean;near:boolean;
   components:Record<string,number|null>; score_contributions:Record<string,number>;
   source:"observed"|"replay";replay_config_id?:number;replay_config_version?:number;
+  no_corners:boolean;early_week_settled:number;early_week_profit_cents:number;
   book_profit_cents:number;book_growth:number|null;late_profit_cents:number;carry_profit_cents:number;reconciliation_cents:number;
   estimated_risk:null|{loss_probability:number|null;ruin_probability:number|null;heavy_drawdown_probability:number|null;
     arena_at:string|null;bootstrap_at:string|null};
 };
 type Period = {start:string|null;end:string;bots:number;settlements:number;winner:Bot|null;category_leaders:Partial<Record<keyof typeof categories,Bot>>;
-  strategy_leaders:Record<string,Bot>;total:number;page:number;page_size:number;rows:Bot[]};
+  early_week_matches:number;early_week_settled:number;strategy_leaders:Record<string,Bot>;total:number;page:number;page_size:number;rows:Bot[]};
 type Report = {computed_at:string;last_settlement_at:string|null;update_status:string;weights:Record<string,number>;
   periods:Partial<Record<PeriodName,Period>>;
   coverage?:{archive_start:string|null;reconstruction_start:string|null;archive_captures:number;configurations_considered:number;
@@ -101,7 +102,7 @@ function shortMethod(bot:Bot) {
 
 function Contract({bot}:{bot:Bot}) {
   const band=bot.band==="principal" ? "1,35–1,90" : bot.band.replaceAll(".",",").replace("-","–");
-  return <p className="win-contract">Cuotas {band} · {marketLabel(bot.market_scope)} · {scopes[bot.competition_scope] ?? bot.competition_scope}
+  return <p className="win-contract">Cuotas {band} · {(bot.no_corners ? "Sin córners" : marketLabel(bot.market_scope))} · {scopes[bot.competition_scope] ?? bot.competition_scope}
     {!!bot.competition_codes.length && ` · ${bot.competition_codes.join(", ")}`}
     {bot.replay_config_version && ` · Configuración v${bot.replay_config_version}`}
     {bot.config_versions > 1 && ` · ${bot.config_versions} versiones en el periodo · se muestra la última liquidada`}
@@ -132,6 +133,11 @@ function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
   return <article className="win-card" data-period={period}>
     <div className="win-card-title"><Icon size={22} aria-hidden/><h2>{periods[period]}</h2></div>
     <PeriodRange data={data} period={period}/>
+    {period==="week" && <p className="win-range">
+      Del martes al jueves: {num.format(data.early_week_matches)} partidos y {num.format(data.early_week_settled)} liquidaciones de bots.
+      {bot && (bot.early_week_settled ? ` El líder registró ${bot.early_week_settled}, con ${eur(bot.early_week_profit_cents)} de beneficio.`
+        : " El líder no registró liquidaciones en esos tres días.")}
+    </p>}
     {period==="historical" && <p className="win-range">{bot?.source==="replay" ? "Simulación reconstruida" : "Seguimiento observado"}</p>}
     {bot ? <>
       <div className="win-tags">
@@ -204,6 +210,7 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
       <input type="hidden" name="tab" value="winners"/>
       <input type="hidden" name="winner_period" value={period}/>
       {query.winner_source && <input type="hidden" name="winner_source" value={query.winner_source}/>}
+      {query.winner_no_corners && <input type="hidden" name="winner_no_corners" value={query.winner_no_corners}/>}
       {query.winner_weights && <input type="hidden" name="winner_weights" value={query.winner_weights}/>}
       <label>Clasificación<select name="winner_sort" defaultValue={mode}>
         {Object.entries(modes).map(([v,label])=><option key={v} value={v}>{label}</option>)}
@@ -247,7 +254,7 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
         <span>Página {data.page} de {Math.ceil(data.total/data.page_size)} · {data.total} posiciones</span>
         {data.page*data.page_size<data.total && <Link href={pageLink(data.page+1)} prefetch={false}>Siguiente</Link>}
       </>}
-      {full && <Link href="/bot-center" prefetch={false}>Volver al resumen</Link>}
+      {full && <Link href={query.winner_no_corners ? "/bot-center?winner_no_corners=true" : "/bot-center"} prefetch={false}>Volver al resumen</Link>}
     </div>
     {mode==="strategy" && !query.winner_strategy && <details className="win-category" open>
       <summary>Líderes por estrategia predictiva</summary>
@@ -269,6 +276,7 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
 
 export default async function Winners({query}:{query:Query}) {
   const replay=query.winner_source==="replay";
+  const noCorners=query.winner_no_corners==="true";
   const current=replay ? "historical" : own(periods,query.winner_period)
     ? query.winner_period==="last_week" ? "week" : query.winner_period : null;
   const mode=own(modes,query.winner_sort) ? query.winner_sort : "general";
@@ -277,6 +285,7 @@ export default async function Winners({query}:{query:Query}) {
   const filters:Query={
     winner_sort:mode,
     winner_source:replay ? "replay" : undefined,
+    winner_no_corners:noCorners ? "true" : undefined,
     winner_strategy:own(STRATEGY_LABELS,query.winner_strategy) ? query.winner_strategy : undefined,
     winner_category:own(categories,query.winner_category) ? query.winner_category : undefined,
     winner_group:query.winner_group==="false" ? "false" : "true",
@@ -288,6 +297,10 @@ export default async function Winners({query}:{query:Query}) {
     page:String(Math.max(1,Number.parseInt(query.winner_page ?? "1",10)||1))});
   if (current) expanded.set("period",current);
   if (replay) expanded.set("source","replay");
+  if (noCorners) {
+    topParams.set("no_corners","true");
+    expanded.set("no_corners","true");
+  }
   if (filters.winner_strategy) expanded.set("strategy",filters.winner_strategy);
   if (filters.winner_category) expanded.set("category",filters.winner_category);
   if (validWeights && weights) expanded.set("weights",weights);
@@ -305,8 +318,18 @@ export default async function Winners({query}:{query:Query}) {
       <p>Actualizado {date(base.computed_at)} <span>· {base.update_status==="cached" ? "En caché" : "Al día"}</span>
       {base.last_settlement_at && <span> · Última liquidación {date(base.last_settlement_at)}</span>}</p>
     </div>
+    <form method="get" action="/bot-center" className="win-market-filter">
+      <input type="hidden" name="tab" value="winners"/>
+      {current && <input type="hidden" name="winner_period" value={current}/>}
+      {Object.entries(filters).filter(([key,value])=>key!=="winner_no_corners" && value).map(([key,value])=>
+        <input key={key} type="hidden" name={key} value={value}/>)}
+      <button type="submit" role="switch" aria-checked={noCorners} name="winner_no_corners" value={noCorners ? "false" : "true"}>
+        <span className="win-switch-track" aria-hidden="true"/>Sin córners
+      </button>
+      {noCorners && <p className="win-range">Las cifras observadas usan solo operaciones sin córners y conservan sus importes registrados.</p>}
+    </form>
     <div className="win-cards">{primary.map(period=><WinnerCard key={period} period={period} data={base.periods[period]!}/>)}</div>
-    <Link className="win-week-link" href={rankingUrl("historical",{winner_source:replay ? undefined : "replay",winner_weights:filters.winner_weights})} prefetch={false}>
+    <Link className="win-week-link" href={rankingUrl("historical",{winner_source:replay ? undefined : "replay",winner_weights:filters.winner_weights,winner_no_corners:filters.winner_no_corners})} prefetch={false}>
       {replay ? "Consultar seguimiento observado" : "Consultar histórico reconstruido con Capital Lab"}
     </Link>
     {replay && <section className="win-ranking" aria-label="Simulación histórica">
@@ -320,7 +343,7 @@ export default async function Winners({query}:{query:Query}) {
     {current && expandedPeriod && <Ranking key={`${current}-${replay}`} period={current} data={expandedPeriod} full query={filters} mode={mode}/>}
     {primary.filter(period=>period!==current || !expandedPeriod).map(period=>
       <Ranking key={period} period={period} data={base.periods[period]!} full={false} mode="general"
-               query={{winner_weights:filters.winner_weights}}/>)}
+               query={{winner_weights:filters.winner_weights,winner_no_corners:filters.winner_no_corners}}/>)}
     <details className="win-how"><summary>Cómo se calcula el ranking</summary>
       <p>La posición general combina beneficio relativo, crecimiento sobre la banca de inicio, ROI sobre volumen liquidado, protección frente a caídas y saldo abierto, beneficio sin la mejor jornada y consistencia. Las métricas se llevan a una escala de 0 a 100. La protección solo resta puntos por riesgo. Un volumen pequeño reduce los aportes positivos de ROI y consistencia. El Top 10 desglosa las contribuciones de cada componente.</p>
       <p>El resultado se acerca a 50 con muestras pequeñas: la fracción observada es partidos distintos / (partidos distintos + 50). Con una liquidación válida ya hay clasificación descriptiva. El estado de validación procede del informe del Supervisor.</p>
@@ -329,6 +352,7 @@ export default async function Winners({query}:{query:Query}) {
       <p>Las estimaciones se muestran aparte cuando Arena o el Supervisor tienen un informe compatible. Los equivalentes comparten partidos, mercados, importes y resultados. Se muestran grupos de correlación de al menos 0,98 en retornos sobre las mismas selecciones a partir de cinco partidos.</p>
       <form className="win-filters" action="/bot-center" method="get">
         <input type="hidden" name="tab" value="winners"/>
+        {noCorners && <input type="hidden" name="winner_no_corners" value="true"/>}
         <label>Pesos separados por comas<input name="winner_weights" inputMode="text" defaultValue={Object.values(base.weights).join(",")}
           pattern="[0-9]+(,[0-9]+){5}" aria-describedby="winner-weights-help"/></label>
         <button type="submit">Actualizar pesos</button>
