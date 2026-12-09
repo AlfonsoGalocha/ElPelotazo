@@ -82,6 +82,21 @@ try {
   assert.ok(await inspect("document.querySelector('.win-cards').textContent.includes('Sin córners')"));
   await inspect("document.querySelector('.win-market-filter button').click(); true");
   await wait("location.search.includes('winner_no_corners=false') && document.querySelector('.win-market-filter button[aria-checked=false]')");
+  await inspect(`(() => {
+    const form=document.querySelector('.win-minimum');
+    form.elements.winner_min.value='100000';
+    form.requestSubmit();
+    return true;
+  })()`);
+  await wait("location.search.includes('winner_min=100000') && document.querySelectorAll('.win-cards .win-card .win-empty').length===3");
+  assert.ok(await inspect("document.querySelector('#muestra-week summary').textContent.includes('Muestra insuficiente')"));
+  await inspect(`(() => {
+    const form=document.querySelector('.win-minimum');
+    form.elements.winner_min.value='10';
+    form.requestSubmit();
+    return true;
+  })()`);
+  await wait("location.search.includes('winner_min=10') && document.querySelectorAll('.win-cards .win-name').length===3");
   await navigate("/bot-center?tab=winners&winner_period=last_week",
     "document.querySelector('#ranking-week tbody')");
   assert.ok(await inspect("document.querySelector('#ranking-week tbody').rows.length <= 25"));

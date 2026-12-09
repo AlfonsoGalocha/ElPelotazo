@@ -59,3 +59,20 @@ El scheduler existente actualiza los registros que Ganadores lee. La pantalla re
 `no_corners=true` retira los mercados cuyo identificador empieza por `corners_` antes de calcular tarjetas, métricas, agrupaciones y posiciones. Se conservan las operaciones de otros mercados de los bots mixtos. En seguimiento observado se usan sus importes registrados y se reconstruye el saldo y la exposición del subconjunto. En el replay se dimensionan las selecciones archivadas restantes con Capital Lab. El filtro no sustituye una selección de córners por otro mercado. Las estimaciones materializadas de Arena y Supervisor sobre la muestra completa quedan fuera de la vista filtrada.
 
 La tarjeta semanal muestra el número de partidos y liquidaciones del martes al jueves y la participación del líder en esos días. Para el ciclo del 1 al 7 de diciembre de 2026, Strategy Lab conserva capturas de 17 partidos del martes, 30 del miércoles y 17 del jueves. El Centro de Bots solo registró liquidaciones de ese tramo para Tottenham–Fulham, el jueves 3. Sus 182 operaciones explican la diferencia de cobertura entre los dos periodos. El bot #2524 no participó, de modo que sus importes y su puntuación coinciden en ambas ventanas.
+
+### Mínimo de clasificación
+
+Cada periodo exige diez liquidaciones válidas por defecto. La pantalla permite cambiar el mínimo para la consulta actual mediante `winner_min` y la API usa `min_settlements`. Se cuentan resultados ganados o perdidos de operaciones únicas por partido y mercado. Los nulos y pendientes quedan fuera del recuento. El filtro **Sin córners** se aplica antes de contar. El seguimiento observado y la simulación histórica comprueban su propia muestra de forma independiente.
+
+El corte se aplica antes de puntuar, ordenar, agrupar equivalencias o asignar ganadores por categoría y estrategia. Las cifras de elegibles y excluidos cuentan bots antes de agrupar. La sección paginada **Muestra insuficiente** deja consultar los bots excluidos sin asignarles posiciones. En el seguimiento se incluyen también bots con evidencia de actividad durante la ventana y cero liquidaciones. Si el periodo carece de elegibles, la pantalla mantiene el mínimo indicado y muestra que todavía no hay ganador. Este filtro de presentación no cambia los umbrales científicos del Supervisor.
+
+Verificación local del 9 de diciembre de 2026 a las 09:25, Europe/Madrid, con el mínimo predeterminado:
+
+| Filtro | Periodo | Ganador | Liquidaciones válidas | Elegibles | Muestra insuficiente |
+|---|---|---:|---:|---:|---:|
+| Todos | Último fin de semana | #2524 | 13 | 681 | 1.841 |
+| Todos | Última semana | #2524 | 13 | 681 | 1.841 |
+| Todos | Histórico observado | #2524 | 17 | 759 | 1.763 |
+| Sin córners | Último fin de semana | #997 | 11 | 525 | 1.157 |
+| Sin córners | Última semana | #1555 | 20 | 525 | 1.157 |
+| Sin córners | Histórico observado | #997 | 11 | 560 | 1.122 |

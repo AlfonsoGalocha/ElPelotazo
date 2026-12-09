@@ -98,3 +98,6 @@
 .win-switch-track::before { content:""; display:block; width:.81rem; height:.81rem; border-radius:50%; background:#f0d7fa; }
 .win-market-filter button[aria-checked=true] .win-switch-track { background:#7953a0; justify-content:flex-end; }
 .win-market-filter button[aria-checked=true] .win-switch-track::before { background:var(--win-gold); }
+.win-minimum { justify-self:start; }
+.win-minimum label { flex:0 1 12rem; }
+.win-sample-list { display:grid; gap:.3rem; padding:.5rem 0; font-size:.8rem; }

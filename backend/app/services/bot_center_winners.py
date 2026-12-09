@@ -12,7 +12,7 @@ from sqlalchemy import String, cast, func, literal
 
 from backend.app.db.models.bot_center import (
     Bot, BotArenaSnapshot, BotCenterDecision as D, BotConfig, BotLedger,
-    BotSettlement as S, SupervisorReport as Report,
+    BotSettlement as S, BotStatusEvent, SupervisorReport as Report,
 )
 from backend.app.db.models.matches import Match
 from backend.app.db.models import Competition
@@ -22,6 +22,7 @@ from backend.app.services import bot_center_supervisor as supervisor, capital_qu
 PERIODS = ("weekend", "week", "last_week", "historical")
 SORTS = ("general", "profit", "efficiency", "defensive", "risk", "strategy")
 DEFAULT_WEIGHTS = dict(profit=15, growth=20, efficiency=10, protection=35, robustness=15, consistency=5)
+DEFAULT_MIN_SETTLEMENTS = 10
 CLOSE_SCORE = 0.25
 CORRELATED = .98
 COMPONENTS = tuple(DEFAULT_WEIGHTS)
@@ -187,7 +188,7 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
     if not cohort:
         return None
     weekend_open = periods(now)["weekend"][0] if name == "week" else None
-    early = [r for r in cohort if weekend_open is not None and r.kickoff_utc < weekend_open]
+    early = [r for r in cohort if weekend_open is not None and r.kickoff_utc < weekend_open and r.id in by_operation]
     observations = tuple(by_operation[r.id] for r in cohort if r.id in by_operation)
     cfg = configs[cohort[-1].bot_config_id]
     versions = {r.bot_config_id for r in cohort}
@@ -225,7 +226,9 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
                 carry_profit_cents=carry_profit, reconciliation_cents=book_delta-profit+late_profit-carry_profit,
                 volume_cents=sum(o.stake for o in observations),
                 wins=curve["wins"], losses=len(observations)-curve["wins"], voids=len(cohort)-len(observations),
-                settled=len(cohort), hit_rate=curve["accuracy"], max_drawdown_cents=curve["max_drawdown_cents"],
+                settled=len(cohort),
+                valid_settlements=len({(o.opportunity.match_id, o.opportunity.market) for o in observations}),
+                hit_rate=curve["accuracy"], max_drawdown_cents=curve["max_drawdown_cents"],
                 max_drawdown=pct(curve["max_drawdown_cents"]), current_drawdown=pct(curve["current_drawdown_cents"]),
                 stability=stability, consistency=curve["consistency"],
                 matches=sample["distinct_matches"], days=sample["distinct_jornadas"],
@@ -285,24 +288,32 @@ def _build(db, now, *, no_corners=False):
     if no_corners:
         entries = entries.filter(~D.market.startswith("corners_", autoescape=True))
     grouped = defaultdict(list)
-    config_ids = set()
     first = None
     for entry in entries.yield_per(3000):
         row = Decision(*entry)
         grouped[row.bot_id].append(row)
-        config_ids.add(row.bot_config_id)
         if row.settled_at is not None and row.kickoff_utc <= now:
             first = min(first, row.kickoff_utc) if first is not None else row.kickoff_utc
-    configs = {cfg.id:cfg for cfg in db.query(BotConfig).filter(BotConfig.id.in_(config_ids))}
+    configs = {cfg.id:cfg for cfg in db.query(BotConfig).filter(BotConfig.created_at <= now)}
+    by_bot = defaultdict(list)
+    for cfg in configs.values():
+        by_bot[cfg.bot_id].append(cfg)
+    activations = dict(db.query(BotStatusEvent.bot_id, func.min(BotStatusEvent.changed_at))
+                       .filter(BotStatusEvent.state == "active", BotStatusEvent.changed_at <= now)
+                       .group_by(BotStatusEvent.bot_id))
+    starts = dict(db.query(D.bot_id, func.min(D.decision_at)).filter(D.sequence_label == "real_time",
+                                                                   D.decision_at <= now).group_by(D.bot_id))
     configurations = {key:_configuration(cfg) for key,cfg in configs.items()}
     windows = periods(now, first)
     policy = coliseum.rules()
     result = {name:[] for name in PERIODS}
     stats = {}
     for bot, ledger, arena, status in bots:
-        rows = grouped.get(bot.id)
-        if not rows:
-            continue
+        rows = grouped.get(bot.id, ())
+        activity = [date for date in (activations.get(bot.id), starts.get(bot.id),
+                                     bot.status_changed_at if bot.status == "active" else None)
+                    if date is not None]
+        first_activity = min(activity) if activity else None
         events = sorted(_events(rows))
         observed = [r for r in rows if r.settlement_status in ("won","lost")]
         by_operation = {r.id:o for r,o in zip(observed,_observations(observed))}
@@ -313,6 +324,14 @@ def _build(db, now, *, no_corners=False):
                                 policy, stats, no_corners=no_corners)
             if value is not None:
                 result[name].append(value)
+            elif (first_activity is not None and first_activity < window[1]
+                  and (window[0] is None or bot.archived_at is None or bot.archived_at >= window[0])):
+                cfg = max((cfg for cfg in by_bot[bot.id] if cfg.created_at < window[1]),
+                          key=lambda cfg: cfg.version, default=None)
+                if cfg is not None and (not no_corners or cfg.market_scope != "corners_only"):
+                    result[name].append(dict(id=bot.id, name=cfg.name, strategy=cfg.strategy, settled=0,
+                                             valid_settlements=0, risk_category=None, _early_week_matches=set(),
+                                             early_week_settled=0))
     result["last_week"] = result["week"]
     return windows, result
 
@@ -440,7 +459,8 @@ def _ranking(rows, mode, weights, group, *, similarities=True):
 
 
 def report(db, *, period=None, mode="general", strategy=None, category=None, page=1, size=25,
-           group=True, weights=None, source="observed", no_corners=False, now=None):
+           group=True, weights=None, source="observed", no_corners=False,
+           min_settlements=DEFAULT_MIN_SETTLEMENTS, insufficient_page=1, now=None):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     weights = weights or DEFAULT_WEIGHTS
     coverage = None
@@ -457,12 +477,17 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
         all_rows = rows[name]
         filtered = [r for r in all_rows if (not strategy or r["strategy"]==strategy)
                     and (not category or r["risk_category"]==category)]
-        ranking = _ranking(filtered,mode,weights,group)
+        eligible = [r for r in filtered if r["valid_settlements"] >= min_settlements]
+        excluded = sorted((r for r in filtered if r["valid_settlements"] < min_settlements),
+                          key=lambda row: (-row["valid_settlements"], row["id"]))
+        sample_page = min(insufficient_page, max(1, (len(excluded)+size-1)//size))
+        ranking = _ranking(eligible,mode,weights,group)
         winner = next((r for r in ranking if _sort_value(r,mode) is not None), None)
         total = len(ranking)
         page_number = min(page,max(1,(total+size-1)//size))
         start, end = windows[name]
-        general = _ranking(all_rows,"general",weights,False,similarities=False)
+        general = _ranking([r for r in all_rows if r["valid_settlements"] >= min_settlements],
+                           "general",weights,False,similarities=False)
         leaders, strategies = {}, {}
         for r in general:
             if r["score"] is None:
@@ -470,11 +495,14 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
             leaders.setdefault(r["risk_category"],r)
             strategies.setdefault(r["strategy"],r)
         periods_data[name] = dict(start=iso(start),end=iso(end),end_exclusive=True, bots=len(all_rows),
-                                  settlements=sum(r["settled"] for r in all_rows), winner=winner, category_leaders=leaders,
+                                  settlements=sum(r["valid_settlements"] for r in all_rows), winner=winner, category_leaders=leaders,
                                   strategy_leaders=strategies if mode=="strategy" else {},
                                   early_week_matches=len(set().union(*(r["_early_week_matches"] for r in all_rows))),
                                   early_week_settled=sum(r["early_week_settled"] for r in all_rows),
+                                  eligible=len(eligible), insufficient=len(excluded), insufficient_page=sample_page,
+                                  insufficient_rows=[{key:r[key] for key in ("id","name","strategy","valid_settlements")}
+                                                     for r in excluded[(sample_page-1)*size:sample_page*size]],
                                   total=total,page=page_number,page_size=size,
                                   rows=ranking[(page_number-1)*size:page_number*size])
     return dict(computed_at=iso(computed), last_settlement_at=iso(settlement), update_status="cached" if cached else "updated",
-                weights=weights, periods=periods_data, categories=list(coliseum.CATEGORIES), source=source, coverage=coverage)
+                weights=weights, min_settlements=min_settlements, periods=periods_data, categories=list(coliseum.CATEGORIES), source=source, coverage=coverage)

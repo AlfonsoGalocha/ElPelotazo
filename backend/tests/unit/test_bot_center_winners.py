@@ -50,12 +50,12 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
         return match
 
     first = capture(sunday_kickoff)
-    assert winners.report(db, now=late_result-timedelta(seconds=1))["periods"]["weekend"]["winner"] is None
+    assert winners.report(db, min_settlements=1, now=late_result-timedelta(seconds=1))["periods"]["weekend"]["winner"] is None
     first.status, first.home_goals, first.away_goals = "finished", 2, 0
     db.flush()
     settle_bot_center_due(db, now=late_result)
     evaluated = late_result + timedelta(seconds=1)
-    result = winners.report(db, now=evaluated)
+    result = winners.report(db, min_settlements=1, now=evaluated)
     weekend = result["periods"]["weekend"]
     assert weekend["bots"] == 3 and weekend["total"] == 1
     winner = weekend["winner"]
@@ -66,8 +66,8 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     assert winner["pending_closing_cents"] == 1000
     assert result["periods"]["week"]["winner"]["profit_cents"]==500
     assert winner["late_profit_cents"]==500 and winner["reconciliation_cents"]==0
-    assert winners.report(db, now=evaluated+timedelta(seconds=1))["update_status"]=="cached"
-    previous = winners.report(db, period="last_week", now=evaluated)["periods"]["last_week"]
+    assert winners.report(db, min_settlements=1, now=evaluated+timedelta(seconds=1))["update_status"]=="cached"
+    previous = winners.report(db, min_settlements=1, period="last_week", now=evaluated)["periods"]["last_week"]
     assert previous["winner"]["profit_cents"]==500
     assert len(weekend["category_leaders"]) >= 2
 
@@ -80,8 +80,8 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     db.add(SupervisorReport(run_at=finish, scope=f"bot:{a}", report_type="state_classification",
                             payload={"state":"en_observacion","n":2}, created_at=finish))
     db.flush()
-    updated = winners.report(db, now=finish+timedelta(seconds=1), group=False)
-    next_cycle = winners.report(db, now=datetime(2026, 12, 15, 0, 1), group=False)
+    updated = winners.report(db, min_settlements=1, now=finish+timedelta(seconds=1), group=False)
+    next_cycle = winners.report(db, min_settlements=1, now=datetime(2026, 12, 15, 0, 1), group=False)
     week = next_cycle["periods"]["week"]
     assert week["winner"]["profit_cents"]==-1000
     assert week["winner"]["carried_open_count"]==1
@@ -102,11 +102,17 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     for operation in db.query(BotCenterDecision).filter_by(match_id=first.id, decision="selected"):
         operation.market = "corners_over_8_5"
     db.flush()
-    filtered = winners.report(db, no_corners=True, now=finish+timedelta(seconds=1))
+    filtered = winners.report(db, min_settlements=1, no_corners=True, now=finish+timedelta(seconds=1))
     assert filtered["periods"]["weekend"]["winner"] is None
     rest = filtered["periods"]["historical"]["winner"]
     assert rest["settled"] == 1 and rest["profit_cents"] == -1000
     assert rest["no_corners"] and rest["estimated_risk"] is None
+
+    gated = winners.report(db, now=finish+timedelta(seconds=1))
+    for period in gated["periods"].values():
+        assert period["winner"] is None and period["rows"]==[]
+        assert period["eligible"]==0 and period["insufficient"]==3
+    assert {row["valid_settlements"] for row in gated["periods"]["historical"]["insufficient_rows"]}=={2}
 
 
 def test_correlated_trades_and_sparse_score():
@@ -147,3 +153,31 @@ def test_replay_needs_frozen_references_and_verified_settlement():
     inputs.settlement_evidence=lambda ids:{(1,"home_win",True):datetime(2026,12,1,21)}
     _,clock,n = replay.verified_clock(inputs,[(r,p)],now)
     assert n==1 and clock[1]==datetime(2026,12,1,21)
+
+
+def test_minimum_filters_before_scoring_and_is_independent_per_period(monkeypatch):
+    now = datetime(2026, 12, 9, 10)
+
+    def sample(identifier, count):
+        return dict(id=identifier, name=f"Bot {identifier}", strategy="original", risk_category="legionarios",
+                    valid_settlements=count, settled=count, early_week_settled=0, _early_week_matches=set())
+
+    rows = {
+        "weekend": [sample(1,9),sample(2,10)],
+        "week": [sample(1,3),sample(2,10)],
+        "historical": [sample(1,25),sample(2,10)],
+    }
+    monkeypatch.setattr(winners, "_snapshot", lambda *args,**kwargs: ((now,winners.periods(now),rows,None),False))
+    batches = []
+
+    def score(eligible, *args, **kwargs):
+        batches.append([r["id"] for r in eligible])
+        return [dict(row, score=75, _early_week_matches=None) for row in eligible]
+
+    monkeypatch.setattr(winners, "_ranking", score)
+    result = winners.report(None, now=now)["periods"]
+    assert batches==[[2],[2],[2],[2],[1,2],[1,2]]
+    assert result["week"]["winner"]["id"]==2
+    assert result["week"]["insufficient_rows"][0]["valid_settlements"]==3
+    assert result["historical"]["eligible"]==2
+    assert winners.report(None, now=now, min_settlements=11)["periods"]["week"]["winner"] is None
