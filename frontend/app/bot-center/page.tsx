@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Research from "./Research";
+import Winners from "./Winners";
 import Coliseum from "./ResearchColiseum";
 import {Activity, Bot as BotIcon, Gauge, GitBranch, ListChecks, ScrollText, Swords, Trophy, Wrench} from "lucide-react";
 import {apiFetch} from "@/lib/api";
@@ -35,10 +36,10 @@ function request(query:Query, keys:string[]) {
   return new URLSearchParams(Object.entries(query).filter(([k,v])=>v && keys.includes(k)) as [string,string][]);
 }
 
-const researchViews: View[] = ["research","validation","findings"];
-const advancedViews: View[] = ["arena","coliseum","supervisor","bots","history","builder","elite","evolution","summary"];
+type PageView = View | "winners";
+const advancedViews: View[] = ["bots","builder","coliseum","history","elite","evolution","summary","research","validation","findings"];
 
-function BotNavigation({view}:{view:View}) {
+function BotNavigation({view}:{view:PageView}) {
   const links = (items: View[]) => items.map(key => {
     const Icon = icons[key];
     return <Link key={key} href={url(key)} prefetch={false} aria-current={view===key?"page":undefined}>
@@ -46,15 +47,27 @@ function BotNavigation({view}:{view:View}) {
     </Link>;
   });
   return <nav className="research-navigation" aria-label="Vistas del Centro de Bots">
-    <div className="research-links">{links(["conclusions",...researchViews])}</div>
-    <details open={advancedViews.includes(view)}><summary>Herramientas avanzadas</summary>
-      <div className="research-links">{links(advancedViews)}<Link href="/bot-center/senado">Gran Senado</Link></div>
+    <div className="research-links">
+      <Link href="/bot-center" aria-current={view==="winners" ? "page" : undefined}><Trophy size={16} aria-hidden/>Ganadores</Link>
+      {links(["arena","supervisor"])}
+      <Link href="/bot-center/senado" prefetch={false}>Senado</Link>
+      {links(["conclusions"])}
+    </div>
+    <details open={view !== "winners" && advancedViews.includes(view)}><summary>Catálogo y herramientas avanzadas</summary>
+      <div className="research-links">{links(advancedViews)}</div>
     </details>
   </nav>;
 }
 
 export default async function BotCenterPage({searchParams}: {searchParams: Query}) {
-  const view: View = Object.hasOwn(tabs, searchParams.tab ?? "") ? (searchParams.tab as View) : "conclusions";
+  const view: PageView = Object.hasOwn(tabs, searchParams.tab ?? "") ? (searchParams.tab as View) : "winners";
+  if (view === "winners") return <div className="lab-shell bot-center">
+    <header className="lab-hero"><p className="lab-breadcrumb">ElPelotazo · Centro de Bots</p>
+      <h1 className="lab-heading"><span className="lab-flask" aria-hidden><Trophy/></span>Ganadores</h1>
+    </header>
+    <BotNavigation view={view}/>
+    <Winners query={searchParams}/>
+  </div>;
   if (["conclusions","research","validation","findings","coliseum"].includes(view)) {
     return <div className="lab-shell bot-center">
       <header className="lab-hero"><p className="lab-breadcrumb">ElPelotazo · Centro de Bots</p>

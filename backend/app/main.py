@@ -10,6 +10,7 @@ from backend.app.api.routes import (
     analysis,
     backtesting,
     bot_center,
+    bot_center_winners,
     coliseum,
     capital_lab,
     competitions,
@@ -54,6 +55,7 @@ app.include_router(predictions.router)
 app.include_router(publications.router)
 app.include_router(capital_lab.router)
 app.include_router(bot_center.router)
+app.include_router(bot_center_winners.router)
 app.include_router(senate.router)
 app.include_router(coliseum.router)
 app.include_router(backtesting.router)
