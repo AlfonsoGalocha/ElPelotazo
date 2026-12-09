@@ -609,6 +609,19 @@ def learning_promote() -> None:
             typer.echo(json.dumps(report, default=str))
 
 
+@app.command("calibration-shadow-train")
+def calibration_shadow_train() -> None:
+    """Reajusta los calibradores experimentales en sombra con las liquidaciones
+    deportivas ya asentadas. Nunca promueve ni toca la Corregida activa --
+    ver `calibration_shadow.service.train`."""
+    from backend.app.calibration_shadow.service import train, utcnow as shadow_utcnow
+
+    with session_scope() as db:
+        result = train(db, shadow_utcnow())
+        typer.echo(json.dumps({key: value for key, value in result.items() if key != "artifacts"}, default=str))
+        typer.echo(f"[calibration-shadow-train] {len(result['artifacts'])} artefactos nuevos")
+
+
 @app.command("learning-capture")
 def learning_capture() -> None:
     from backend.app.services.continuous_learning import capture_comparisons

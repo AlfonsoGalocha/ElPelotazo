@@ -9,6 +9,7 @@ from backend.app.api.routes import (
     agent,
     analysis,
     backtesting,
+    calibration_shadow,
     bot_center,
     bot_center_winners,
     coliseum,
@@ -52,6 +53,7 @@ app.include_router(competitions.router)
 app.include_router(teams.router)
 app.include_router(matches.router)
 app.include_router(predictions.router)
+app.include_router(calibration_shadow.router)
 app.include_router(publications.router)
 app.include_router(capital_lab.router)
 app.include_router(bot_center.router)

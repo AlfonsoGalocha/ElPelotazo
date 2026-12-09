@@ -275,6 +275,18 @@ services:
           OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 football-edge learning-train || echo "[scheduler] fallo aprendizaje";
           sleep 1800;
         done) &
+        # Calibracion predictiva en sombra: reajusta Platt/Beta/temperatura/
+        # isotonica regularizada SOLO con liquidaciones deportivas ya
+        # asentadas (nunca con informacion futura) y las congela en
+        # `calibration_shadow_artifacts`. Es puramente descriptiva -- nunca
+        # sustituye la Corregida activa ni promueve nada por si sola (ver
+        # `calibration_shadow.service.train`). Cadencia de 30 min, igual que
+        # learning-train, porque no hay ningun riesgo de promocion que
+        # sostener en el tiempo.
+        (sleep 120; while true; do
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 football-edge calibration-shadow-train || echo "[scheduler] fallo calibracion en sombra";
+          sleep 1800;
+        done) &
         # Unica via de activacion real para un candidato reentrenado (ver
         # `continuous_learning.promote_from_frozen_evidence`): cadencia
         # DIARIA a proposito, igual que Campeon-Aspirante -- sostener la

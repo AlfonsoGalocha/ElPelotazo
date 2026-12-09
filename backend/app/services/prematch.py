@@ -58,14 +58,14 @@ def _reference(quote):
                                        "score", "ev", "model_version_id", "prediction_id", "prediction_at", "research_quality")}
 
 
-def evaluate(rows, previous, now, config):
+def evaluate(rows, previous, now, config, *, strategies=WEIGHTS):
     """Select from contemporaneous candidates and keep book and price provenance."""
     timestamp = now.isoformat()
     cohorts = {scope: [row for row in rows if scope == "all" or market_in_variant(row["market"], scope)]
                for scope in COHORTS}
     indices = {row["quote_id"]: index for index, row in enumerate(rows)}
     result = {}
-    for strategy, band, scope in product(WEIGHTS, BANDS, COHORTS):
+    for strategy, band, scope in product(strategies, BANDS, COHORTS):
         key = f"{strategy}:{band}:{scope}"
         old = previous.get(key, {})
         eligible = cohorts[scope]
@@ -200,7 +200,7 @@ def run(db, now=None, *, experimental=False):
     previews = {}
     for cutoff, match_ids in groups.items():
         previews.update(capture_strategy_due(db, cutoff, experimental=experimental,
-                                            preview_match_ids=match_ids, preview_candidates=True))
+                                            preview_match_ids=match_ids, preview_candidates=True, preview_calibration=True))
     recorded = supplied_time or utcnow()
     count = 0
     for match in due:
@@ -217,6 +217,7 @@ def run(db, now=None, *, experimental=False):
             continue
         evaluated_at = cutoffs[match.id]
         states = evaluate(rows, previous.payload["states"] if previous else {}, evaluated_at, config)
+        payload = None
         if final:
             payload = _capture_payload(match, config, states, rows, preview)
             insert = pg_insert if postgres else sqlite_insert
@@ -225,11 +226,24 @@ def run(db, now=None, *, experimental=False):
             if written is None:
                 continue
             count += 1
+        shadow = {}
+        if inputs := preview.get("calibration_inputs"):
+            try:
+                from backend.app.calibration_shadow.service import capture
+
+                shadow_match, predictions, corrected = inputs
+                with db.begin_nested():
+                    shadow = capture(db, shadow_match, evaluated_at, recorded, predictions, corrected, rows,
+                                     config, previous.payload.get("calibration_shadow", {}) if previous else {}, payload)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).exception("calibration_shadow.capture_failed match=%s", match.id)
         db.add(PrematchEvent(match_id=match.id, scheduled_kickoff=match.kickoff_utc,
                              version=config["version"], observed_at=recorded, kind="close" if final else "evaluation",
                              payload={"config": config, "states": states, "candidates": rows,
                                       "evaluated_at": evaluated_at.isoformat(), "deadline": deadline.isoformat(),
-                                      "reason": preview["reason"]}))
+                                      "reason": preview["reason"], "calibration_shadow": shadow}))
     return count
 
 

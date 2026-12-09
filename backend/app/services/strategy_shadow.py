@@ -170,7 +170,7 @@ def choose(candidates, strategy, band, minimum):
 
 
 def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, fixed_bots=False, preview_decisions=False,
-                         preview_candidates=False):
+                         preview_candidates=False, preview_calibration=False):
     from backend.app.services.model_service import load_model_artifact
     from backend.app.services.prediction_service import (
         ALL_MARKET_TO_ODDS_LOOKUP as lookup, _market_line_and_selection, score_api_candidate, score_champions_candidate, shadow_result_forecasts,
@@ -335,10 +335,12 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                                          "calibration_source": getattr(p, "calibration_source", None)},
                 })
         if preview_candidates and not preview_decisions:
+            research_inputs = ({"calibration_inputs": (match, predictions, corrected)}
+                               if preview_calibration else {})
             previews[match.id] = {"candidate_rows": candidates, "predictions": len(predictions),
                                   "blocked_markets": sorted(blocked_markets),
                                   "reason": "no_prediction" if not predictions else
-                                  "no_valid_quotes" if not candidates else "no_eligible_market"}
+                                  "no_valid_quotes" if not candidates else "no_eligible_market", **research_inputs}
             continue
         common = {}
         for row in sorted(candidates, key=lambda r: (-r["price"], r["quote_id"])):
