@@ -238,3 +238,11 @@ body:has(.lab-shell) aside a[aria-current="page"] svg {color:#eddcff}
 }
 .best-leader { cursor: pointer; }
 .best-leader-extra { cursor: auto; }
+@media (max-width: 600px) {
+  .lab-shell:has(.best-dashboard) { gap: 7px; }
+  .best-heading { flex-wrap: nowrap; gap: 8px; }
+  .best-heading > svg { flex: 0 0 35px; width: 35px; height: 35px; padding: 8px; }
+  .best-heading h1 { font-size: clamp(18px, 5.4vw, 22px); }
+  .best-heading p, .best-update > svg, .best-update > span { display: none; }
+  .best-update { margin-left: auto; padding: 0; border: 0; background: transparent; }
+}

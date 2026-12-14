@@ -288,7 +288,11 @@ function HistoricalDetail({row}: {row: Row}) {
           <p>Recuperación {decimal(h.recovery_factor)} · Caída {rate(row.metrics.max_drawdown_pct)}</p>
           <p>Exposición máxima {availableRate(h.peak_exposure_pct)} · Media {availableRate(h.mean_exposure_pct)}</p>
           <p>Riesgo remuestreado de perder ≥10 % {availableRate(h.large_loss_risk)}</p>
-          {Object.entries(dimensions).map(([key, label]) => <p key={key}>{label} {decimal(h.dimensions?.[key])}</p>)}
+          {Object.entries(dimensions).map(([key, label]) => {
+            const score = h.dimensions?.[key];
+            return <p key={key} className={score == null ? "" : score >= 55 ? "text-emerald-300" : score <= 45 ? "text-red-300" : ""}>
+              {label} {decimal(score)}</p>;
+          })}
         </div>
         <div><h4>Consistencia y comparación</h4>
           <p>Jornadas positivas {rate(h.positive_days)} · Semanas {rate(h.positive_weeks)}</p>
@@ -317,13 +321,13 @@ const periods = {season: "Toda la temporada", weekend: "Último fin de semana", 
   last_30_days: "Último mes", all: "Histórico", round: "Jornada por número", custom: "Fechas personalizadas"};
 const tableColumns = [
   ["#", ""], ["Estrategia", "strategy"], ["Ligas", "scope"], ["Cuota", "band"], ["Mercados", "market"],
-  ["Método de capital", "method"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
+  ["Método de capital", "method"], ["Equilibrio", "equilibrium"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
   ["Beneficio", "profit"], ["ROI", "roi"], ["Caída máx.", "drawdown"], ["Ops. fin.", "funded"],
-  ["Curva de capital", "curve"], ["Riesgo", "risk"], ["Equilibrio", "equilibrium"], ["Recuperación", "recovery"],
+  ["Curva de capital", "curve"], ["Riesgo", "risk"], ["Recuperación", "recovery"],
   ["Evidencia", "settled"], ["Semanas positivas", "consistency"], ["Exposición", "exposure"],
   ["Riesgo de pérdida ≥10 %", "large_loss"], ["Acciones", "actions"],
 ];
-const advancedColumns = ["equilibrium", "recovery", "settled", "consistency", "exposure", "large_loss"];
+const advancedColumns = ["equilibrium", "recovery", "settled", "consistency", "exposure", "large_loss", "risk"];
 const nonSortable = ["", "curve", "actions"];
 type HeaderFilter = "strategy" | "scope" | "band" | "market" | "method";
 
@@ -334,11 +338,11 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
   const defaults = {
     scope: (search.scope && Object.hasOwn(leagueLabels, search.scope)) ? search.scope : "all",
     period, market: search.market === "only_corners" ? "corners_only" : search.market === "no_corners" ? "no_corners" : "",
-    method: "", minimum: "10", strategy: "", band: "", category: period === "all" ? "equilibrium" : "profit", drawdown: "", positive: false,
+    method: "", minimum: period === "all" ? "30" : "10", strategy: "", band: "", category: period === "all" ? "equilibrium" : "profit", drawdown: "", positive: false,
     from: search.date_from ?? "", to: search.date_to ?? "", round: search.round_number ?? "",
   };
   const [evaluation, setEvaluation] = useState<"global" | "predictive">("global");
-  const [visibleAdvanced, setVisibleAdvanced] = useState(["equilibrium", "settled"]);
+  const [visibleAdvanced, setVisibleAdvanced] = useState(["equilibrium"]);
   const [draft, setDraft] = useState(defaults);
   const [filters, setFilters] = useState(defaults);
   const [page, setPage] = useState(1);
@@ -489,14 +493,15 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
                 <td><span className="best-tag best-league">{leagueLabels[row.scope]}</span></td>
                 <td>{bandLabel(row.band).replace("Principal · ", "")}</td><td>{MARKET_SCOPE_LABELS[row.market_scope]}</td>
                 <td>{name(row)}</td>
+                {isVisible("equilibrium") && <td>{decimal(row.historical?.score)}</td>}
                 <td>{rate(row.predictive?.accuracy)}</td>
                 <td className="text-emerald-300">{row.predictive?.wins ?? "—"}</td>
                 <td className="text-red-300">{row.predictive?.losses ?? "—"}</td>
                 <td className={row.metrics.net_profit_cents >= 0 ? "text-emerald-300" : "text-red-300"}>{money(row.metrics.net_profit_cents)}</td>
                 <td>{rate(row.metrics.roi)}</td><td>{rate(dd)}</td>
                 <td>{row.confidence.sample} / {row.predictive?.settled ?? row.confidence.sample}</td>
-                <td><MiniCurve row={row}/></td><td><span className={`best-risk best-risk-${risk.toLowerCase()}`}>{risk}</span></td>
-                {isVisible("equilibrium") && <td>{decimal(row.historical?.score)}</td>}
+                <td><MiniCurve row={row}/></td>
+                {isVisible("risk") && <td><span className={`best-risk best-risk-${risk.toLowerCase()}`}>{risk}</span></td>}
                 {isVisible("recovery") && <td>{decimal(row.historical?.recovery_factor)}</td>}
                 {isVisible("settled") && <td>{evidence(row.confidence.sample)}</td>}
                 {isVisible("consistency") && <td>{availableRate(row.historical?.positive_weeks)}</td>}

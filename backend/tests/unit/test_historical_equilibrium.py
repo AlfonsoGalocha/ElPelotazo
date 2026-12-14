@@ -63,3 +63,13 @@ def test_pareto_compares_all_four_metrics_without_breaking_economic_ties():
     worse = _row("worse", 10000, .20)
     eq.score_rows([first, same, worse])
     assert [r["historical"]["pareto"] for r in (first, same, worse)] == [True, True, False]
+
+
+def test_redundant_dimensions_are_adjusted_only_with_enough_common_evidence():
+    rows = [_row(str(index), 5000 + index*100, .15) for index in range(40)]
+    for index, row in enumerate(rows):
+        row["historical"]["large_loss_risk"] = .9 - index/50
+    eq.score_rows(rows)
+    assert all("robustness" in row["historical"]["adjusted_dimensions"] for row in rows)
+    # A perfectly correlated auxiliary dimension adds no independent signal.
+    assert len({round(row["historical"]["dimensions"]["robustness"], 9) for row in rows}) == 1

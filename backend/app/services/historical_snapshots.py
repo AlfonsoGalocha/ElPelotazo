@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from fcntl import LOCK_EX, LOCK_NB, flock
+from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -27,10 +28,18 @@ def path_for(params):
     return DIRECTORY / f"v{VERSION}-{digest}.json.gz"
 
 
+@lru_cache(maxsize=3)
+def _load(path, inode, modified, size):
+    # Atomic replacement changes this key even when workers share a volume.
+    with gzip.open(path, "rt", encoding="utf-8") as file:
+        return json.load(file)
+
+
 def read(params):
+    path = path_for(params)
     try:
-        with gzip.open(path_for(params), "rt", encoding="utf-8") as file:
-            return json.load(file)
+        version = path.stat()
+        return _load(path, version.st_ino, version.st_mtime_ns, version.st_size)
     except (OSError, EOFError, ValueError):
         return None
 
