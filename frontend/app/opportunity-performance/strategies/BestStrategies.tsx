@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import {useRouter} from "next/navigation";
-import {useCallback, useEffect, useMemo, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {BarChart3, CalendarDays, Filter, FlaskConical, RefreshCw, Trophy} from "lucide-react";
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import {formatMatchDateTime} from "@/lib/dates";
@@ -18,7 +18,9 @@ const MARKET_SCOPE_LABELS: Record<string, string> = {
   all: "Todos los mercados", no_corners: "Sin córners", corners_only: "Solo córners",
 };
 const SORT_OPTIONS: Record<string, string> = {
-  profit: "Mayor beneficio", roi: "Mayor ROI",
+  equilibrium: "Equilibrio histórico", profit: "Mayor beneficio", roi: "Mayor ROI",
+  recovery: "Factor de recuperación", risk_growth: "Crecimiento ajustado al riesgo",
+  predictive: "Ventaja predictiva (Brier ajustado a cuota)",
   accuracy: "Mayor acierto predictivo", streak: "Mejor racha", drawdown: "Menor drawdown",
 };
 const SETTLED_OPTIONS = [10, 20, 30, 50, 100];
@@ -33,13 +35,27 @@ type Predictive = {
   strategy: string; band: string; variant: string; wins: number; losses: number; profit_cents: number;
   current_win_streak: number; settled: number; accuracy: number; roi: number;
 };
+type Historical = {
+  score?: number; evidence: string; effective_days: number; days: number; unique_matches: number;
+  recovery_factor: number | null; positive_days: number; positive_weeks: number;
+  peak_exposure_pct: number | null; mean_exposure_pct: number | null;
+  large_loss_risk?: number; roi_interval?: [number, number]; growth_interval?: [number, number];
+  fixed_roi: number; leave_out: Record<string, number>; dimensions?: Record<string, number>;
+  positions?: Record<string, number>; pareto?: boolean;
+  matched_control?: {delta_roi: number} | null;
+};
+type PredictionQuality = {
+  sample: number; wins: number; losses: number; accuracy: number; brier: number; log_loss: number;
+  average_probability: number; calibration_gap: number; market_sample: number; market_brier_gain: number | null;
+  implied_brier_gain: number; economic_wins: number; hit_interval?: [number, number]; brier_gain_interval?: [number, number];
+};
 type Row = {
   id: string; strategy: string; band: string; method: string; family: string; market_scope: string;
-  scope: string; sparkline?: number[]; eligible: boolean; grade: {lower: number; upper: number; coverage: number};
+  scope: string; historical?: Historical | null; prediction_quality?: PredictionQuality | null; sparkline?: number[]; eligible: boolean; grade: {lower: number; upper: number; coverage: number};
   scores: Record<string, number | null>; predictive: Predictive | null;
   metrics: {
     initial_capital_cents: number; final_capital_cents: number; net_profit_cents: number; roi: number | null;
-    volume_cents: number; max_drawdown_pct: number; max_drawdown_cents: number; peak_exposure_cents: number;
+    volume_cents: number; peak_exposure_pct?: number | null; max_drawdown_pct: number; max_drawdown_cents: number; peak_exposure_cents: number;
     wins: number; losses: number; pending: number; abstained: number; opportunities: number;
     current_win_streak: number; opening_committed_cents: number; inherited_settled: number; inherited_pending: number;
   };
@@ -53,6 +69,7 @@ type Result = {
   evaluated: number; eligible: number; pareto_count: number; page: number; pages: number; total: number;
   min_settled: number; below_min_settled: number; max_profit: Row | null;
   pending_settlements: PendingSettlement[]; first_capture_at: string | null; refreshing?: boolean;
+  provisional?: boolean; generated_at?: string; sensitivity?: {minimum_top10_overlap: number; base_size: number};
 };
 
 const name = (row: Row) => METHOD_LABELS[row.method] ?? row.method;
@@ -123,39 +140,77 @@ function strategyResultsUrl(row: Row, params: URLSearchParams) {
   });
 }
 
+const evidence = (n: number) => n < 30 ? "Evidencia muy reducida" : n < 100 ? "En observación" :
+  n < 300 ? "Candidata a validación" : n < 500 ? "Evidencia más amplia" : "Evaluación avanzada";
+const displayDate = {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"} as const;
+const availableRate = (n?: number | null) => n == null ? "No disponible" : rate(n);
+const decimal = (n?: number | null) => n == null ? "No disponible" : n.toLocaleString("es-ES", {maximumFractionDigits: 3});
+const historicalCriteria = ["equilibrium", "recovery", "risk_growth", "predictive"];
+const criterionDirections: Record<string, "asc" | "desc"> = {drawdown: "asc", exposure: "asc", large_loss: "asc"};
+
 function LeaderCard({title, rank, params}: {
   title: string; rank: number; params: URLSearchParams;
 }) {
-  const {result, error} = useRanking(params.toString() + "&leaders=1");
+  const historical = params.get("period") === "all";
+  const [criterion, setCriterion] = useState(historical ? "equilibrium" : "profit");
+  const [expanded, setExpanded] = useState(false);
+  const research = historical || criterion !== "profit";
+  const query = params.toString() + (research ?
+    "&research=global&category=" + criterion + "&size=3&min_settled=" + (historical && criterion === "equilibrium" ? 30 : 10) : "&leaders=1");
+  const {result, error} = useRanking(query, false);
   const row = result?.top[0];
-  return <article className={`best-leader best-leader-${rank}`}>
-    <header><Trophy size={19} aria-hidden/><h3>{title}</h3><span aria-hidden>{rank}</span></header>
+  const metrics = row?.metrics;
+  const prediction = row?.predictive;
+  return <article className={`best-leader best-leader-${rank}`} onClick={event => {
+    if (event.target instanceof Element && !event.target.closest("a, button, select, label")) setExpanded(value => !value);
+  }}>
+    <header><Trophy size={18} aria-hidden/><h3>{title}</h3></header>
+    {result && <p className="best-period">{formatMatchDateTime(result.start, displayDate)} – {formatMatchDateTime(result.end, displayDate)}</p>}
     {!result && !error && <p className="capital-note">Cargando clasificación…</p>}
     {error && <p role="alert" className="capital-note">{error}</p>}
-    {result?.refreshing && <p className="capital-note" role="status">Datos hasta {formatMatchDateTime(result.end)} · Actualizando…</p>}
-    {result && !row && <p className="capital-note">Sin combinaciones con muestra suficiente.</p>}
-    {row && <>
-      <Link className="best-leader-link" prefetch={false}
-        href={strategyResultsUrl(row, params)}>
-        Ver resultados de {strategyName(row)}
-      </Link>
+    {result?.refreshing && <p className="capital-note" role="status">{row ? "Actualizando datos…" : "Preparando la clasificación…"}</p>}
+    {result && !row && !result.refreshing && <p className="capital-note">Sin combinaciones con muestra suficiente.</p>}
+    {row && metrics && <>
       <div className="best-leader-body">
-        <dl>
-          <div><dt>Estrategia</dt><dd>{strategyName(row)}</dd></div>
-          <div><dt>Método de capital</dt><dd>{name(row)}</dd></div>
-          <div><dt>Competiciones</dt><dd>{leagueLabels[row.scope]}</dd></div>
-          <div><dt>Mercados</dt><dd>{MARKET_SCOPE_LABELS[row.market_scope]}</dd></div>
-          <div><dt>Rango de cuotas</dt><dd>{bandLabel(row.band)}</dd></div>
-        </dl>
+        <div className="min-w-0">
+          <h4>{strategyName(row)}</h4>
+          <p>{name(row)} · {leagueLabels[row.scope]}</p>
+          <p>{MARKET_SCOPE_LABELS[row.market_scope]} · {bandLabel(row.band).replace("Principal · ", "")}</p>
+        </div>
         <MiniCurve row={row}/>
       </div>
-      <dl className="best-leader-metrics">
-        <div><dt>Beneficio</dt><dd className={row.metrics.net_profit_cents >= 0 ? "text-emerald-300" : "text-red-300"}>{money(row.metrics.net_profit_cents)}</dd></div>
-        <div><dt>ROI</dt><dd>{rate(row.metrics.roi)}</dd></div>
-        <div><dt>Caída máx.</dt><dd>{rate(row.metrics.max_drawdown_pct)}</dd></div>
-        <div><dt>Financiadas</dt><dd>{row.confidence.sample}</dd></div>
+      <dl className="best-leader-numbers">
+        <div><dt>Beneficio virtual</dt><dd className={metrics.net_profit_cents >= 0 ? "text-emerald-300" : "text-red-300"}>{money(metrics.net_profit_cents)}</dd></div>
+        <div><dt>ROI</dt><dd>{rate(metrics.roi)}</dd></div>
+        <div><dt>Acierto</dt><dd>{rate(prediction?.accuracy)} {prediction && <small>({prediction.wins}/{prediction.settled})</small>}</dd></div>
+        <div><dt>Caída máx.</dt><dd>{rate(metrics.max_drawdown_pct)}</dd></div>
+        <div><dt>Financiadas</dt><dd>{row.confidence.sample}/{prediction?.settled ?? row.confidence.sample}</dd></div>
       </dl>
     </>}
+    <div className="best-leader-footer">
+      <span>{SORT_OPTIONS[criterion]}</span>
+      <button type="button" className="best-action" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "Cerrar detalle" : "Ver detalle y Top 3"}
+      </button>
+    </div>
+    {expanded && <div className="best-leader-extra">
+      <label>Criterio <select className={input} value={criterion} onChange={event => setCriterion(event.target.value)}>
+        {["profit", "roi", "equilibrium", "recovery", "risk_growth", "predictive"].map(key =>
+          <option value={key} key={key}>{SORT_OPTIONS[key]}</option>)}
+      </select></label>
+      {row && metrics && <>
+        <p>{evidence(row.confidence.sample)} · Clasificación histórica provisional</p>
+        <p>Banca {money(metrics.initial_capital_cents)} → {money(metrics.final_capital_cents)}</p>
+        <p>Exposición simultánea {money(metrics.peak_exposure_cents)} · {availableRate(row.historical?.peak_exposure_pct ?? metrics.peak_exposure_pct)}</p>
+        <p>{prediction ? `${prediction.wins} aciertos · ${prediction.losses} fallos` : "Aciertos y fallos no disponibles"}</p>
+        <ol className="best-leader-top">
+          {result.top.map(item => <li key={item.id}>
+            <Link prefetch={false} href={strategyResultsUrl(item, params)}>{strategyName(item)} · {name(item)} · {bandLabel(item.band)}</Link>
+            <strong>{criterion === "equilibrium" ? decimal(item.historical?.score) : criterion === "roi" ? rate(item.metrics.roi) : money(item.metrics.net_profit_cents)}</strong>
+          </li>)}
+        </ol>
+      </>}
+    </div>}
   </article>;
 }
 
@@ -212,14 +267,64 @@ function Detail({row, data, onClose}: {row: Row; data: Detail; onClose?: () => v
   </section>;
 }
 
+function HistoricalDetail({row}: {row: Row}) {
+  const h = row.historical;
+  const p = row.prediction_quality;
+  if (!h && !p) return null;
+  const dimensions: Record<string, string> = {return_risk: "Rentabilidad ajustada", consistency: "Consistencia",
+    efficiency: "Eficiencia", robustness: "Robustez", prediction: "Predicción", exposure: "Exposición"};
+  const stress: Record<string, string> = {best_day: "Mejor jornada", best_three_days: "Tres mejores jornadas",
+    best_week: "Mejor semana", best_league: "Competición más rentable"};
+  return <section className={panel} aria-label="Evaluación histórica">
+    <h3 className="font-semibold">Evaluación histórica de {strategyName(row)}</h3>
+    <p className="capital-note">Reconstrucción virtual provisional · {row.evidence?.supervisor?.n
+      ? `${row.evidence.supervisor.n} observaciones del Supervisor para la configuración compatible`
+      : "Sin evidencia equivalente del Supervisor disponible"}</p>
+    <div className="best-analysis-grid">
+      {h && <>
+        <div><h4>Equilibrio y exposición</h4>
+          <p>{decimal(h.score)} / 100 · {h.evidence}{h.pareto ? " · Frontera de Pareto" : ""}</p>
+          <p>{h.unique_matches} partidos · {h.days} jornadas · {decimal(h.effective_days)} jornadas efectivas</p>
+          <p>Recuperación {decimal(h.recovery_factor)} · Caída {rate(row.metrics.max_drawdown_pct)}</p>
+          <p>Exposición máxima {availableRate(h.peak_exposure_pct)} · Media {availableRate(h.mean_exposure_pct)}</p>
+          <p>Riesgo remuestreado de perder ≥10 % {availableRate(h.large_loss_risk)}</p>
+          {Object.entries(dimensions).map(([key, label]) => <p key={key}>{label} {decimal(h.dimensions?.[key])}</p>)}
+        </div>
+        <div><h4>Consistencia y comparación</h4>
+          <p>Jornadas positivas {rate(h.positive_days)} · Semanas {rate(h.positive_weeks)}</p>
+          {Object.entries(h.leave_out).map(([key, value]) => <p key={key}>Sin {stress[key]?.toLowerCase()} {money(value)}</p>)}
+          <p>ROI con 10 € sobre las mismas financiadas {rate(h.fixed_roi)}</p>
+          <p>Diferencia con volumen y exposición emparejados {availableRate(h.matched_control?.delta_roi)}</p>
+          <p>Intervalo ROI al 95 % {h.roi_interval?.map(rate).join(" a ") ?? "No disponible"}</p>
+          <p>Intervalo crecimiento al 95 % {h.growth_interval?.map(rate).join(" a ") ?? "No disponible"}</p>
+          {h.positions && <p>{Object.entries(h.positions).map(([key, position]) => `${SORT_OPTIONS[key]} #${position}`).join(" · ")}</p>}
+        </div>
+      </>}
+      {p && <div><h4>Predicción deportiva</h4>
+        <p>{p.wins}/{p.sample} ({rate(p.accuracy)}) · Probabilidad media {rate(p.average_probability)}</p>
+        <p>Brier {decimal(p.brier)} · Log Loss {decimal(p.log_loss)}</p>
+        <p>Diferencia de calibración {rate(p.calibration_gap)}</p>
+        <p>Intervalo de acierto al 95 % {p.hit_interval?.map(rate).join(" a ") ?? "No disponible"}</p>
+        <p>Intervalo de ventaja Brier al 95 % {p.brier_gain_interval?.map(decimal).join(" a ") ?? "No disponible"}</p>
+        <p>Ventaja Brier frente a mercado sin margen {decimal(p.market_brier_gain)} · {p.market_sample} comparaciones</p>
+        <p>{p.economic_wins} aciertos económicos, incluido el pago anticipado cuando aplica.</p>
+      </div>}
+    </div>
+  </section>;
+}
+
 const periods = {season: "Toda la temporada", weekend: "Último fin de semana", last_7_days: "Últimos 7 días",
   last_30_days: "Último mes", all: "Histórico", round: "Jornada por número", custom: "Fechas personalizadas"};
 const tableColumns = [
   ["#", ""], ["Estrategia", "strategy"], ["Ligas", "scope"], ["Cuota", "band"], ["Mercados", "market"],
   ["Método de capital", "method"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
   ["Beneficio", "profit"], ["ROI", "roi"], ["Caída máx.", "drawdown"], ["Ops. fin.", "funded"],
-  ["Curva de capital", ""], ["Riesgo", "risk"], ["Acciones", ""],
+  ["Curva de capital", "curve"], ["Riesgo", "risk"], ["Equilibrio", "equilibrium"], ["Recuperación", "recovery"],
+  ["Evidencia", "settled"], ["Semanas positivas", "consistency"], ["Exposición", "exposure"],
+  ["Riesgo de pérdida ≥10 %", "large_loss"], ["Acciones", "actions"],
 ];
+const advancedColumns = ["equilibrium", "recovery", "settled", "consistency", "exposure", "large_loss"];
+const nonSortable = ["", "curve", "actions"];
 type HeaderFilter = "strategy" | "scope" | "band" | "market" | "method";
 
 function RankingTable({search, period, methods, refresh, onLoaded}: {
@@ -229,9 +334,11 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
   const defaults = {
     scope: (search.scope && Object.hasOwn(leagueLabels, search.scope)) ? search.scope : "all",
     period, market: search.market === "only_corners" ? "corners_only" : search.market === "no_corners" ? "no_corners" : "",
-    method: methods.includes(search.capital_method ?? "") ? search.capital_method! : "", minimum: "10", strategy: "", band: "", category: "profit", drawdown: "", positive: false,
+    method: "", minimum: "10", strategy: "", band: "", category: period === "all" ? "equilibrium" : "profit", drawdown: "", positive: false,
     from: search.date_from ?? "", to: search.date_to ?? "", round: search.round_number ?? "",
   };
+  const [evaluation, setEvaluation] = useState<"global" | "predictive">("global");
+  const [visibleAdvanced, setVisibleAdvanced] = useState(["equilibrium", "settled"]);
   const [draft, setDraft] = useState(defaults);
   const [filters, setFilters] = useState(defaults);
   const [page, setPage] = useState(1);
@@ -243,7 +350,8 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
     round_number: filters.round}, {period: filters.period});
   const baseQuery = base.toString();
   const query = baseQuery + "&" + new URLSearchParams({
-    category: filters.category, min_settled: filters.minimum, page: String(page), size: String(size),
+    research: evaluation,
+    category: evaluation === "predictive" && !columnSort ? "predictive" : filters.category, min_settled: filters.minimum, page: String(page), size: String(size),
     ...(filters.strategy ? {strategy: filters.strategy} : {}),
     ...(filters.band ? {only_band: filters.band} : {}),
     ...(filters.market ? {only_market: filters.market} : {}),
@@ -254,6 +362,7 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
     refresh: String(refresh),
   });
   const {result, loading, error} = useRanking(query);
+  const selectedAnalysis = detailId ? result?.rows.find(row => row.id === detailId) : undefined;
   const {result: detailResult, error: detailError} = useRanking(detailId ? baseQuery + "&detail=" + encodeURIComponent(detailId) : null, false);
   useEffect(() => {
     if (result || error) onLoaded(result?.end);
@@ -271,16 +380,25 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
     market: {"": "Todos", ...MARKET_SCOPE_LABELS},
     method: {"": "Todos", ...Object.fromEntries(methods.map(method => [method, METHOD_LABELS[method] ?? method]))},
   };
-  const effectiveSort = columnSort ?? {key: filters.category, direction: filters.category === "drawdown" ? "asc" : "desc"};
-  const sortLabel = columnSort ? tableColumns.find(([, key]) => key === columnSort.key)?.[0] : SORT_OPTIONS[filters.category];
+  const effectiveSort = columnSort ?? {key: evaluation === "predictive" ? "predictive" : filters.category, direction: filters.category === "drawdown" ? "asc" : "desc"};
+  const sortLabel = columnSort ? tableColumns.find(([, key]) => key === columnSort.key)?.[0] :
+    SORT_OPTIONS[evaluation === "predictive" ? "predictive" : filters.category];
+  const isVisible = (key: string) => !advancedColumns.includes(key) || visibleAdvanced.includes(key);
+  const activeColumns = tableColumns.filter(([, key]) => isVisible(key));
+  const primaryColumns = ["", "strategy", "accuracy", "profit", "actions"].map(key =>
+    activeColumns.findIndex(([, name]) => name === key)).join(",");
   return <>
     <form className="best-filters" onSubmit={event => {
       event.preventDefault(); setFilters(draft); setColumnSort(null); setPage(1); setDetailId(null); setComparison([]);
     }}>
+      <label>Evaluación<select value={evaluation} onChange={event => {
+        setEvaluation(event.target.value === "predictive" ? "predictive" : "global");
+        setColumnSort(null); setPage(1); setDetailId(null); setComparison([]);
+      }}><option value="global">Mejor combinación global</option><option value="predictive">Mejor estrategia predictiva · Fijo 10 €</option></select></label>
       {choose("period", "Periodo", periods)}
       {choose("scope", "Competiciones", leagueLabels)}
       {choose("market", "Mercados", {"": "Todos los ámbitos", ...MARKET_SCOPE_LABELS})}
-      {choose("method", "Método de capital", {"": "Todos los métodos",
+      {evaluation === "global" && choose("method", "Método de capital", {"": "Todos los métodos",
         ...Object.fromEntries(methods.map(method => [method, METHOD_LABELS[method] ?? method]))})}
       {choose("minimum", "Mín. financiadas", Object.fromEntries(SETTLED_OPTIONS.map(n => [String(n), `≥ ${n}`]))) }
       <button className="lab-apply" type="submit"><Filter size={15}/>Aplicar filtros</button>
@@ -320,27 +438,35 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
     <section className="best-table">
       <header>
         <BarChart3 aria-hidden/>
-        <div><h2>Clasificación de estrategias</h2><p>{result ? `${result.total} combinaciones · ${sortLabel}` : "Rentabilidad y evolución del capital virtual"}</p></div>
+        <div><h2>Clasificación histórica provisional</h2><p>{result ? `${result.total} combinaciones · ${sortLabel}` : "Rentabilidad y evolución del capital virtual"}</p></div>
         <label>Mostrar <select value={size} onChange={event => {setSize(Number(event.target.value)); setPage(1);}}>
           {PAGE_SIZES.map(n => <option key={n}>{n}</option>)}
         </select></label>
       </header>
+      <details className="best-column-chooser">
+        <summary>Columnas avanzadas</summary>
+        <div>{tableColumns.filter(([, key]) => advancedColumns.includes(key)).map(([label, key]) =>
+          <label key={key}><input type="checkbox" checked={isVisible(key)} onChange={() =>
+            setVisibleAdvanced(values => values.includes(key) ? values.filter(value => value !== key) : [...values, key])}/>{label}</label>)}</div>
+      </details>
+      {result?.refreshing && <p role="status" className="best-status">{result.rows.length ? "Mostrando datos guardados mientras se actualizan." : "Preparando la clasificación en segundo plano."}</p>}
+      {result?.sensitivity && <p className="best-status">Sensibilidad del ámbito · se mantienen al menos {result.sensitivity.minimum_top10_overlap}/{result.sensitivity.base_size} del Top 10 al variar un peso un 20 %.</p>}
       {loading && <p role="status" className="best-status">{result ? "Actualizando…" : "Calculando la clasificación…"}</p>}
       {error && <p role="alert" className="best-status">{error}</p>}
-      {result && result.rows.length === 0 && <p className="best-status">Sin combinaciones para los filtros seleccionados.</p>}
+      {result && !result.refreshing && result.rows.length === 0 && <p className="best-status">Sin combinaciones para los filtros seleccionados.</p>}
       {!!result?.rows.length && <>
         <div className="capital-table-scroll">
-          <ResponsiveTable mode="cards" primary="0,1,7,8,9,15" className="capital-data-table">
-            <thead><tr>{tableColumns.map(([label, key]) => {
+          <ResponsiveTable mode="cards" primary={primaryColumns} className="capital-data-table">
+            <thead><tr>{activeColumns.map(([label, key]) => {
               const headerFilter = Object.hasOwn(headerFilters, key) ? key as HeaderFilter : undefined;
               const selected = effectiveSort.key === key;
               return <th key={label} aria-sort={selected ? (effectiveSort.direction === "asc" ? "ascending" : "descending") : undefined}>
-                {key ? <button type="button" className="best-column-sort" onClick={() => {
+                {!nonSortable.includes(key) ? <button type="button" className="best-column-sort" onClick={() => {
                   const direction = selected ? (effectiveSort.direction === "asc" ? "desc" : "asc")
-                    : headerFilter || key === "drawdown" || key === "risk" ? "asc" : "desc";
+                    : headerFilter || criterionDirections[key] === "asc" || key === "risk" ? "asc" : "desc";
                   setColumnSort({key, direction}); setPage(1);
                 }}>{label} <span aria-hidden>{selected ? (effectiveSort.direction === "asc" ? "↑" : "↓") : "↕"}</span></button> : label}
-                {headerFilter && <select className="best-column-filter" aria-label={`Filtrar ${label.toLowerCase()}`}
+                {headerFilter && (evaluation === "global" || key !== "method") && <select className="best-column-filter" aria-label={`Filtrar ${label.toLowerCase()}`}
                   value={filters[headerFilter]} onChange={event => {
                     const value = event.target.value;
                     setFilters({...filters, [headerFilter]: value}); setDraft({...draft, [headerFilter]: value});
@@ -370,6 +496,12 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
                 <td>{rate(row.metrics.roi)}</td><td>{rate(dd)}</td>
                 <td>{row.confidence.sample} / {row.predictive?.settled ?? row.confidence.sample}</td>
                 <td><MiniCurve row={row}/></td><td><span className={`best-risk best-risk-${risk.toLowerCase()}`}>{risk}</span></td>
+                {isVisible("equilibrium") && <td>{decimal(row.historical?.score)}</td>}
+                {isVisible("recovery") && <td>{decimal(row.historical?.recovery_factor)}</td>}
+                {isVisible("settled") && <td>{evidence(row.confidence.sample)}</td>}
+                {isVisible("consistency") && <td>{availableRate(row.historical?.positive_weeks)}</td>}
+                {isVisible("exposure") && <td>{availableRate(row.historical?.peak_exposure_pct)}</td>}
+                {isVisible("large_loss") && <td>{availableRate(row.historical?.large_loss_risk)}</td>}
                 <td><div className="best-actions">
                   <button className="best-action" type="button" aria-pressed={comparison.some(item => item.id === row.id)}
                     onClick={() => setComparison(rows => rows.some(item => item.id === row.id)
@@ -388,6 +520,7 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
         </nav>
       </>}
     </section>
+    {selectedAnalysis && <HistoricalDetail row={selectedAnalysis}/>}
     {detailId && !detailResult && <p role="status" className="capital-note">{detailError || "Cargando detalle…"}</p>}
     {detailId && detailResult?.detail && detailResult.rows[0] &&
       <Detail row={detailResult.rows[0]} data={detailResult.detail} onClose={() => setDetailId(null)}/>}
@@ -465,6 +598,8 @@ export default function BestStrategies(props: {search: Search; customMethods: st
 }
 
 function StrategiesRanking({search, customMethods}: {search: Search; customMethods: string[]}) {
+  const carousel = useRef<HTMLDivElement>(null);
+  const [activeCard, setActiveCard] = useState(0);
   const [subview, setSubview] = useState<Subview>("ranking");
   const [refresh, setRefresh] = useState(0);
   const [updated, setUpdated] = useState("");
@@ -486,8 +621,23 @@ function StrategiesRanking({search, customMethods}: {search: Search; customMetho
           onClick={() => {setRefresh(Date.now());}}><RefreshCw size={17}/></button>
       </div>
     </header>
-    <div className="best-leaders">{leaders.map(([title, p], i) => <LeaderCard key={p} title={title}
+    <div className="best-leaders" ref={carousel} onScroll={event => {
+      const rail = event.currentTarget;
+      const cards = Array.from(rail.children) as HTMLElement[];
+      const first = cards[0]?.offsetLeft ?? 0;
+      const closest = cards.reduce((best, card, index) =>
+        Math.abs(card.offsetLeft - first - rail.scrollLeft) < Math.abs(cards[best].offsetLeft - first - rail.scrollLeft) ? index : best, 0);
+      setActiveCard(closest);
+    }}>{leaders.map(([title, p], i) => <LeaderCard key={p} title={title}
       rank={i + 1} params={baseParams(search, {period: p, refresh: String(refresh)})}/>)}</div>
+    <div className="best-carousel-dots" aria-label="Tarjetas destacadas">{leaders.map(([title, p], index) =>
+      <button key={p} type="button" aria-label={title} aria-current={index === activeCard}
+        onClick={() => {
+          const rail = carousel.current;
+          const card = rail?.children[index] as HTMLElement | undefined;
+          if (rail && card) rail.scrollTo({left: card.offsetLeft - (rail.children[0] as HTMLElement).offsetLeft,
+            behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+        }}/>)}</div>
     <nav className="best-tabs" aria-label="Vistas de Mejores estrategias">
       {(Object.entries(SUBVIEWS) as [Subview, string][]).map(([key, label]) => <button key={key} type="button"
         className={`${chip} ${subview === key ? active : idle}`} aria-pressed={subview === key}
