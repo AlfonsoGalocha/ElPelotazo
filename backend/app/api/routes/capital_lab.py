@@ -38,6 +38,7 @@ def ranking_leaders(
 
 @router.get("/ranking")
 def rank_combinations(
+    background: BackgroundTasks,
     period: Literal["all", "date", "weekend", "latest_round", "round", "last_7_days", "last_30_days", "season", "custom"] = "weekend",
     date_from: date | None = None,
     round_number: int | None = Query(None, ge=1, le=150),
@@ -49,7 +50,7 @@ def rank_combinations(
     initial_capital_cents: int = Query(30_000, ge=100, le=100_000_000),
     weights: str | None = Query(None, max_length=40),
     category: Literal["general", "growth", "protection", "efficiency", "consistency", "robustness", "pareto",
-                      "profit", "roi", "accuracy", "streak", "drawdown"] = "general",
+                      "profit", "roi", "accuracy", "streak", "drawdown", "equilibrium", "recovery", "predictive", "risk_growth"] = "general",
     family: str | None = Query(None, max_length=32),
     grouped: bool = True,
     page: int = Query(1, ge=1),
@@ -67,9 +68,12 @@ def rank_combinations(
     band_filter: str | None = Query(None, alias="only_band"),
     compact: bool = False,
     column_sort: Literal["strategy", "scope", "band", "market", "method", "wins", "losses", "funded", "settled",
-                         "risk", "drawdown", "profit", "roi", "accuracy", "streak"] | None = None,
+                         "risk", "drawdown", "profit", "roi", "accuracy", "streak", "equilibrium", "recovery",
+                         "predictive", "consistency", "exposure", "large_loss", "risk_growth"] | None = None,
     direction: Literal["asc", "desc"] = "desc",
     refresh: int = Query(0, ge=0),
+    research: Literal["global", "predictive"] | None = None,
+    research_detail: str | None = Query(None, max_length=140),
     method: str | None = Query(None, max_length=128),
     only_market: Literal["all", "no_corners", "corners_only"] | None = None,
     positive: bool = False,
@@ -80,6 +84,20 @@ def rank_combinations(
     from backend.app.services.capital_ranking import ranking, weights_from_query
 
     try:
+        if research:
+            from backend.app.services import historical_snapshots as snapshots
+            from backend.app.services.capital_ranking import _window
+            from datetime import datetime, timezone
+
+            _window(period, date_from, date_to, datetime.now(timezone.utc).replace(tzinfo=None))
+            if period == "round" and round_number is None:
+                raise ValueError("Indica un número de jornada.")
+            params = snapshots.parameters(scope, period, competition, date_from, date_to, round_number)
+            return snapshots.report(params, background, category=category, page=page, size=size,
+                                    minimum=min_settled, strategy=strategy, band=band_filter, method=method,
+                                    market=only_market, positive=positive, drawdown=drawdown, column_sort=column_sort,
+                                    direction=direction, predictive=research == "predictive", detail=research_detail,
+                                    refresh_token=refresh)
         return ranking(db, period=period, lower=date_from, upper=date_to, scope=scope, competition=competition,
                        market_scope=market_scope, accumulated=mode == "accumulated", capital=initial_capital_cents,
                        weights=weights_from_query(weights), category=category, family=family, grouped=grouped,

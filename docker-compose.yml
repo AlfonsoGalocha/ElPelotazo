@@ -208,6 +208,10 @@ services:
           timeout 300 football-edge settle-bot-center || echo "[scheduler] fallo liquidacion Centro de Bots";
           sleep 300;
         done) &
+        (sleep 90; while true; do
+          timeout 900 python -m backend.app.services.historical_snapshots || echo "[scheduler] fallo clasificación histórica";
+          sleep 900;
+        done) &
         # Fase 3 -- Arena: recalculo materializado, cadencia mas espaciada
         # a proposito (nunca en la peticion HTTP, ver bot_center_arena.py).
         (sleep 120; while true; do

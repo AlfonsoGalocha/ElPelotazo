@@ -18,7 +18,7 @@ from backend.app.db.models.bot_center import Bot, BotConfig, SupervisorReport
 from backend.app.db.models.capital_lab import (
     MARKET_SCOPES, CapitalLabLedger, CapitalLabSettlement, CapitalLabTicket, CapitalMethodConfig,
 )
-from backend.app.services import lab_settlement
+from backend.app.services import historical_equilibrium as eq, lab_settlement
 from backend.app.services import adaptive_capital as cai, capital_lab as lab, capital_math, capital_quality as quality, six_percent
 from backend.app.services import strategy_shadow as shadow
 from backend.app.services.capital_cache import CapitalCache
@@ -178,7 +178,7 @@ def _period_view(result, timing, members, start, cutoff, accumulated):
     events = sorted(_events(result.tickets, timing), key=lambda event: event[:3])
     initial = None
     curve, history, peak_open, open_at_start = [], [], 0, 0
-    peak = dd_cents = dd = 0
+    peak = dd_cents = dd = peak_exposure_pct = 0
     exposure_groups = defaultdict(int)
     peak_group = 0
 
@@ -189,6 +189,7 @@ def _period_view(result, timing, members, start, cutoff, accumulated):
         if accumulated and initial is None and at >= start:
             initial = peak = initialize()
             open_at_start = peak_open = committed
+            peak_exposure_pct = committed / initial if initial > 0 else 0
             peak_group = max(exposure_groups.values(), default=0)
         elif not accumulated and initial is None:
             initial = peak = result.initial_capital_cents
@@ -209,6 +210,8 @@ def _period_view(result, timing, members, start, cutoff, accumulated):
         equity = initialize()
         peak = max(peak, equity)
         peak_open = max(peak_open, committed)
+        if equity > 0:
+            peak_exposure_pct = max(peak_exposure_pct, committed / equity)
         peak_group = max(peak_group, exposure_groups[group])
         dd_cents = max(dd_cents, peak - equity)
         dd = max(dd, (peak - equity) / max(1, peak))
@@ -232,6 +235,7 @@ def _period_view(result, timing, members, start, cutoff, accumulated):
                    protected_reserve_cents=result.protected_reserve_cents,
                    roi=net / volume if volume else None, volume_cents=volume,
                    max_drawdown_cents=dd_cents, max_drawdown_pct=dd, peak_exposure_cents=peak_open,
+                   peak_exposure_pct=peak_exposure_pct if curve else None,
                    peak_group_cents=peak_group, wins=wins, losses=len(history) - wins,
                    pending=sum(t["decision"] == "selected" and t["status"] == "pending" for t in opportunities),
                    inherited_pending=inherited_pending, inherited_settled=sum(t["inherited"] for t in history),
@@ -478,7 +482,7 @@ def _prospective(db, conf, scope, competition, capital):
     return result, bot_evidence
 
 
-def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumulated, capital, *, fitted=False, want_detail=False, compact=False):
+def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumulated, capital, *, fitted=False, want_detail=False, compact=False, research=False):
     if fitted:
         name, family = lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME, "optimal_fraction"
         params = {}
@@ -511,9 +515,19 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
             point["equity_cents"] for point in curve if point["kind"] == "settlement"
         ]
         stride = max(1, math.ceil(len(balances) / 32))
+        advanced = {}
+        if research:
+            fixed = sum(cai.winning_profit(1000, t["price"], 1) if t["status"] == "won" else -1000
+                        for t in history)
+            control = _control(history, metrics["volume_cents"], metrics["peak_exposure_cents"],
+                               metrics["initial_capital_cents"], replay.protected_reserve_cents)
+            advanced["historical"] = eq.capital_metrics(
+                history, curve, metrics, start.replace(tzinfo=timezone.utc).isoformat(),
+                cutoff.replace(tzinfo=timezone.utc).isoformat(), control, fixed,
+            )
         return dict(method=name, family=family, metrics=metrics, predictive=None,
                     confidence={"sample": len(history)}, sparkline=[*balances[:-1:stride], balances[-1]],
-                    eligible=bool(history) and not fitted and not embargoed), None
+                    eligible=bool(history) and not fitted and not embargoed, **advanced), None
     timed = [t for t in replay.tickets if t["decision"] == "selected"
              and (not accumulated or t["status"] == "pending" or timing[t["match_id"]] >= start)]
     risk = _scenario_risk(timed, metrics["initial_capital_cents"], replay.protected_reserve_cents,
@@ -574,7 +588,7 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
 
 
 def _build(db, *, period, lower, upper, scope, competition, market_scope, accumulated, capital, now, round_number,
-           cohort="all", only=None, compact=False, requested_method=None):
+           cohort="all", only=None, compact=False, requested_method=None, research=False, strict_observed=False):
     inputs = lab.HistoricalInputs(db)
     start, end = _window(period, lower, upper, now)
     data, start, cutoff = _shared_inputs(inputs, scope=scope, competition=competition, period=period,
@@ -600,7 +614,7 @@ def _build(db, *, period, lower, upper, scope, competition, market_scope, accumu
     for scope_value in scopes:
         scenarios, evidence = _scenario_inputs(inputs, data, start, cutoff, scope_value, accumulated)
         frozen = _frozen_universes(db, configs, scope, competition, scope_value)
-        ledger_counts, bots = _prospective(db, scope_value, scope, competition, capital) if not only and not compact else ({}, {})
+        ledger_counts, bots = _prospective(db, scope_value, scope, competition, capital) if not only and not strict_observed and (not compact or research) else ({}, {})
         if any(c.method == "kelly" for c in configs.values()) and (
             not only or (configs.get(only[3]) and configs[only[3]].method == "kelly")
         ):
@@ -610,6 +624,10 @@ def _build(db, *, period, lower, upper, scope, competition, market_scope, accumu
         for (strategy, band), (selected, members) in scenarios.items():
             if only and (strategy, band, scope_value) != only[:3]:
                 continue
+            if research and strict_observed:
+                timing = lab._observed_history_times(db, selected, evidence=evidence)
+                selected = [(fixture, pick if fixture["match_id"] in timing.observed else {**pick, "outcome": "pending"})
+                            for fixture, pick in selected]
             if compact:
                 outcomes = [lab_settlement.economic_outcome(decision) for fixture, decision in selected
                             if fixture["match_id"] in members and decision["outcome"] in SETTLED]
@@ -618,17 +636,28 @@ def _build(db, *, period, lower, upper, scope, competition, market_scope, accumu
                     predictive[strategy, band, scope_value] = dict(
                         wins=wins, losses=len(outcomes) - wins, settled=len(outcomes), accuracy=wins / len(outcomes),
                     )
+            prediction_quality = None
+            if research:
+                timing = lab._observed_history_times(db, selected, evidence=evidence)
+                prediction_quality = eq.prediction_metrics([
+                    (fixture, decision) for fixture, decision in selected
+                    if fixture["match_id"] in members and timing.sports_at[fixture["match_id"]] < cutoff
+                ])
             methods = configs.items() if compact and not only else (*configs.items(), (lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME, None))
             for name, config in methods:
+                if research and config.method == "optimal_fraction":
+                    continue
                 if only and name != only[3]:
                     continue
                 if (config and config.method == "optimal_fraction" and config.params.get("universe")
                         and config.id not in frozen[strategy, band]):
                     continue
                 row, current_detail = _scenario(config, selected, members, inputs, evidence, start, cutoff,
-                                                accumulated, capital, fitted=config is None, want_detail=bool(only), compact=compact)
+                                                accumulated, capital, fitted=config is None, want_detail=bool(only), compact=compact, research=research)
                 row.update(id=f"{strategy}:{band}:{scope_value}:{name}", strategy=strategy, band=band,
                           market_scope=scope_value, scope=scope, predictive=predictive.get((strategy, band, scope_value)))
+                if research:
+                    row["prediction_quality"] = prediction_quality
                 if config:
                     bot = bots.get((strategy, band, config.method, _json(config.params)))
                     n = ledger_counts.get((strategy, band, config.id), 0)
@@ -640,6 +669,8 @@ def _build(db, *, period, lower, upper, scope, competition, market_scope, accumu
                 rows.append(row)
                 if only:
                     detail = current_detail
+    if research:
+        eq.score_rows(rows)
     return dict(rows=rows, detail=detail, start=start.isoformat() + "Z", end=cutoff.isoformat() + "Z",
                 mode="accumulated" if accumulated else "independent", pending_settlements=pending,
                 first_capture_at=first_capture.isoformat() + "Z" if first_capture else None)
@@ -766,13 +797,20 @@ _COMPACT_COLUMN_KEYS = {
     "funded": lambda row: row["confidence"]["sample"],
     "settled": lambda row: (row["predictive"] or {}).get("settled"),
     "risk": lambda row: row["metrics"]["max_drawdown_pct"],
+    "equilibrium": lambda row: (row.get("historical") or {}).get("score"),
+    "recovery": lambda row: (row.get("historical") or {}).get("recovery_factor"),
+    "predictive": lambda row: (row.get("prediction_quality") or {}).get("implied_brier_gain"),
+    "consistency": lambda row: (row.get("historical") or {}).get("positive_weeks"),
+    "exposure": lambda row: (row.get("historical") or {}).get("peak_exposure_pct"),
+    "large_loss": lambda row: (row.get("historical") or {}).get("large_loss_risk"),
+    "risk_growth": lambda row: (row.get("historical") or {}).get("risk_adjusted_growth"),
     "drawdown": lambda row: row["metrics"]["max_drawdown_pct"],
 }
 
 
 def _format_compact(data, category, page, size, minimum, strategy, band, method, market, positive, drawdown, column_sort=None, direction="desc"):
     eligible = [r for r in data["rows"] if r["eligible"]]
-    metric = (_COMPACT_COLUMN_KEYS.get(column_sort) or _RAW_METRIC_CATEGORIES.get(column_sort or category)
+    metric = (_COMPACT_COLUMN_KEYS.get(column_sort or category) or _RAW_METRIC_CATEGORIES.get(column_sort or category)
               or _RAW_METRIC_CATEGORIES["profit"])
     table = [r for r in eligible if (not strategy or r["strategy"] == strategy)
              and (not band or r["band"] == band)
@@ -781,8 +819,11 @@ def _format_compact(data, category, page, size, minimum, strategy, band, method,
              and (not positive or r["metrics"]["net_profit_cents"] > 0)
              and (drawdown is None or r["metrics"]["max_drawdown_pct"] <= drawdown)
              and metric(r) is not None]
-    shown = [r for r in table if r["confidence"]["sample"] >= minimum]
-    shown.sort(key=lambda r: r["confidence"]["sample"], reverse=True)
+    def sample(row):
+        return row.get("classification_sample", row["confidence"]["sample"])
+
+    shown = [r for r in table if sample(r) >= minimum]
+    shown.sort(key=sample, reverse=True)
     shown.sort(key=metric, reverse=direction == "desc")
     pages = max(1, math.ceil(len(shown) / size))
     page = min(page, pages)
