@@ -8,10 +8,13 @@ from backend.app.db.models.core import Competition, Season
 from backend.app.utils.dates import season_label as season_label_from_date
 
 CHAMPIONS_LEAGUE = "champions_league"
+EUROPA_LEAGUE = "europa_league"
+CONFERENCE_LEAGUE = "conference_league"
 LIGA_F = "liga_f"
 AFC_CHAMPIONS_LEAGUE = "afc_champions_league"
 CONTINENTAL_CHAMPIONS = (CHAMPIONS_LEAGUE, AFC_CHAMPIONS_LEAGUE)
-API_CANDIDATE_COMPETITIONS = (*CONTINENTAL_CHAMPIONS, LIGA_F)
+CONTINENTAL_CUPS = (*CONTINENTAL_CHAMPIONS, EUROPA_LEAGUE, CONFERENCE_LEAGUE)
+API_CANDIDATE_COMPETITIONS = (*CONTINENTAL_CUPS, LIGA_F)
 
 
 def competition_team_name(name: str, competition_code: str) -> str:
@@ -26,6 +29,8 @@ _PRIMARY_COMPETITION_CONFIG = {
     "serie_a": ("Serie A", "Italy"),
     "ligue_1": ("Ligue 1", "France"),
     CHAMPIONS_LEAGUE: ("UEFA Champions League", "Europe"),
+    EUROPA_LEAGUE: ("UEFA Europa League", "Europe"),
+    CONFERENCE_LEAGUE: ("UEFA Conference League", "Europe"),
     LIGA_F: ("Liga F", "Spain"),
     AFC_CHAMPIONS_LEAGUE: ("AFC Champions League Elite", "Asia"),
 }
@@ -78,8 +83,6 @@ EXPERIMENTAL_CATALOG = {
     "eredivisie": ("Eredivisie", "Netherlands", 88, 1),
     "primeira_liga": ("Primeira Liga", "Portugal", 94, 3),
     "jupiler_pro_league": ("Jupiler Pro League", "Belgium", 144, 2),
-    "europa_league": ("UEFA Europa League", "Europe", 3, 2),
-    "conference_league": ("UEFA Conference League", "Europe", 848, 2),
     "bundesliga_2": ("2. Bundesliga", "Germany", 79, 3),
     "ligue_2": ("Ligue 2", "France", 62, 3),
     "serie_b": ("Serie B", "Italy", 136, 3),
@@ -97,7 +100,6 @@ EXPERIMENTAL_CATALOG = {
 V3_EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] == 3)
 EXPERIMENTAL_COMPETITIONS = tuple(code for code, entry in EXPERIMENTAL_CATALOG.items() if entry[3] in (1, 3))
 CALENDAR_YEAR_EXPERIMENTS = frozenset(("eliteserien", "brasileirao_serie_a"))
-EXPERIMENTAL_CONTINENTAL = ("europa_league", "conference_league")
 COMPETITIONS.update({code: entry[:2] for code, entry in EXPERIMENTAL_CATALOG.items()})
 
 # AUXILIARY (v3.1): fuentes de solo-historico para el motor de fuerza
@@ -166,6 +168,8 @@ def resolve_competition_id(db: Session, code: str) -> int:
         competition = Competition(code=code, name=name, country=country, tier=tier)
         db.add(competition)
         db.flush()
+    elif code in (EUROPA_LEAGUE, CONFERENCE_LEAGUE) and competition.tier == "EXPERIMENTAL":
+        competition.tier = "CORE"
     return competition.id
 
 

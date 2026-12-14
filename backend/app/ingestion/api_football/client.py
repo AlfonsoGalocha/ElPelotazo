@@ -23,7 +23,7 @@ import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from backend.app.config.settings import get_settings
-from backend.app.normalization.competitions import AUXILIARY_CATALOG, EXPERIMENTAL_CATALOG
+from backend.app.normalization.competitions import AUXILIARY_CATALOG, CONFERENCE_LEAGUE, EUROPA_LEAGUE, EXPERIMENTAL_CATALOG
 from backend.app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -59,6 +59,8 @@ LEAGUE_IDS: dict[str, int] = {
     "serie_a": 135,
     "ligue_1": 61,
     "champions_league": 2,
+    EUROPA_LEAGUE: 3,
+    CONFERENCE_LEAGUE: 848,
     "liga_f": 142,
     "afc_champions_league": 17,
     # Seccion "Selecciones" -- confirmado contra la respuesta REAL de

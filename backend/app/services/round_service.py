@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS
+from backend.app.normalization.competitions import CONTINENTAL_CUPS
 from backend.app.db.models.core import Competition
 from backend.app.db.models.matches import Match
 
@@ -78,7 +78,7 @@ def get_current_round(db: Session, competition_code: str) -> RoundInfo | None:
         return None
 
     now = dt.datetime.utcnow()
-    if competition_code in CONTINENTAL_CHAMPIONS:
+    if competition_code in CONTINENTAL_CUPS:
         return _champions_round(db, competition.id, now)
     scheduled_rows = (
         db.query(Match.season_id, Match.matchday)
@@ -185,7 +185,7 @@ def get_next_round(db: Session, competition_code: str) -> RoundInfo | None:
     actual detectable (mismo fallback que `get_current_round`) o si la
     jornada actual es la ultima programada."""
     current = get_current_round(db, competition_code)
-    if competition_code in CONTINENTAL_CHAMPIONS and current is not None:
+    if competition_code in CONTINENTAL_CUPS and current is not None:
         return _champions_round(db, current.competition_id, dt.datetime.utcnow(), current.round_end)
     if current is None or current.is_fallback or current.next_round is None:
         return None

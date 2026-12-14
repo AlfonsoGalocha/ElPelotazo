@@ -7,7 +7,7 @@ import {ArrowUpRight, Grid3X3} from "lucide-react";
 import ScenarioTable from "./ScenarioTable";
 import {scenarioQuery, useScenarios, type Scenario} from "./scenarios";
 import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, url,
-  sportsAccuracy, type CapitalSummary, type Search} from "./dashboard";
+  capitalAccuracy, type CapitalSummary, type Search} from "./dashboard";
 
 const strategies = Object.keys(STRATEGY_LABELS);
 const perspectives = {method_band: "Métodos × rangos", strategy_band: "Estrategias × rangos", strategy_method: "Estrategias × métodos"} as const;
@@ -16,8 +16,8 @@ const metrics: Record<string, {label:string; value:(s:CapitalSummary)=>number|nu
   capital:{label:"Capital final",value:s=>s.final_capital_cents,format:money,tone:"signed"},
   growth:{label:"Crecimiento",value:s=>s.growth_pct,format:rate,tone:"signed"},
   roi:{label:"ROI sobre volumen",value:s=>s.roi,format:rate,tone:"signed"},
-  accuracy:{label:"Acierto deportivo",value:sportsAccuracy,format:rate},
-  record:{label:"Ganadas y perdidas",value:sportsAccuracy,format:rate},
+  accuracy:{label:"Acierto",value:capitalAccuracy,format:rate},
+  record:{label:"Ganadas y perdidas",value:capitalAccuracy,format:rate},
   drawdown:{label:"Caída máxima",value:s=>s.max_drawdown_cents,format:money,tone:"drawdown"},
   settled:{label:"Operaciones liquidadas",value:s=>s.sample_size,format:String},
   risk:{label:"Probabilidad simulada de pérdida",value:()=>null,format:rate,tone:"drawdown"},
@@ -41,7 +41,7 @@ function Detail({selection, summary, search}: {selection:Scenario;summary?:Capit
         ...(summary.protected_reserve_cents ? [["Reserva protegida",money(summary.protected_reserve_cents)]] : []),
         ["Beneficio neto",money(summary.sample_size ? summary.net_profit_cents : null)],["Crecimiento",rate(summary.sample_size ? summary.growth_pct : null)],
         ["ROI",rate(summary.roi)],["Caída máxima",money(summary.sample_size ? summary.max_drawdown_cents : null)],
-        ["Ganadas",summary.wins],["Perdidas",summary.losses],["Acierto deportivo",rate(sportsAccuracy(summary))],
+        ["Ganadas",summary.wins],["Perdidas",summary.losses],["Acierto",rate(capitalAccuracy(summary))],
         ["Pendientes",summary.pending],["Abstenciones",summary.abstained],["Liquidadas",summary.sample_size],
       ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd className={label==="Beneficio neto" ? tone(summary.net_profit_cents) : label==="Ganadas" ? "text-emerald-400" : label==="Perdidas" ? "text-red-400" : undefined}>{value}</dd></div>)}
     </dl> : <p className="capital-note">Sin datos del escenario.</p>}

@@ -1,6 +1,6 @@
 "use client";
 
-import {EarlyPayoutSummary, SettlementDetailsText} from "@/components/LabSettlement";
+import {SettlementDetailsText} from "@/components/LabSettlement";
 
 import {ResponsiveRow, ResponsiveTable} from "@/components/ResponsiveTable";
 import {useEffect, useState} from "react";
@@ -109,7 +109,6 @@ function Details({data,onClose}: {data:Result; onClose:()=>void}) {
     <p className="capital-note">Banca de apertura {money(initial)} · Banca de cierre {money(row.metrics.final_capital_cents)}
       {" · "}Compromiso heredado {money(row.metrics.opening_committed_cents)} · Liquidaciones heredadas {row.metrics.inherited_settled}</p>
     <CapitalCurve report={report}/>
-    <EarlyPayoutSummary stats={row.metrics.early_payout}/>
     <div className="capital-table-scroll">
       <ResponsiveTable mode="cards" primary="0,3,5,6" className="capital-data-table">
         <thead><tr>{["Partido","Decisión","Liquidación","Mercado","Cuota","Importe","Estado","Beneficio"].map(label=><th key={label}>{label}</th>)}</tr></thead>
@@ -149,7 +148,6 @@ export default function Ranking({search}: {search:Search}) {
     period, scope:search.scope ?? "primary", market_scope:search.market_scope ?? "all", mode, weights,
     initial_capital_cents:String(Number.isFinite(capital) && capital>0 ? Math.round(capital*100) : 30000),
   });
-  if (search.settlement_mode === "early_payout") base.set("settlement_mode", search.settlement_mode);
   if (period === "round" && search.round_number) base.set("round_number",search.round_number);
   if (search.competition) base.set("competition",search.competition);
   if (search.date_from && (period==="date" || period==="custom")) base.set("date_from",search.date_from);

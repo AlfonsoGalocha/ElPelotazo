@@ -1,3 +1,4 @@
+import {CANDIDATE_COMPETITION_CODES} from "@/lib/clubCompetitions";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -165,7 +166,7 @@ export default async function MatchDetailPage({ params }: { params: { id: string
 
   if (!match) notFound();
 
-  const preview = ["champions_league", "liga_f", "afc_champions_league"].includes(match.competition.code) && match.status === "scheduled" && predictions.length === 0
+  const preview = CANDIDATE_COMPETITION_CODES.includes(match.competition.code) && match.status === "scheduled" && predictions.length === 0
     ? await getMatchPreview(matchId).catch(() => null)
     : null;
 
@@ -178,7 +179,7 @@ export default async function MatchDetailPage({ params }: { params: { id: string
     <div className="flex flex-col gap-6">
       {preMatch && <PreMatchSection forecast={preMatch} />}
 
-      {!preview && !preMatch && ["champions_league", "liga_f", "afc_champions_league"].includes(match.competition.code) && predictions.length === 0 && (
+      {!preview && !preMatch && CANDIDATE_COMPETITION_CODES.includes(match.competition.code) && predictions.length === 0 && (
         <p className="rounded-lg border border-surface-border p-3 text-sm text-slate-400">Pronóstico no disponible para este partido.
           {match.status === "scheduled" && match.has_pre_match_odds != null && (
             <span className="block">{match.has_pre_match_odds ? "Hay cuotas prepartido guardadas." : "Sin cuotas prepartido guardadas."}</span>

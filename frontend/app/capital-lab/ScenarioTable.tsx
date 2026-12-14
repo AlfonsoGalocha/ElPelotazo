@@ -3,7 +3,7 @@
 import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp} from "lucide-react";
-import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, sportsAccuracy, type CapitalSummary} from "./dashboard";
+import {bandLabel, CAPITAL_BANDS, METHOD_LABELS, money, rate, STRATEGY_LABELS, tone, capitalAccuracy, type CapitalSummary} from "./dashboard";
 import type {Scenario} from "./scenarios";
 
 type Row = {scenario:Scenario; summary?:CapitalSummary; loading:boolean};
@@ -16,7 +16,7 @@ const columns: {label:string; value:(r:Row)=>string|number|null|undefined; displ
   {label:"Perdidas",value:r=>r.summary?.losses},
   {label:"Pendientes",value:r=>r.summary?.pending},
   {label:"Abstenciones",value:r=>r.summary?.abstained},
-  {label:"Acierto deportivo",value:r=>sportsAccuracy(r.summary),display:r=>rate(sportsAccuracy(r.summary))},
+  {label:"Acierto",value:r=>capitalAccuracy(r.summary),display:r=>rate(capitalAccuracy(r.summary))},
   {label:"Neto",value:r=>r.summary?.net_profit_cents,display:r=>money(r.summary?.net_profit_cents),signed:true},
   {label:"ROI",value:r=>r.summary?.roi,display:r=>rate(r.summary?.roi),signed:true},
   {label:"Capital final",value:r=>r.summary?.final_capital_cents,display:r=>money(r.summary?.final_capital_cents)},

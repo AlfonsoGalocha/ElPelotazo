@@ -37,7 +37,7 @@ def test_opening_carry_pending_and_period_clock(db_session):
         db.add(capture_for(match, captured_at=match.kickoff_utc - timedelta(hours=1),
                            decisions={"original:principal": decision(price=1.6)}))
     db.flush()
-    filters = dict(period="date", lower=date(2026, 12, 2), detail="original:principal:fijo_10",
+    filters = dict(period="date", lower=date(2026, 12, 2), detail="original:principal:all:fijo_10",
                    now=datetime(2026, 12, 3, 8))
     # The first ticket settles exactly at opening; count it in-period.
     standalone = rank.ranking(db, **filters, accumulated=False)
@@ -62,7 +62,7 @@ def test_top_evaluates_full_catalog_and_excludes_retrospective_fit(db_session):
     db_session.flush()
     args = dict(period="all", now=datetime(2026, 12, 2, 8))
     report = rank.ranking(db_session, family="kelly", **args)
-    assert report["evaluated"] == 8 * 7 * 15
+    assert report["evaluated"] == len(rank.shadow.WEIGHTS) * len(rank.shadow.BANDS) * (len(rank._catalog(db_session)) + 1)
     assert report["top"] and {row["family"] for row in report["rows"]} == {"kelly"}
     assert all(not row["retrospective_fit"] for row in report["top"])
     assert report["top"][0]["confidence"]["sample"] == 1
@@ -96,3 +96,24 @@ def test_frozen_optimizer_reuses_only_its_registered_universe(db_session):
     assert dict(registered) == {("original", "principal"): {frozen.id}}
     assert not rank._frozen_universes(db_session, configs, "all", None, "corners_only")
     assert not rank._frozen_universes(db_session, configs, "primary", None, "no_corners")
+
+
+def test_compact_ranking_matches_replay_and_applies_filters_before_pagination(db_session, monkeypatch):
+    league, season = make_league(db_session)
+    kickoff = datetime(2026, 12, 1, 20)
+    match = make_match(db_session, league, season, kickoff=kickoff, status="finished", home_goals=2, away_goals=0)
+    db_session.add(capture_for(match, captured_at=kickoff - timedelta(hours=2),
+                               decisions={"original:principal": decision(price=1.6)}))
+    db_session.flush()
+    filters = dict(period="all", now=datetime(2026, 12, 2, 8), category="profit")
+    full = rank.ranking(db_session, detail="original:principal:all:fijo_10", **filters)["rows"][0]
+    def fail_if_called(*args, **kwargs):
+        pytest.fail("The compact ranking must not run risk paths.")
+    monkeypatch.setattr(rank, "_scenario_risk", fail_if_called)
+    result = rank.ranking(db_session, compact=True, method="fijo_10", only_strategy="original",
+                          only_band="principal", only_market="all", positive=True, min_settled=1, **filters)
+    assert result["total"] == 1
+    row = result["rows"][0]
+    assert row["metrics"]["net_profit_cents"] == full["metrics"]["net_profit_cents"] == 600
+    assert row["sparkline"] == [30000, 30600]
+    assert row["confidence"]["sample"] == 1

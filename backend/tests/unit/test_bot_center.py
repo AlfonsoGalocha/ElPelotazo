@@ -14,7 +14,7 @@ import pytest
 from backend.app.db.models.core import Competition, Season, Team
 from backend.app.db.models.matches import Match
 from backend.app.db.models.publication import StrategyCapture
-from backend.app.services import capital_lab
+from backend.app.services import capital_lab, lab_settlement
 from backend.app.services.bot_center_engine import (
     BotCenterError, archive_bot, capture_bot_center_due, create_bot, create_bot_version, duplicate_bot,
     ensure_control_bots, pause_bot, settle_bot_center_due, start_bot,
@@ -78,7 +78,8 @@ def make_static_bot(db, league_code, *, strategy="original", band="1.35-1.50", s
     return bot, config, ledger
 
 
-def test_bot_estatico_reproduce_exactamente_el_mismo_capital_que_capital_lab(db_session):
+@pytest.mark.parametrize("led_by_two", [False, True])
+def test_bot_estatico_reproduce_exactamente_el_mismo_capital_que_capital_lab(db_session, monkeypatch, led_by_two):
     """La prueba de correccion mas importante: mismo stake, misma decision,
     mismo beneficio que un ledger de Capital Lab equivalente, porque ambos
     pasan por `capital_methods.build_stake_decision`."""
@@ -117,9 +118,12 @@ def test_bot_estatico_reproduce_exactamente_el_mismo_capital_que_capital_lab(db_
         assert bc_rows[match_id].stake_cents == cl_rows[match_id].stake_cents
         assert bc_rows[match_id].odds_price == cl_rows[match_id].price
 
-    # m1 gana, m2 pierde.
+    if led_by_two:
+        monkeypatch.setattr(lab_settlement, "archived_goal_leads", lambda db, matches: {m2.id: {1}})
+
+    # El segundo equipo local pierde en el marcador final.
     m1.status, m1.home_goals, m1.away_goals = "finished", 2, 0
-    m2.status, m2.home_goals, m2.away_goals = "finished", 0, 1
+    m2.status, m2.home_goals, m2.away_goals = "finished", 2, 3
     db.flush()
 
     settle_bot_center_due(db, now=NOW + timedelta(hours=5))
@@ -144,6 +148,9 @@ def test_bot_estatico_reproduce_exactamente_el_mismo_capital_que_capital_lab(db_
     for match_id in (m1.id, m2.id):
         assert bc_by_match[match_id].status == cl_by_match[match_id].status
         assert bc_by_match[match_id].profit_cents == cl_by_match[match_id].profit_cents
+
+    assert bc_by_match[m2.id].status == ("won" if led_by_two else "lost")
+    assert bc_by_match[m2.id].profit_cents == (4000 if led_by_two else -10000)
 
     db.refresh(bot_ledger)
     db.refresh(cl_ledger)

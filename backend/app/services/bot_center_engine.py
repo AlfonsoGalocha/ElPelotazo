@@ -38,7 +38,7 @@ from backend.app.db.models.matches import Match
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.normalization.competitions import competition_scope_codes
 from backend.app.prediction.eligibility import observed_corner_total
-from backend.app.services import strategy_shadow
+from backend.app.services import lab_settlement, six_percent, strategy_shadow
 from backend.app.services.prematch import capture_choice
 from backend.app.services.capital_lab import _kelly_inputs, _market_scope_matches
 from backend.app.services import adaptive_capital as cai
@@ -93,7 +93,7 @@ def _validate_config_fields(*, strategy, band, capital_method, capital_method_pa
         raise BotCenterError(f"estrategia desconocida: {strategy}")
     if band not in strategy_shadow.BANDS:
         raise BotCenterError(f"banda desconocida: {band} (solo las bandas del Laboratorio de Estrategias)")
-    if capital_method not in METHOD_SIZERS and capital_method != "cai":
+    if capital_method not in METHOD_SIZERS and capital_method not in ("cai", "six_percent"):
         raise BotCenterError(f"metodo de capital desconocido: {capital_method}")
     if capital_method == "cai":
         try:
@@ -481,6 +481,47 @@ def capture_bot_center_due(db, now=None):
                     initial_capital_cents=ledger.initial_capital_cents,
                 ), candidate_rows, observations, pending, cutoff)
 
+        elif config.capital_method == "six_percent":
+            candidate_ids = []
+            for capture, match in due:
+                candidate = capture_choice(capture.payload, config.strategy, config.band,
+                                           "only_corners" if config.market_scope == "corners_only" else config.market_scope)
+                if not candidate or (bot.id, match.id, candidate["market"]) in already:
+                    continue
+                planned = capture.captured_at + dt.timedelta(minutes=config.decision_timestamp_offset_minutes)
+                if (planned > cutoff or planned >= match.kickoff_utc or cutoff < config.created_at
+                        or not _competition_eligible(config, match) or not _market_eligible(config, candidate["market"])):
+                    continue
+                candidate_ids.append(match.id)
+            if not candidate_ids:
+                continue
+            jornada_start, jornada_end = six_percent.jornada_bounds(six_percent.jornada_date(cutoff))
+            known_before = db.query(func.count(BotCenterDecision.id)).filter(
+                BotCenterDecision.bot_id == bot.id, BotCenterDecision.decision_at >= jornada_start,
+                BotCenterDecision.decision_at < jornada_end,
+                BotCenterDecision.reason.in_(["porcentaje_diario", "sin_presupuesto"]),
+            ).scalar() or 0
+            bankroll_cents = six_percent.bankroll_reference_cents(ledger_state)
+            if not config.capital_method_params.get("refresh_on_settle", True):
+                # Banca congelada al corte de la jornada (regla 2 del metodo):
+                # se resta lo liquidado DESDE ese corte para recuperar la
+                # banca de entonces -- nunca una lectura directa de un valor
+                # pasado que no se guarda en ningun snapshot propio.
+                delta_today = db.query(func.coalesce(func.sum(BotSettlement.profit_cents), 0)).join(
+                    BotCenterDecision, BotCenterDecision.id == BotSettlement.decision_id,
+                ).filter(
+                    BotCenterDecision.bot_id == bot.id, BotSettlement.settled_at >= jornada_start,
+                    BotSettlement.settled_at < jornada_end,
+                ).scalar() or 0
+                bankroll_cents -= delta_today
+            sizing = six_percent.size_batch(
+                config.capital_method_params, ledger_state, bankroll_reference_cents=bankroll_cents,
+                known_before=known_before, batch_size=len(candidate_ids),
+            )
+            for match_id in candidate_ids:
+                sizes[match_id] = sizing.stake_cents
+                adaptive[match_id] = {**sizing.audit(), "equity_cents": bankroll_cents}
+
         prepared = []
         for capture, match in due:
             decision_at = capture.captured_at + dt.timedelta(minutes=config.decision_timestamp_offset_minutes)
@@ -496,6 +537,8 @@ def capture_bot_center_due(db, now=None):
             if config.capital_method == "cai":
                 if match.id not in allowed_ids or (now is None and _now() >= match.kickoff_utc):
                     continue
+            if config.capital_method == "six_percent" and match.id not in sizes:
+                continue
             source_at = decision_at
             decision_at = cutoff
 
@@ -510,6 +553,10 @@ def capture_bot_center_due(db, now=None):
                     stake = sizes[match.id]
                     outcome = StakeDecision("selected" if stake else "abstained", stake,
                                             "cai_asignacion" if stake else "cai_sin_ventaja_o_presupuesto")
+                elif config.capital_method == "six_percent":
+                    stake = sizes[match.id]
+                    outcome = StakeDecision("selected" if stake else "abstained", stake,
+                                            "porcentaje_diario" if stake else "sin_presupuesto")
                 else:
                     prediction, reliability = (None, None)
                     if config.capital_method == "kelly":
@@ -614,6 +661,9 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
             BotConfig.capital_method == "cai", BotConfig.capital_method_params["engine_version"].as_integer() == 2,
         )
     due = due_query.all()
+    leads = lab_settlement.archived_goal_leads(db, [
+        match for decision, match in due if decision.market in lab_settlement.WIN_MARKETS
+    ])
     ledgers = _locked_ledgers(db, {decision.bot_id for decision, _ in due})
     settled = 0
     corners = {}
@@ -630,7 +680,8 @@ def settle_bot_center_due(db, now=None, *, adaptive_v2_only=False):
             result = selection_outcome(decision.market, match.home_goals, match.away_goals, corners[match.id])
             if result is None:
                 continue
-            status = "won" if result else "lost"
+            won = result or lab_settlement.reached_two_goal_lead(decision.market, leads.get(match.id))
+            status = "won" if won else "lost"
             audit = (decision.capital_config_snapshot or {}).get("adaptive") or {}
             profit = (cai.winning_profit(decision.stake_cents, decision.odds_price, audit.get("version", 1))
                       if status == "won" else -decision.stake_cents)

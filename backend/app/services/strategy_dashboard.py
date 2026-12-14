@@ -23,16 +23,36 @@ def _search_key(value):
     return "".join(char for char in unicodedata.normalize("NFKD", value.casefold()) if not unicodedata.combining(char))
 
 
+def ticket_amounts(row, stake_cents, ticket_for):
+    if ticket_for is None:
+        return stake_cents, ticket_profit(row, stake_cents)
+    ticket = ticket_for(row)
+    if ticket is None:
+        return None, None
+    return ticket["stake_cents"], ticket["profit_cents"]
+
+
+def current_streak(rows_most_recent_first, status_of):
+    """Consecutive wins at the end of an already most-recent-first ordered
+    sequence; stops at the first loss, same rule regardless of what `status_of`
+    reads the outcome from (shared by `selection_history` below and by
+    `capital_ranking`'s per-combination funded streak)."""
+    streak = 0
+    for row in rows_most_recent_first:
+        status = status_of(row)
+        if status == "lost":
+            break
+        if status == "won":
+            streak += 1
+    return streak
+
+
 HISTORY_FIELDS = ("match_id", "match", "league", "competition", "kickoff", "capture", "market",
-                  "probability", "price", "bookmaker", "ev", "outcome", "profit_cents", "economic_outcome", "traditional_outcome", "final_score",
+                  "probability", "price", "bookmaker", "ev", "outcome", "stake_cents", "profit_cents", "economic_outcome", "traditional_outcome", "final_score",
                   "early_payout_evidence")
 
 
-def selection_history(rows, stake_cents, options, *, export=False, stake_for=None):
-    """`stake_for(row) -> int`, when given, overrides the flat `stake_cents`
-    per row (Capital Lab's own engine, never duplicated here -- see
-    `strategy_shadow._capital_overlay`). Never used for `export` so the CSV
-    keeps the flat-stake accounting it always had."""
+def selection_history(rows, stake_cents, options, *, export=False, ticket_for=None):
     needle = _search_key(options.get("search", "")).split()
     outcome = options.get("outcome")
     market = options.get("market")
@@ -50,21 +70,14 @@ def selection_history(rows, stake_cents, options, *, export=False, stake_for=Non
             continue
         if needle and not all(token in _search_key(row["match"]) for token in needle):
             continue
-        amount = stake_for(row) if stake_for else stake_cents
         result = {key: row.get(key) for key in HISTORY_FIELDS}
-        result["stake_cents"] = amount
-        result["profit_cents"] = ticket_profit(row, amount)
+        result["outcome"] = status
+        result["stake_cents"], result["profit_cents"] = ticket_amounts(row, stake_cents, ticket_for)
         result["teams"] = row.get("teams", [])
         result["observed_corners"] = row.get("observed_corners")
         results.append(result)
     results.sort(key=lambda row: (row["kickoff"], row["match_id"]), reverse=True)
-    win_streak = 0
-    for row in results:
-        status = row["economic_outcome"] or row["outcome"]
-        if status == "lost":
-            break
-        if status == "won":
-            win_streak += 1
+    win_streak = current_streak(results, lambda row: row["economic_outcome"] or row["outcome"])
     results.sort(key=lambda row: (row[sort] is None, 0 if row[sort] is None else row[sort]))
     if options.get("direction", "desc") == "desc":
         present = [row for row in results if row[sort] is not None]

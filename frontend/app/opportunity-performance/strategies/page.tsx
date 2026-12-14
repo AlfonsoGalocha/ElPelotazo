@@ -1,4 +1,3 @@
-import {EarlyPayoutSummary} from "@/components/LabSettlement";
 import Link from "next/link";
 import { Activity, BarChart3, CalendarClock, ChartNoAxesCombined, Gauge, Layers3, ListChecks, ScrollText, Trophy } from "lucide-react";
 import { apiFetch, getCompetitions, getShadowOperations } from "@/lib/api";
@@ -9,9 +8,10 @@ import NextMatches from "./NextMatches";
 import Operations from "./Operations";
 import Filters from "./Filters";
 import History from "./History";
-import StrategyRanking, {type RankingReport} from "./StrategyRanking";
+import BestStrategies from "./BestStrategies";
 import ResultsOverview, {FootballHeader} from "./ResultsOverview";
 import "./lab.css";
+import "../../capital-lab/capital.css";
 import { Equity, Reliability } from "./Charts";
 import { Comparison, MarketBreakdown, Metrics } from "./Breakdowns";
 import {active, chip, idle, labels, panel, rate, reportQuery, short, tabs, url, type Dashboard, type Search, type View} from "./dashboard";
@@ -28,12 +28,11 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
   const {query, period} = reportQuery(filters, view, focus);
   const scope = filters.scope === "experimental" ? "experimental" : "primary";
   const wantsOperations = view === "upcoming" || view === "history";
-  const [report, competitions, operations, experimentalOperations, ranking, capitalMethods] = await Promise.all([
+  const [report, competitions, operations, experimentalOperations, capitalMethods] = await Promise.all([
     view === "ranking" ? Promise.resolve(null) : apiFetch<Dashboard>(`/publications/strategies?${query}`).catch(() => null),
     getCompetitions().catch(() => []),
     wantsOperations ? getShadowOperations(scope).catch(() => null) : null,
     wantsOperations && filters.scope === "all" ? getShadowOperations("experimental").catch(() => null) : null,
-    view === "ranking" ? apiFetch<RankingReport>(`/publications/strategies?${query}`).catch(() => null) : null,
     apiFetch<string[]>("/capital-lab/methods").catch(() => []),
   ]);
   const search = {...filters, tab: view, focus};
@@ -42,11 +41,11 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
   const {history_page, history_size, history_search, history_market, history_outcome, history_sort,
     history_direction, compare_sort, compare_direction, upcoming_page, ...filterState} = search;
   return <div className="lab-shell">
-    <FootballHeader/>
+    {view !== "ranking" && <><FootballHeader/>
     <div className="my-3"><ExperimentalCalibration/></div>
     <Filters key={url(filterState)} filters={{...filterState, period}} competitions={competitions} strategies={labels}
       band={band} bands={Object.keys(report?.bands ?? {principal: 1, "1.20-1.34": 1, "1.35-1.50": 1, "1.51-1.70": 1, "1.71-1.90": 1, "1.20-1.90": 1, "1.30-1.70": 1})}
-      capitalMethods={capitalMethods}/>
+      capitalMethods={capitalMethods}/></>}
     {view !== "upcoming" && view !== "consensus" && view !== "ranking" && <nav aria-label="Estrategia activa" className="lab-strategy-selector">
       {Object.keys(labels).map((key, index) => <Link key={key} href={url({...search, focus: key,
         strategy: search.strategy ? key : undefined, history_page: undefined, upcoming_page: undefined,
@@ -64,7 +63,7 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
           aria-current={view === key ? "page" : undefined}><Icon aria-hidden/>{title}</Link>;
       })}
     </nav>
-    {view === "ranking" ? <StrategyRanking report={ranking} search={search}/> : !report || !stats ? <section role="status" className={panel}>No se pudo consultar el Laboratorio. Revisa la conexión o vuelve a aplicar los filtros.</section> : <>
+    {view === "ranking" ? <BestStrategies search={search} customMethods={capitalMethods}/> : !report || !stats ? <section role="status" className={panel}>No se pudo consultar el Laboratorio. Revisa la conexión o vuelve a aplicar los filtros.</section> : <>
       {view !== "results" && <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-lg font-semibold">{tabs[view]} {(view !== "upcoming" || search.strategy_only === "1") &&
           <span className="text-sm font-normal text-slate-400">· {labels[focus]}</span>}</h2>
@@ -97,7 +96,6 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
       </div>}
       {view === "results" && <ResultsOverview report={report} stats={stats} focus={focus} search={search} competitions={competitions}/>}
       {view === "history" && <>
-        <EarlyPayoutSummary stats={stats?.early_payout}/>
         {report.selection_history && <History key={url(search)} page={report.selection_history} search={search}/>}
         <details className={panel + " space-y-3"}>
           <summary className="cursor-pointer font-semibold">Estado operativo</summary>
@@ -107,7 +105,6 @@ export default async function StrategiesPage({searchParams}: {searchParams: Sear
         </details>
       </>}
       {view === "consensus" && <ConsensusResearch search={search}/>}
-      {(view === "comparison" || view === "evolution" || view === "markets") && <EarlyPayoutSummary stats={stats?.early_payout}/>}
       {view === "comparison" && <Comparison report={report} search={search}/>}
       {view === "evolution" && <><Equity key={focus} selected={focus} strategies={report.strategies} rounds={report.rounds ?? {}}/><Metrics stats={stats}/></>}
       {view === "markets" && <>

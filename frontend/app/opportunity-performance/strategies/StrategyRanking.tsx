@@ -4,16 +4,18 @@ import {ResponsiveTable} from "@/components/ResponsiveTable";
 import {useState} from "react";
 import {ArrowDown, ArrowDownUp, ArrowUp} from "lucide-react";
 import Link from "next/link";
+import {METHOD_LABELS} from "@/app/capital-lab/dashboard";
 import {labels, money, panel, rate, tone, url, type Search} from "./dashboard";
 
 const variants = {all: "Todos los mercados", no_corners: "Sin córners", only_corners: "Solo córners"};
 type RankingRow = {strategy: string; band: string; variant: keyof typeof variants; wins: number; losses: number;
-  settled: number; current_win_streak: number; accuracy: number; profit_cents: number; roi: number};
+  settled: number; current_win_streak: number; accuracy: number; profit_cents: number; roi: number | null; funded?: number};
 type RankedRow = RankingRow & {rank: number};
 export type RankingReport = {
   ranking: RankingRow[];
   configuration_count: number;
   stake_cents: number;
+  capital_method?: string | null;
 };
 
 const collator = new Intl.Collator("es");
@@ -27,8 +29,9 @@ const columns: {id: string; label: string; compare: (a: RankedRow, b: RankedRow)
   {id: "record", label: "A/F", compare: (a, b) => a.wins - b.wins || a.losses - b.losses},
   {id: "streak", label: "Racha actual", compare: (a, b) => a.current_win_streak - b.current_win_streak},
   {id: "settled", label: "Liquidadas", compare: (a, b) => a.settled - b.settled},
+  {id: "funded", label: "Financiadas", compare: (a, b) => (a.funded ?? 0) - (b.funded ?? 0)},
   {id: "profit", label: "Beneficio", compare: (a, b) => a.profit_cents - b.profit_cents},
-  {id: "roi", label: "ROI", compare: (a, b) => a.roi - b.roi},
+  {id: "roi", label: "ROI", compare: (a, b) => (a.roi ?? -Infinity) === (b.roi ?? -Infinity) ? 0 : (a.roi ?? -Infinity) - (b.roi ?? -Infinity)},
 ];
 
 const defaultSort = [{id: "accuracy", ascending: false}];
@@ -50,9 +53,9 @@ export default function StrategyRanking({report, search}: {report: RankingReport
   return <section className={panel}>
     <h2 className="text-xl font-semibold">Mejores estrategias por acierto</h2>
     <p className="mt-1 text-sm text-slate-400">
-      {report.configuration_count} combinaciones evaluadas · {money(report.stake_cents)} ficticios por selección.
+      {report.configuration_count} combinaciones evaluadas · {report.capital_method ? (METHOD_LABELS[report.capital_method] ?? report.capital_method) : `${money(report.stake_cents)} ficticios por selección`}.
     </p>
-    <p className="mb-4 text-sm text-slate-400">Solo cuentan los aciertos y fallos liquidados. En caso de empate, se prioriza la muestra más amplia y después el beneficio. La racha actual cuenta los aciertos consecutivos al final del periodo seleccionado, por orden de inicio del partido. Pulsa su columna para ordenar por racha.</p>
+    <p className="mb-4 text-sm text-slate-400">El acierto y la racha incluyen todas las selecciones liquidadas. {report.capital_method && "El beneficio y el ROI usan las operaciones financiadas por el método elegido. "} En caso de empate, se prioriza la muestra más amplia y después el beneficio. La racha actual cuenta los aciertos consecutivos al final del periodo seleccionado, por orden de inicio del partido. Pulsa su columna para ordenar por racha.</p>
     {rows.length > 0 && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">
       <p>La última columna pulsada ordena primero. Las anteriores desempatan en el orden indicado.</p>
       {sort !== defaultSort && <button type="button" className="text-violet-300 hover:underline"
@@ -61,7 +64,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
     {rows.length ? <div className="max-h-[34rem] overflow-auto" role="region" aria-label="Clasificación de estrategias" tabIndex={0}>
       <ResponsiveTable mode="matrix" className="w-full min-w-[690px] text-left text-sm tabular-nums">
         <thead className="sticky top-0 bg-surface-raised text-slate-300"><tr>
-          {columns.map(column => {
+          {columns.filter(column => column.id !== "funded" || report.capital_method).map(column => {
             const priority = sort.findIndex(item => item.id === column.id);
             const criterion = sort[priority];
             const active = priority >= 0;
@@ -84,7 +87,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
           className={`border-t border-surface-border hover:bg-surface-raised ${row.rank === 1 ? "bg-accent/10" : ""}`}>
           <td className="px-3 py-2 font-semibold">{row.rank}</td>
           <td className="px-3 py-2"><Link className="underline decoration-accent/60 underline-offset-4" prefetch={false}
-            href={url({tab:"results", scope:"all", focus:row.strategy, band:row.band,
+            href={url({tab:"results", scope:search.scope ?? "all", competition:search.competition, focus:row.strategy, band:row.band, capital_method:report.capital_method ?? undefined,
               market:row.variant === "all" ? undefined : row.variant, period:search.period, cohort:search.cohort,
               date_from:search.date_from, date_to:search.date_to, round_number:search.round_number})}>{labels[row.strategy]}</Link></td>
           <td className="px-3 py-2">{variants[row.variant]}</td>
@@ -93,6 +96,7 @@ export default function StrategyRanking({report, search}: {report: RankingReport
           <td className="px-3 py-2">{row.wins}/{row.losses}</td>
           <td className={`px-3 py-2 font-semibold ${row.current_win_streak > 0 ? "text-emerald-300" : "text-slate-400"}`}>{row.current_win_streak}</td>
           <td className="px-3 py-2">{row.settled}</td>
+          {report.capital_method && <td className="px-3 py-2">{row.funded}</td>}
           <td className={`px-3 py-2 ${tone(row.profit_cents)}`}>{money(row.profit_cents)}</td>
           <td className={`px-3 py-2 ${tone(row.roi)}`}>{rate(row.roi)}</td>
         </tr>)}</tbody>

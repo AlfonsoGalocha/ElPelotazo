@@ -34,6 +34,7 @@ from backend.app.services.bot_capital import (
 )
 from backend.app.services.bot_match_context import OUTSIDER_GOAL_BAND, TEAM_SCORE_SIDE, choose_match_pick, match_context, team_win_prices
 from backend.app.services.evaluation_service import market_track_records_with_provenance
+from backend.app.services import lab_settlement
 from backend.app.services.publication_service import selection_outcome
 from backend.app.services.ranking_config_service import get_opportunity_odds_band
 
@@ -442,7 +443,7 @@ def bot_plan(db, *, now=None):
     )
 
 
-def leg_result(leg, match, corners, scores=None, now=None):
+def leg_result(leg, match, corners, scores=None, now=None, *, goal_leads=None):
     """True/False when decided, "void" when the fixture will not be played, None while pending."""
     if match.status == "cancelled":
         return "void"
@@ -451,6 +452,8 @@ def leg_result(leg, match, corners, scores=None, now=None):
         return "void" if now - match.kickoff_utc > POSTPONED_VOID_AFTER else None
     market = leg["market"]
     if match.status == "finished":
+        if lab_settlement.reached_two_goal_lead(market, goal_leads):
+            return True
         return selection_outcome(market, match.home_goals, match.away_goals, corners)
     if scores and match.provider == "api_football":
         score = scores.get(match.provider_id)
@@ -463,13 +466,13 @@ def leg_result(leg, match, corners, scores=None, now=None):
     return None
 
 
-def settle_ticket(ticket, fixtures, scores=None, now=None):
+def settle_ticket(ticket, fixtures, scores=None, now=None, *, goal_leads=None):
     """A double is lost as soon as one leg loses; void legs pay at 1.00, and the stake comes back once."""
     odds = Decimal(1)
     pending = False
     for leg in ticket["legs"]:
         match, corners = fixtures[leg["match_id"]]
-        result = leg_result(leg, match, corners, scores, now)
+        result = leg_result(leg, match, corners, scores, now, goal_leads=(goal_leads or {}).get(leg["match_id"]))
         if result is False:
             return "lost", 0
         if result is None:
@@ -551,7 +554,7 @@ def learning_report(tickets):
 _shadow_cache = {}
 
 
-def shadow_references(days, fixtures):
+def shadow_references(days, fixtures, *, goal_leads=None):
     """Parallel reference banks replaying the frozen candidates of each cut; the main bank is untouched."""
     cuts = sorted([day for day in days if day.get("capital", {}).get("singles") is not None],
                   key=lambda day: day["captured_at"])
@@ -577,7 +580,7 @@ def shadow_references(days, fixtures):
             for ticket in tickets:
                 if any(leg["match_id"] not in fixtures for leg in ticket["legs"]):
                     continue
-                state, returned = settle_ticket(ticket, fixtures)
+                state, returned = settle_ticket(ticket, fixtures, goal_leads=goal_leads)
                 placed += 1
                 if state == "pending":
                     pending += 1
@@ -606,6 +609,7 @@ def bot_report(db, *, trial=False, include_live=False):
                 corners = home + away
         fixtures[match.id] = (match, corners)
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    goal_leads = lab_settlement.archived_goal_leads(db, [match for match, _ in fixtures.values()])
     live_fixture_ids = tuple(sorted({
         match.provider_id.removeprefix("api-football-")
         for match, _ in fixtures.values()
@@ -625,7 +629,7 @@ def bot_report(db, *, trial=False, include_live=False):
         day_profit = 0
         policy = day.payload.get("policy_version")
         for ticket in day.payload["tickets"]:
-            state, returned = settle_ticket(ticket, fixtures, scores, now)
+            state, returned = settle_ticket(ticket, fixtures, scores, now, goal_leads=goal_leads)
             if state == "pending":
                 reserved += ticket["stake_cents"]
                 pending_matches |= {leg["match_id"] for leg in ticket["legs"]}
@@ -665,7 +669,7 @@ def bot_report(db, *, trial=False, include_live=False):
         initial_cents=INITIAL_CENTS, balance_cents=balance, reserved_cents=reserved, days=rows[::-1],
         pending_match_ids=sorted(pending_matches), summary=summary, kind_labels=KIND_LABELS,
         learning=learning_report(all_tickets),
-        shadow=shadow_references([row for row in rows], fixtures),
+        shadow=shadow_references([row for row in rows], fixtures, goal_leads=goal_leads),
         risk=dict(active=profile.name, note=note, authorized_experimental=settings.bot_aggressive_authorized,
                   profiles={name: profile_summary(p, equity) for name, p in PROFILES.items()}),
     )

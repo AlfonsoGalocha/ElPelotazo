@@ -51,7 +51,7 @@ def verified_clock(inputs, selected, now):
 
 
 def replay_rows(db, now, *, no_corners=False):
-    inputs = lab.HistoricalInputs(db, settlement_mode="traditional")
+    inputs = lab.HistoricalInputs(db)
     configs = (db.query(Bot,BotConfig).join(BotConfig,BotConfig.bot_id==Bot.id)
                .filter(BotConfig.created_at<=now).order_by(Bot.id,BotConfig.version).all())
     sources, replays = {}, {}

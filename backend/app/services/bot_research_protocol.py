@@ -9,7 +9,7 @@ from scipy.stats import binomtest
 from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Table, select
 
 from backend.app.db.database import Base
-from backend.app.services import bot_research_statistics as stats, capital_lab as lab, coliseum, lab_settlement
+from backend.app.services import bot_research_statistics as stats, capital_lab as lab, coliseum
 
 ID = "evidence-2026-v2"
 LOOK_SIZES = (150, 300, 500, 1000)
@@ -77,7 +77,7 @@ def recorded_prefix(rows, starts_at, cutoff):
 
 
 def capital_inputs(db, scope, settlement):
-    return lab.HistoricalInputs(db, settlement_mode=settlement)
+    return lab.HistoricalInputs(db)
 
 
 def capital_trajectory(inputs, spec, start, cutoff, verified_rows):
@@ -102,8 +102,6 @@ def capital_trajectory(inputs, spec, start, cutoff, verified_rows):
             sports = "won" if witnessed["won"] else "lost"
             pick = {**pick, "outcome": sports, "traditional_outcome": sports}
             if not credit or credit.rstrip("Z") < start.isoformat():
-                # Hypothetical promotions may be modelled in discovery only.
-                pick["economic_outcome"] = "won" if pick.get("early_payout_evidence") == "verified" else pick["outcome"]
                 pick.pop("verified_credit_at", None)
             observed[match_id, pick["market"], witnessed["won"]] = witnessed["recorded_settlement"]
         else:

@@ -6,44 +6,14 @@ export type SettlementDetails = {
   early_payout_evidence?: "verified" | "hypothetical" | "insufficient" | "not_triggered" | null;
 };
 
-export type EarlyPayoutStats = {
-  eligible: number;
-  verified: number;
-  hypothetical: number;
-  insufficient: number;
-  converted: number;
-  extra_profit_cents: number;
-};
-
-const labels = {
-  verified: "Promoción +2 verificada",
-  hypothetical: "Pago anticipado hipotético",
-  insufficient: "Secuencia de goles insuficiente",
-  not_triggered: "Sin ventaja de dos goles",
-};
-const result: Record<string, string> = {won: "Acierto", lost: "Fallo"};
-
-export function SettlementOptions() {
-  return <>
-    <option value="auto">Resultado final tradicional</option>
-    <option value="early_payout">Pago anticipado +2 goles</option>
-  </>;
-}
-
+// La ventaja de 2 goles es acierto SIEMPRE (pedido explícito del usuario) --
+// esta nota es solo informativa (por qué se considera acierto), nunca un
+// segundo resultado alternativo. Nunca se muestra un toggle para activarla
+// o desactivarla ni un resumen aparte de "pago anticipado".
 export function SettlementDetailsText({ticket}: {ticket: SettlementDetails}) {
-  if (!ticket.early_payout_evidence || !ticket.traditional_outcome) return null;
+  if (ticket.economic_outcome !== "won" || ticket.traditional_outcome !== "lost" || !ticket.early_payout_evidence) return null;
   return <div className="text-xs text-slate-300">
-    <p>{labels[ticket.early_payout_evidence]}</p>
+    <p>Acierto por ventaja de 2 goles{ticket.final_score && ` · marcador final ${ticket.final_score.join("–")}`}</p>
     {ticket.promotion_source && <p>Evidencia · {ticket.promotion_source}</p>}
-    <p>Resultado tradicional · {result[ticket.traditional_outcome]}{ticket.final_score && ` · ${ticket.final_score.join("–")}`}</p>
-    {ticket.economic_outcome !== ticket.traditional_outcome && <p>Resultado económico · {result[ticket.economic_outcome ?? ""]}</p>}
   </div>;
-}
-
-export function EarlyPayoutSummary({stats}: {stats?: EarlyPayoutStats}) {
-  if (!stats?.eligible) return null;
-  const amount = new Intl.NumberFormat("es-ES", {style: "currency", currency: "EUR"}).format(stats.extra_profit_cents / 100);
-  return <p className="my-2 text-sm text-slate-300">
-    <strong>Pago anticipado +2 goles</strong> · {stats.verified} promociones verificadas · {stats.hypothetical} simulaciones hipotéticas · {stats.insufficient} sin secuencia suficiente · {stats.converted} fallos deportivos con cobro simulado · {amount} adicionales sobre esos importes
-  </p>;
 }

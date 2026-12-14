@@ -1,33 +1,26 @@
-"""Read-only economic settlement for the two laboratories."""
+"""Read-only economic settlement for the two laboratories.
+
+Una ventaja de 2 goles en home_win/away_win cuenta SIEMPRE como acierto
+(pedido explicito del usuario) -- nunca una vista alternativa/"early
+payout" seleccionable: no hay modo de liquidacion que la active o la
+desactive. `economic_outcome()` es la unica nocion de acierto para estas
+selecciones en todos los paneles de usuario (Strategy Lab, Capital Lab,
+Bot Center, Ganadores). Las metricas de calibracion del modelo (Brier,
+log loss, confianza de Kelly) siguen comparando contra el resultado
+deportivo literal a proposito -- no leen nada de este modulo."""
 
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Literal
 
 from sqlalchemy import Text, cast, func
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from backend.app.db.models.core import ProviderResponse
-from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
 
-SettlementMode = Literal["auto", "traditional", "early_payout"]
 DETAIL_FIELDS = ("traditional_outcome", "final_score", "economic_outcome", "early_payout_evidence",
                  "promotion_source", "verified_credit_at")
 WIN_MARKETS = {"home_win": 1, "away_win": -1}
-
-
-def scoped_mode(mode: SettlementMode, scope, competition) -> SettlementMode:
-    if mode == "early_payout" and scope != "experimental" and competition not in EXPERIMENTAL_COMPETITIONS:
-        return "auto"
-    return mode
-
-
-def uses_early_payout(competition, mode: SettlementMode):
-    return mode != "traditional" and (
-        competition in PRIMARY_COMPETITIONS
-        or (mode == "early_payout" and competition in EXPERIMENTAL_COMPETITIONS)
-    )
 
 
 def goal_leads(payload, final_score):
@@ -159,10 +152,14 @@ def archived_promotions(db, captures):
     return promotions
 
 
-def settlement_details(market, outcome, leads, score, enabled, promotion=None):
-    if not enabled or market not in WIN_MARKETS or outcome not in ("won", "lost"):
+def reached_two_goal_lead(market, leads):
+    return market in WIN_MARKETS and WIN_MARKETS[market] in (leads or ())
+
+
+def settlement_details(market, outcome, leads, score, promotion=None):
+    if market not in WIN_MARKETS or outcome not in ("won", "lost"):
         return {}
-    triggered = leads is not None and WIN_MARKETS[market] in leads
+    triggered = reached_two_goal_lead(market, leads)
     evidence = "insufficient" if leads is None else "not_triggered"
     if triggered:
         evidence = "verified" if promotion else "hypothetical"
@@ -177,19 +174,3 @@ def settlement_details(market, outcome, leads, score, enabled, promotion=None):
 
 def economic_outcome(row):
     return row.get("economic_outcome", row.get("outcome"))
-
-
-def payout_stats(rows):
-    counts = dict(eligible=0, verified=0, hypothetical=0, insufficient=0, converted=0, extra_profit_cents=0)
-    for row in rows:
-        evidence = row.get("early_payout_evidence")
-        if not evidence:
-            continue
-        counts["eligible"] += 1
-        if evidence in ("verified", "hypothetical", "insufficient"):
-            counts[evidence] += 1
-        if row["traditional_outcome"] == "lost" and economic_outcome(row) == "won":
-            counts["converted"] += 1
-            if (profit := row.get("profit_cents")) is not None:
-                counts["extra_profit_cents"] += profit + row["stake_cents"]
-    return counts

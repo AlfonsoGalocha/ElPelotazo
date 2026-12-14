@@ -5,7 +5,7 @@ import {BAND_LABELS, MARKET_SCOPE_LABELS, METHOD_LABELS, STRATEGY_LABELS, type Q
 import WinnersRefresh from "./WinnersRefresh";
 import "./winners.css";
 
-const periods = {weekend:"Último fin de semana",week:"Última semana",last_week:"Última semana",historical:"Histórico"};
+const periods = {weekend:"Último fin de semana",week:"Semana",last_week:"Semana anterior",historical:"Histórico"};
 const modes = {general:"General ajustada al riesgo",profit:"Mayor beneficio observado",efficiency:"Eficiencia del capital · ROI",
   defensive:"Comportamiento defensivo",risk:"Por categoría de riesgo",strategy:"Por estrategia predictiva"};
 const categories = {legionarios:"Legionarios",gladiadores:"Gladiadores",campeones:"Campeones",kamikazes:"Kamikazes"};
@@ -29,16 +29,18 @@ type Bot = Member & {
   equivalent_count:number;equivalent_bots:Member[];configuration_peers:Member[];correlated_bots:Member[];position:number;tied:boolean;near:boolean;
   components:Record<string,number|null>; score_contributions:Record<string,number>;
   source:"observed"|"replay";replay_config_id?:number;replay_config_version?:number;
-  no_corners:boolean;early_week_settled:number;early_week_profit_cents:number;
+  no_corners:boolean;
   book_profit_cents:number;book_growth:number|null;late_profit_cents:number;carry_profit_cents:number;reconciliation_cents:number;
   estimated_risk:null|{loss_probability:number|null;ruin_probability:number|null;heavy_drawdown_probability:number|null;
     arena_at:string|null;bootstrap_at:string|null};
 };
 type InsufficientBot = Member & {strategy:string;valid_settlements:number};
-type Period = {eligible:number;insufficient:number;insufficient_page:number;insufficient_rows:InsufficientBot[];start:string|null;end:string;bots:number;settlements:number;winner:Bot|null;category_leaders:Partial<Record<keyof typeof categories,Bot>>;
-  early_week_matches:number;early_week_settled:number;strategy_leaders:Record<string,Bot>;total:number;page:number;page_size:number;rows:Bot[]};
+type Period = {eligible:number;insufficient:number;insufficient_page:number;insufficient_rows:InsufficientBot[];start:string|null;end:string;in_progress?:boolean;bots:number;settlements:number;winner:Bot|null;category_leaders:Partial<Record<keyof typeof categories,Bot>>;
+  strategy_leaders:Record<string,Bot>;total:number;page:number;page_size:number;rows:Bot[]};
+type CalendarOption = {start:string;end:string};
 type Report = {computed_at:string;last_settlement_at:string|null;update_status:string;weights:Record<string,number>;min_settlements:number;
   periods:Partial<Record<PeriodName,Period>>;
+  calendar:{week:CalendarOption[];weekend:CalendarOption[]};
   coverage?:{archive_start:string|null;reconstruction_start:string|null;archive_captures:number;configurations_considered:number;
     engine:string;excluded:Record<string,number>} };
 
@@ -47,6 +49,15 @@ const num = new Intl.NumberFormat("es-ES");
 const pct = new Intl.NumberFormat("es-ES",{style:"percent",maximumFractionDigits:2});
 const scoreFmt = new Intl.NumberFormat("es-ES",{minimumFractionDigits:2,maximumFractionDigits:2});
 const dateFmt = new Intl.DateTimeFormat("es-ES",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Madrid"});
+const calendarFmt = new Intl.DateTimeFormat("es-ES",{dateStyle:"medium",timeZone:"UTC"});
+const calendarDate = (day:string) => calendarFmt.format(new Date(day));
+const calendarSelection = (value:string|undefined, weekday:number) => {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1900-01-01") return undefined;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== value || parsed.getUTCDay() !== weekday) return undefined;
+  const today = new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Madrid",dateStyle:"short"}).format(new Date());
+  return value <= today ? value : undefined;
+};
 const eur = (v:number) => money.format(v/100);
 const percent = (v:number|null) => v == null ? "—" : pct.format(v);
 const score = (v:number|null) => v == null ? "—" : scoreFmt.format(v);
@@ -119,7 +130,7 @@ function ScoreBreakdown({bot}:{bot:Bot}) {
   </dl></details>;
 }
 
-function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
+function WinnerCard({period,data,title=periods[period]}:{period:PeriodName;data:Period;title?:string}) {
   const bot=data.winner;
   const Icon=period==="historical" ? Crown : period==="week" || period==="last_week" ? Medal : Trophy;
   const driver=bot && Object.entries(bot.components).filter(([,v])=>v!==null).sort((a,b)=>(b[1]??0)-(a[1]??0))[0];
@@ -132,14 +143,10 @@ function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
     consistency:`${percent(bot?.consistency ?? null)} de días de liquidación positivos`,
   };
   return <article className="win-card" data-period={period}>
-    <div className="win-card-title"><Icon size={22} aria-hidden/><h2>{periods[period]}</h2></div>
+    <div className="win-card-title"><Icon size={22} aria-hidden/><h2>{title}</h2></div>
     <PeriodRange data={data} period={period}/>
     <p className="win-range">{num.format(data.eligible)} elegibles · {num.format(data.insufficient)} con muestra insuficiente</p>
-    {period==="week" && <p className="win-range">
-      Del martes al jueves: {num.format(data.early_week_matches)} partidos y {num.format(data.early_week_settled)} liquidaciones de bots.
-      {bot && (bot.early_week_settled ? ` El líder registró ${bot.early_week_settled}, con ${eur(bot.early_week_profit_cents)} de beneficio.`
-        : " El líder no registró liquidaciones en esos tres días.")}
-    </p>}
+    {data.in_progress && <p className="win-range">En curso · resultados hasta la última actualización</p>}
     {period==="historical" && <p className="win-range">{bot?.source==="replay" ? "Simulación reconstruida" : "Seguimiento observado"}</p>}
     {bot ? <>
       <div className="win-tags">
@@ -200,17 +207,20 @@ function WinnerCard({period,data}:{period:PeriodName;data:Period}) {
   </article>;
 }
 
-function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;full:boolean;query:Query;mode:Mode}) {
+function Ranking({period,data,full,query,mode,title=periods[period]}:{period:PeriodName;data:Period;full:boolean;query:Query;mode:Mode;title?:string}) {
+  const sectionId = full ? `ranking-${period}` : `top-10-${period}`;
   const pageLink=(page:number)=>rankingUrl(period,{...query,winner_page:String(page)});
   const labels=["Posición","Bot","Estrategia","Método","Beneficio","ROI","Caída","Exposición","Liquidaciones","Puntuación","Confianza"];
-  return <section className="win-ranking" id={`ranking-${period}`} aria-labelledby={`ranking-title-${period}`}>
+  return <section className="win-ranking" id={sectionId} aria-labelledby={`${sectionId}-title`}>
     <header>
-      <div><h2 id={`ranking-title-${period}`}>{full ? "Clasificación" : "Top 10"} · {periods[period]}</h2><PeriodRange data={data} period={period}/></div>
+      <div><h2 id={`${sectionId}-title`}>{full ? "Clasificación" : "Top 10"} · {title}</h2><PeriodRange data={data} period={period}/></div>
       <p>{num.format(data.bots)} bots · {num.format(data.settlements)} liquidaciones de bots</p>
     </header>
     <form className="win-filters" action={`/bot-center#ranking-${period}`} method="get">
       <input type="hidden" name="tab" value="winners"/>
       <input type="hidden" name="winner_period" value={period}/>
+      {query.winner_week_start && <input type="hidden" name="winner_week_start" value={query.winner_week_start}/>}
+      {query.winner_weekend_start && <input type="hidden" name="winner_weekend_start" value={query.winner_weekend_start}/>}
       {query.winner_source && <input type="hidden" name="winner_source" value={query.winner_source}/>}
       {query.winner_no_corners && <input type="hidden" name="winner_no_corners" value={query.winner_no_corners}/>}
       {query.winner_weights && <input type="hidden" name="winner_weights" value={query.winner_weights}/>}
@@ -257,9 +267,9 @@ function Ranking({period,data,full,query,mode}:{period:PeriodName;data:Period;fu
         <span>Página {data.page} de {Math.ceil(data.total/data.page_size)} · {data.total} posiciones</span>
         {data.page*data.page_size<data.total && <Link href={pageLink(data.page+1)} prefetch={false}>Siguiente</Link>}
       </>}
-      {full && <Link href={`/bot-center?${new URLSearchParams(Object.entries({winner_min:query.winner_min,winner_no_corners:query.winner_no_corners,winner_weights:query.winner_weights}).filter((pair):pair is [string,string]=>!!pair[1]))}`} prefetch={false}>Volver al resumen</Link>}
+      {full && <Link href={`/bot-center?${new URLSearchParams(Object.entries({winner_min:query.winner_min,winner_no_corners:query.winner_no_corners,winner_weights:query.winner_weights,winner_week_start:query.winner_week_start,winner_weekend_start:query.winner_weekend_start}).filter((pair):pair is [string,string]=>!!pair[1]))}`} prefetch={false}>Volver al resumen</Link>}
     </div>
-    <details className="win-category" id={`muestra-${period}`} open={!!query.winner_sample_page}>
+    <details className="win-category" id={full ? `muestra-${period}` : `muestra-top-10-${period}`} open={!!query.winner_sample_page}>
       <summary>Muestra insuficiente · {num.format(data.insufficient)} bots</summary>
       {data.insufficient ? <>
         <ul className="win-sample-list">
@@ -300,12 +310,14 @@ export default async function Winners({query}:{query:Query}) {
   const suppliedMin=Number(query.winner_min);
   const minimum=Number.isSafeInteger(suppliedMin) && suppliedMin>0 ? String(suppliedMin) : undefined;
   const current=replay ? "historical" : own(periods,query.winner_period)
-    ? query.winner_period==="last_week" ? "week" : query.winner_period : null;
+    ? query.winner_period : null;
   const mode=own(modes,query.winner_sort) ? query.winner_sort : "general";
   const weights=query.winner_weights?.trim();
   const validWeights=weights && /^\d{1,3}(,\d{1,3}){5}$/.test(weights) && weights.split(",").reduce((total,v)=>total+Number(v),0)===100;
   const filters:Query={
     winner_sort:mode,
+    winner_week_start:calendarSelection(query.winner_week_start,1),
+    winner_weekend_start:calendarSelection(query.winner_weekend_start,5),
     winner_source:replay ? "replay" : undefined,
     winner_no_corners:noCorners ? "true" : undefined,
     winner_min:minimum,
@@ -320,6 +332,12 @@ export default async function Winners({query}:{query:Query}) {
   const expanded=new URLSearchParams({size:"25",sort:mode,group:filters.winner_group ?? "true",
     page:String(Math.max(1,Number.parseInt(query.winner_page ?? "1",10)||1))});
   if (current) expanded.set("period",current);
+  for (const [param,value] of Object.entries({week_start:filters.winner_week_start,weekend_start:filters.winner_weekend_start})) {
+    if (value) {
+      topParams.set(param,value);
+      expanded.set(param,value);
+    }
+  }
   if (minimum) {
     topParams.set("min_settlements",minimum);
     expanded.set("min_settlements",minimum);
@@ -338,7 +356,12 @@ export default async function Winners({query}:{query:Query}) {
     current ? apiFetch<Report>(`/bot-center/winners?${expanded}`).catch(()=>null) : null,
   ]);
   if (!base) return <p className="win-empty" role="status">No se pudo actualizar la clasificación. Vuelve a cargar esta página.</p>;
-  const primary:PeriodName[]=["weekend","week","historical"];
+  const primary:PeriodName[]=["week","weekend","historical"];
+  const titles = {...periods,
+    week:filters.winner_week_start ? "Semana seleccionada" : "Esta semana",
+    weekend:filters.winner_weekend_start ? "Fin de semana seleccionado" :
+      base.periods.weekend?.in_progress ? "Fin de semana en curso" : periods.weekend,
+  };
   const expandedPeriod=current && full?.periods[current];
   return <div className="win-view">
     <WinnersRefresh/>
@@ -366,8 +389,24 @@ export default async function Winners({query}:{query:Query}) {
         defaultValue={base.min_settlements} required/></label>
       <button type="submit">Aplicar mínimo</button>
     </form>
-    <div className="win-cards">{primary.map(period=><WinnerCard key={period} period={period} data={base.periods[period]!}/>)}</div>
-    <Link className="win-week-link" href={rankingUrl("historical",{winner_source:replay ? undefined : "replay",winner_weights:filters.winner_weights,winner_no_corners:filters.winner_no_corners,winner_min:minimum})} prefetch={false}>
+    <form method="get" action="/bot-center" className="win-filters">
+      <input type="hidden" name="tab" value="winners"/>
+      {current && <input type="hidden" name="winner_period" value={current}/>}
+      {Object.entries(filters).filter(([key,value])=>!["winner_week_start","winner_weekend_start","winner_sample_page"].includes(key) && value).map(([key,value])=>
+        <input key={key} type="hidden" name={key} value={value}/>)}
+      <label>Semana · lunes a domingo<select name="winner_week_start" defaultValue={filters.winner_week_start ?? ""}>
+        <option value="">Esta semana</option>
+        {base.calendar.week.map(({start,end})=><option key={start} value={start}>{calendarDate(start)} – {calendarDate(end)}</option>)}
+      </select></label>
+      <label>Fin de semana · viernes a lunes<select name="winner_weekend_start" defaultValue={filters.winner_weekend_start ?? ""}>
+        <option value="">Último fin de semana · viernes a lunes</option>
+        {base.calendar.weekend.map(({start,end})=><option key={start} value={start}>{calendarDate(start)} – {calendarDate(end)}</option>)}
+      </select></label>
+      <button type="submit">Aplicar fechas</button>
+    </form>
+    <div className="win-cards">{primary.map(period=><WinnerCard key={period} period={period} data={base.periods[period]!}
+      title={titles[period]}/>)}</div>
+    <Link className="win-week-link" href={rankingUrl("historical",{winner_source:replay ? undefined : "replay",winner_weights:filters.winner_weights,winner_no_corners:filters.winner_no_corners,winner_min:minimum,winner_week_start:filters.winner_week_start,winner_weekend_start:filters.winner_weekend_start})} prefetch={false}>
       {replay ? "Consultar seguimiento observado" : "Consultar histórico reconstruido con Capital Lab"}
     </Link>
     {replay && <section className="win-ranking" aria-label="Simulación histórica">
@@ -378,10 +417,10 @@ export default async function Winners({query}:{query:Query}) {
       {expandedPeriod && <div className="win-last-week"><WinnerCard period="historical" data={expandedPeriod}/></div>}
     </section>}
     {!!current && !expandedPeriod && <p className="win-empty" role="status">No se pudo cargar la clasificación ampliada.</p>}
-    {current && expandedPeriod && <Ranking key={`${current}-${replay}`} period={current} data={expandedPeriod} full query={filters} mode={mode}/>}
-    {primary.filter(period=>period!==current || !expandedPeriod).map(period=>
-      <Ranking key={period} period={period} data={base.periods[period]!} full={false} mode="general"
-               query={{winner_weights:filters.winner_weights,winner_no_corners:filters.winner_no_corners,winner_min:minimum}}/>)}
+    {current && expandedPeriod && <Ranking key={`${current}-${replay}`} period={current} data={expandedPeriod} full query={filters} mode={mode} title={titles[current]}/>}
+    {primary.filter(period=>period!=="historical" || period!==current || !expandedPeriod).map(period=>
+      <Ranking key={period} period={period} data={base.periods[period]!} full={false} mode="general" title={titles[period]}
+               query={{winner_weights:filters.winner_weights,winner_no_corners:filters.winner_no_corners,winner_min:minimum,winner_week_start:filters.winner_week_start,winner_weekend_start:filters.winner_weekend_start}}/>)}
     <details className="win-how"><summary>Cómo se calcula el ranking</summary>
       <p>La posición general combina beneficio relativo, crecimiento sobre la banca de inicio, ROI sobre volumen liquidado, protección frente a caídas y saldo abierto, beneficio sin la mejor jornada y consistencia. Las métricas se llevan a una escala de 0 a 100. La protección solo resta puntos por riesgo. Un volumen pequeño reduce los aportes positivos de ROI y consistencia. El Top 10 desglosa las contribuciones de cada componente.</p>
       <p>El resultado se acerca a 50 con muestras pequeñas: la fracción observada es partidos distintos / (partidos distintos + 50). Se exigen {base.min_settlements} liquidaciones válidas en el periodo. Las pendientes y anuladas quedan fuera del mínimo. El estado de validación procede del informe del Supervisor.</p>
@@ -392,6 +431,8 @@ export default async function Winners({query}:{query:Query}) {
         <input type="hidden" name="tab" value="winners"/>
         {noCorners && <input type="hidden" name="winner_no_corners" value="true"/>}
         {minimum && <input type="hidden" name="winner_min" value={minimum}/>}
+        {filters.winner_week_start && <input type="hidden" name="winner_week_start" value={filters.winner_week_start}/>}
+        {filters.winner_weekend_start && <input type="hidden" name="winner_weekend_start" value={filters.winner_weekend_start}/>}
         <label>Pesos separados por comas<input name="winner_weights" inputMode="text" defaultValue={Object.values(base.weights).join(",")}
           pattern="[0-9]+(,[0-9]+){5}" aria-describedby="winner-weights-help"/></label>
         <button type="submit">Actualizar pesos</button>

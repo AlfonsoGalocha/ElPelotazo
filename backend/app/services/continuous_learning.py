@@ -19,7 +19,7 @@ from backend.app.db.models.matches import Match, MatchOddsHistory
 from backend.app.db.models.modeling import ModelVersion
 from backend.app.db.models.publication import ModelComparisonCut
 from backend.app.features.goals import build_match_feature_table
-from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS, V3_EXPERIMENTAL_COMPETITIONS
+from backend.app.normalization.competitions import CONTINENTAL_CUPS, V3_EXPERIMENTAL_COMPETITIONS
 from backend.app.prediction.eligibility import observed_corner_total
 from backend.app.prediction.opportunities import valid_probability
 from backend.app.services.corner_tracking import (
@@ -34,7 +34,7 @@ from backend.app.services.publication_service import selection_outcome
 TRAIN_LOCK = 16420825
 PROMOTION_LOCK = 16420826
 COVERED = ("laliga", "premier_league", "bundesliga", "ligue_1", "serie_a",
-           *CONTINENTAL_CHAMPIONS, "liga_f")
+           *CONTINENTAL_CUPS, "liga_f")
 TERMINAL = {"finished", "cancelled"}
 RESULT = ("home_win", "draw", "away_win")
 

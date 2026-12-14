@@ -9,14 +9,15 @@ from decimal import Decimal
 from functools import lru_cache
 from types import SimpleNamespace
 
+from sqlalchemy import func, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import joinedload, selectinload
 
 from backend.app.config.settings import get_settings
 from backend.app.db.models.core import Competition
-from backend.app.db.models.matches import Match, MatchOdds
-from backend.app.db.models.modeling import ModelVersion, Prediction
+from backend.app.db.models.matches import Match, MatchOdds, MatchOddsHistory
+from backend.app.db.models.modeling import ModelVersion, Prediction, PredictionSnapshot
 from backend.app.db.models.publication import FixedStrategyCapture, StrategyCapture
 from backend.app.models.calibration.coherent import RESULT, corrected_forecasts
 from backend.app.normalization.bookmakers import is_excluded_bookmaker
@@ -27,10 +28,10 @@ from backend.app.prediction.opportunities import confirmed_quote_age, ranking_sc
 from backend.app.services import lab_settlement
 from backend.app.services.publication_service import selection_outcome
 from backend.app.services.strategy_consensus import market_in_variant, research_report
-from backend.app.services.strategy_dashboard import round_performance, selection_calibration, selection_history, ticket_profit
+from backend.app.services.strategy_dashboard import round_performance, selection_calibration, selection_history, ticket_amounts, ticket_profit
 
 from backend.app.normalization.competitions import (
-    API_CANDIDATE_COMPETITIONS, CONTINENTAL_CHAMPIONS, EXPERIMENTAL_COMPETITIONS,
+    API_CANDIDATE_COMPETITIONS, CONTINENTAL_CUPS, EXPERIMENTAL_COMPETITIONS,
     PRIMARY_COMPETITIONS, competition_scope_codes,
 )
 
@@ -169,8 +170,52 @@ def choose(candidates, strategy, band, minimum):
     return {**record, "probability": probability, "ev": ev_plus_one-1, "score": score}
 
 
+def _restore_cutoff_predictions(db, matches, cutoff, predictions_by_match, lookup):
+    snapshots = db.query(PredictionSnapshot).filter(
+        PredictionSnapshot.match_id.in_([match.id for match in matches]),
+        PredictionSnapshot.created_at <= cutoff, PredictionSnapshot.archived_at > cutoff,
+        PredictionSnapshot.market.in_(lookup),
+    ).order_by(PredictionSnapshot.created_at.desc(), PredictionSnapshot.original_prediction_id.desc()).all()
+    versions = {version.id: version for version in db.query(ModelVersion).filter(
+        ModelVersion.id.in_({snapshot.model_version_id for snapshot in snapshots})
+    )} if snapshots else {}
+    for snapshot in snapshots:
+        predictions = predictions_by_match[snapshot.match_id]
+        if snapshot.market in predictions or not valid_probability(snapshot.model_probability):
+            continue
+        fields = {column.name: getattr(snapshot, column.name) for column in PredictionSnapshot.__table__.columns}
+        fields["id"] = snapshot.original_prediction_id
+        fields["model_version"] = versions[snapshot.model_version_id]
+        predictions[snapshot.market] = SimpleNamespace(**fields)
+
+
+def _restore_cutoff_quotes(db, matches, cutoff):
+    # Replaced markets lose their old live rows, but each archived market update
+    # retains its common recorded_at. Recover that batch, not a mix of old books.
+    replaced = {(match.id, quote.market) for match in matches for quote in match.odds
+                if quote.snapshot_type == "pre_match" and quote.recorded_at and quote.recorded_at > cutoff}
+    if not replaced:
+        return {}
+    history = MatchOddsHistory
+    latest = db.query(history.match_id, history.market, func.max(history.recorded_at)).filter(
+        tuple_(history.match_id, history.market).in_(replaced),
+        history.snapshot_type == "pre_match", history.recorded_at <= cutoff,
+    ).group_by(history.match_id, history.market)
+    quotes = {match.id: [quote for quote in match.odds if (match.id, quote.market) not in replaced]
+              for match in matches if any((match.id, quote.market) in replaced for quote in match.odds)}
+    for archived in db.query(history).filter(
+        history.snapshot_type == "pre_match",
+        tuple_(history.match_id, history.market, history.recorded_at).in_(latest.statement),
+    ):
+        fields = {column.name: getattr(archived, column.name) for column in history.__table__.columns}
+        quotes[archived.match_id].append(SimpleNamespace(
+            **fields, history_quote_id=archived.id, archived_quote=archived,
+        ))
+    return quotes
+
+
 def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=None, fixed_bots=False, preview_decisions=False,
-                         preview_candidates=False, preview_calibration=False):
+                         preview_candidates=False, preview_calibration=False, restore_at_cutoff=False):
     from backend.app.services.model_service import load_model_artifact
     from backend.app.services.prediction_service import (
         ALL_MARKET_TO_ODDS_LOOKUP as lookup, _market_line_and_selection, score_api_candidate, score_champions_candidate, shadow_result_forecasts,
@@ -202,9 +247,12 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
             "joint_1x2", {}).get("reason") == "accepted" and coherent_artifact(version)), None)
 
     due = db.query(Match).join(Competition).filter(
-        Competition.code.in_(EXPERIMENTAL_COMPETITIONS if experimental else LEAGUES), Match.status == "scheduled",
+        Competition.code.in_(EXPERIMENTAL_COMPETITIONS if experimental else LEAGUES),
         Match.kickoff_utc > cutoff,
     )
+    # An explicit historical preview can audit a closed fixture without writing a capture.
+    if not (preview_candidates and restore_at_cutoff and preview_match_ids is not None):
+        due = due.filter(Match.status == "scheduled")
     capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
     if fixed_bots:
         due = due.filter(
@@ -251,6 +299,10 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         for prediction in prediction_query().filter(Prediction.match_id.in_([match.id for match in due])):
             if prediction.market in lookup and valid_probability(prediction.model_probability):
                 predictions_by_match[prediction.match_id][prediction.market] = prediction
+    cutoff_quotes = {}
+    if restore_at_cutoff and preview_candidates and due:
+        _restore_cutoff_predictions(db, due, cutoff, predictions_by_match, lookup)
+        cutoff_quotes = _restore_cutoff_quotes(db, due, cutoff)
     for match in due:
         predictions = predictions_by_match[match.id] if preview_candidates else {
             prediction.market: prediction for prediction in prediction_query().filter(Prediction.match_id == match.id)
@@ -281,7 +333,7 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
                      p.calibration_source or "original_fallback")
             for market, p in predictions.items()
         } if candidate_only else corrected_forecasts(correction_input, marginals, t))
-        quotes = _consensus_filtered([q for q in match.odds if q.snapshot_type == "pre_match" and not is_excluded_bookmaker(q.bookmaker)
+        quotes = _consensus_filtered([q for q in cutoff_quotes.get(match.id, match.odds) if q.snapshot_type == "pre_match" and not is_excluded_bookmaker(q.bookmaker)
                   and math.isfinite(q.price) and q.price > 1
                   and (age := confirmed_quote_age(q, cutoff)) is not None and age <= max_age])
         candidates = []
@@ -294,16 +346,13 @@ def capture_strategy_due(db, now=None, *, experimental=False, preview_match_ids=
         # de las 8 estrategias, intactas): solo impide que una prediccion ya
         # senhalada como anomala por el mecanismo EXISTENTE llegue siquiera
         # a ser candidata, igual que una sin cuota valida ya no lo era.
-        # `isinstance(p, Prediction)`: las SimpleNamespace de `candidate_rows`
-        # (modelos aun no activos, "_candidate") no tienen todos los campos
-        # que pide `compute_anomaly_flags` -- ese camino, ya filtrado por
-        # otras vias, se deja igual que antes.
-        real_predictions = [q for q in predictions.values() if isinstance(q, Prediction)]
+        # Persisted forecasts (live or archived) use the same quality gate.
+        # API candidate forecasts do not have the full persisted fields.
+        real_predictions = list(predictions.values()) if not candidate_only else []
         blocked_markets = {
-            market
-            for market, p in predictions.items()
-            if isinstance(p, Prediction)
-            and bool({CONTRADICTION, HIGH_UNCERTAINTY, LOW_RELIABILITY} & set(
+            p.market
+            for p in real_predictions
+            if bool({CONTRADICTION, HIGH_UNCERTAINTY, LOW_RELIABILITY} & set(
                 compute_anomaly_flags(p, real_predictions, settings)
             ))
         }
@@ -428,14 +477,8 @@ def _probability_metrics(pairs):
     }
 
 
-def economics(rows, *, stake_cents=1000, stake_for=None):
-    """`stake_for(row) -> int`, when given, overrides the flat `stake_cents`
-    per row (Capital Lab's own engine, never duplicated here -- see
-    `_capital_overlay`). With `stake_for=None` this is byte-for-byte the
-    original flat-stake accounting (every row resolves to the same
-    `stake_cents`, so `daily_volume`/`total_volume` below equal
-    `stake_cents*count` exactly as before)."""
-    resolve = stake_for or (lambda row: stake_cents)
+def economics(rows, *, stake_cents=1000, ticket_for=None):
+    """Report selection accuracy and the profit/volume of the chosen capital method."""
     settled = [r for r in rows if r["outcome"] in ("won", "lost")]
     running = peak = drawdown = 0
     curve = []
@@ -443,9 +486,13 @@ def economics(rows, *, stake_cents=1000, stake_for=None):
     daily_volume = defaultdict(int)
     by_kickoff = defaultdict(int)
     total_volume = 0
-    for r in settled:
-        amount = resolve(r)
-        profit = ticket_profit(r, amount)
+    financial_rows = settled if ticket_for is None else [
+        row for row in rows if row["outcome"] in ("won", "lost", "void")
+    ]
+    for r in financial_rows:
+        amount, profit = ticket_amounts(r, stake_cents, ticket_for)
+        if profit is None:
+            continue
         by_kickoff[r["kickoff"]] += profit
         daily[r["kickoff"][:10]] += profit
         daily_volume[r["kickoff"][:10]] += amount
@@ -464,16 +511,16 @@ def economics(rows, *, stake_cents=1000, stake_for=None):
                       for _ in range(500) if (sample := rng.choices(blocks, k=len(blocks)))
                       and (volume := sum(k for _,k in sample)))
         interval = [boot[12], boot[-13]] if len(boot) > 24 else None
-    payout = lab_settlement.payout_stats(
-        {**r, "stake_cents": resolve(r), "profit_cents": ticket_profit(r, resolve(r))}
-        for r in settled if r.get("early_payout_evidence")
-    )
     return {
-        "early_payout": payout,
-        "economic_wins": sum(lab_settlement.economic_outcome(r) == "won" for r in settled),
-        "selections": len(rows), "settled": n, "wins": sum(r["outcome"] == "won" for r in settled),
-        "losses": sum(r["outcome"] == "lost" for r in settled), "void": sum(r["outcome"] == "void" for r in rows),
-        "accuracy": sum(r["outcome"] == "won" for r in settled)/n if n else None,
+        "selections": len(rows), "settled": n,
+        "wins": sum(lab_settlement.economic_outcome(r) == "won" for r in settled),
+        "losses": sum(lab_settlement.economic_outcome(r) == "lost" for r in settled),
+        "void": sum(r["outcome"] == "void" for r in rows),
+        "accuracy": sum(lab_settlement.economic_outcome(r) == "won" for r in settled)/n if n else None,
+        # Metrica de calibracion del modelo (probabilidad vs resultado
+        # deportivo literal, nunca la ventaja de 2 goles -- pedido
+        # explicito del usuario, para no mezclar el cobro anticipado con
+        # la calidad real de la probabilidad predicha).
         "calibration_gap": statistics.mean(r["probability"] - (r["outcome"] == "won") for r in settled) if n else None,
         "mean_odds": statistics.mean(r["price"] for r in settled) if n else None,
         "mean_probability": statistics.mean(r["probability"] for r in settled) if n else None,
@@ -484,29 +531,29 @@ def economics(rows, *, stake_cents=1000, stake_for=None):
 
 
 def _capital_overlay(db, method, strategy, *, band, market, scope, competition, period, round_number, cohort,
-                     date_from, date_to, with_future):
+                     date_from, date_to, with_future, inputs=None):
     """Virtual stake/profit for `strategy`'s own frozen decisions, read-only
     and computed EXCLUSIVELY through Capital Lab's existing engine
     (`capital_lab.replay_historical`/`compute_optimal_capitalization`/
     `_size`) -- never a new formula, never a ledger/ticket write. Returns
     `None` for an unknown method name.
 
-    `with_future`, when true, also estimates (never commits) the NEXT
-    stake from the live ledger state at "now" -- skipped for a method
-    without a safe per-decision rule (joint/batch sizing, e.g. the CAI
-    family) or for the bare retrospective-only analysis
-    (`capital_lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME`), exactly like Capital
-    Lab's own `needs_freeze` gate already refuses to run that one
-    prospectively without an explicit freeze."""
+    `with_future` estimates the next stake from the free balance. The
+    retrospective method uses its fitted fraction for illustration. Methods
+    that require batch allocation use the replay amounts for captured picks.
+    """
     from backend.app.services import capital_lab
     from backend.app.services.capital_methods import LedgerState, METHOD_SIZERS
 
-    if method == capital_lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME:
-        replay, _ = capital_lab.compute_optimal_capitalization(
-            db, strategy=strategy, band=band, market_scope="all", scope=scope, competition=competition,
+    market_scope = "corners_only" if market == "only_corners" else market or "all"
+    retrospective = method == capital_lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME
+    if retrospective:
+        replay, analysis = capital_lab.compute_optimal_capitalization(
+            db, strategy=strategy, band=band, market_scope=market_scope, scope=scope, competition=competition,
             period=period, round_number=round_number, cohort=cohort, date_from=date_from, date_to=date_to,
-            diagnostics=False)
-        family, params = "optimal_fraction", None
+            diagnostics=False, inputs=inputs)
+        fraction = analysis["fraction"]
+        family, params = "optimal_fraction", None if fraction is None else {"fraction": fraction}
     else:
         try:
             config = capital_lab.resolve_method_config(db, method)
@@ -514,12 +561,12 @@ def _capital_overlay(db, method, strategy, *, band, market, scope, competition, 
             return None
         family, params = config.method, config.params
         replay = capital_lab.replay_historical(
-            db, strategy=strategy, method=family, params=params, band=band, market_scope="all", scope=scope,
-            market=market, competition=competition, period=period, round_number=round_number, cohort=cohort,
-            date_from=date_from, date_to=date_to)
-    stake_by_match = {ticket["match_id"]: ticket["stake_cents"] for ticket in replay.tickets}
+            db, strategy=strategy, method=family, params=params, band=band, market_scope=market_scope, scope=scope,
+            competition=competition, period=period, round_number=round_number, cohort=cohort,
+            date_from=date_from, date_to=date_to, inputs=inputs)
+    tickets = {(ticket["match_id"], ticket["market"]): ticket for ticket in replay.tickets}
     estimator = None
-    if with_future and method != capital_lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME and family in METHOD_SIZERS:
+    if with_future and params is not None and family in METHOD_SIZERS:
         settled = sum(1 for t in replay.tickets if t["decision"] == "selected" and t["status"] in ("won", "lost", "void"))
         ledger_state = LedgerState(
             available_cents=replay.available_cents, committed_cents=replay.committed_cents,
@@ -531,7 +578,8 @@ def _capital_overlay(db, method, strategy, *, band, market, scope, competition, 
         def estimator(decision, competition_code):
             return capital_lab._size(family, params, ledger_state, decision, db=db, competition_code=competition_code,
                                      decision_at=now, reliability_cache={}, intent=True)
-    return {"stake_by_match": stake_by_match, "estimate": estimator}
+    return {"ticket_for": lambda row: tickets.get((row["match_id"], row["market"])),
+            "estimate": estimator, "retrospective": retrospective, "replay": replay}
 
 
 def _weekend_dates(now):
@@ -594,11 +642,9 @@ def _strategy_period_filter(db, query, competition_codes, period, round_number=N
 
 
 def strategy_report(db, band="principal", competition=None, *, scope="primary", market=None,
-                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False, kickoff_before=None, settlement_mode="traditional", goal_evidence=None, promotion_evidence=None, capital_method=None):
+                    strategy=None, date_from=None, date_to=None, cohort="all", period=None, round_number=None, fixed_bots=False, stake_cents=None, history_limit=60, dashboard=None, capital_history=False, kickoff_before=None, goal_evidence=None, promotion_evidence=None, capital_method=None, capture_rows_cache=None):
     from backend.app.services.prematch import capture_choice, cohort_key, policy, upcoming_provisionals
 
-    if not capital_history:
-        settlement_mode = lab_settlement.scoped_mode(settlement_mode, scope, competition)
     capture_model = FixedStrategyCapture if fixed_bots else StrategyCapture
     stake_cents = stake_cents if stake_cents is not None else FIXED_STAKE_CENTS if fixed_bots else 1000
     query = db.query(capture_model, Match, observed_corner_total()).join(
@@ -611,7 +657,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     elif cohort == "prospective":
         query = query.filter(StrategyCapture.captured_at >= PROSPECTIVE_CUTOFF)
     if competition:
-        codes = CONTINENTAL_CHAMPIONS if competition == "continental_champions" else (competition,)
+        codes = CONTINENTAL_CUPS if competition == "continental_champions" else (competition,)
         query = query.filter(Competition.code.in_(codes))
         visible.intersection_update(codes)
     period_fixtures = None
@@ -631,10 +677,15 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     if dashboard or capital_history:
         query = query.options(joinedload(Match.home_team), joinedload(Match.away_team),
                               joinedload(Match.competition), joinedload(Match.statistics))
-    captures = query.order_by(Match.kickoff_utc, Match.id).all()
+    capture_key = (scope, competition, period, round_number, cohort, date_from, date_to, kickoff_before)
+    if capital_history and capture_rows_cache is not None and capture_key in capture_rows_cache:
+        captures = capture_rows_cache[capture_key]
+    else:
+        captures = query.order_by(Match.kickoff_utc, Match.id).all()
+        if capital_history and capture_rows_cache is not None:
+            capture_rows_cache[capture_key] = captures
     eligible_captures = [
         (capture, match) for capture, match, _ in captures if match.status == "finished"
-        and not fixed_bots and lab_settlement.uses_early_payout(match.competition.code, settlement_mode)
     ]
     if goal_evidence is None or callable(goal_evidence):
         eligible_matches = [match for _, match in eligible_captures]
@@ -646,14 +697,14 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
     view = "capital_history" if capital_history else dashboard and dashboard["view"]
     focused = dashboard and dashboard["focus"]
     capital = None
-    if capital_method and focused and view in ("results", "upcoming"):
+    if capital_method and focused and view in ("results", "upcoming", "export"):
         # `with_future` siempre activo: tanto "Próximas selecciones" (dentro
         # de "results") como la pestaña "upcoming" muestran picks aun sin
         # capturar (provisionales), que solo pueden tener una estimacion
         # en vivo, nunca el importe comprometido en el replay.
         capital = _capital_overlay(db, capital_method, focused, band=band, market=market, scope=scope,
                                    competition=competition, period=period, round_number=round_number, cohort=cohort,
-                                   date_from=date_from, date_to=date_to, with_future=True)
+                                   date_from=date_from, date_to=date_to, with_future=view != "export")
     seasons = {}
     if view == "evolution" and captures:
         from backend.app.db.models.core import Season
@@ -687,13 +738,11 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
 
         def settlement(pick, result):
             market = pick["market"]
-            enabled = not fixed_bots and lab_settlement.uses_early_payout(match.competition.code, settlement_mode)
             promotion = None
-            if enabled and market in lab_settlement.WIN_MARKETS and promotion_evidence:
+            if market in lab_settlement.WIN_MARKETS and promotion_evidence:
                 promotion = promotion_evidence.get((capture.match_id, market, pick.get("bookmaker"), Decimal(str(pick["price"]))))
             return lab_settlement.settlement_details(
-                market, result, goal_evidence.get(match.id), (match.home_goals, match.away_goals),
-                enabled, promotion,
+                market, result, goal_evidence.get(match.id), (match.home_goals, match.away_goals), promotion,
             )
 
         if view == "ranking":
@@ -767,15 +816,32 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
                     quality_by_league[name, match.competition.code].append(observation)
 
     if view == "ranking":
+        from backend.app.services.capital_lab import HistoricalInputs
+
+        inputs = HistoricalInputs(db) if capital_method else None
         rows = []
         for (name, key, variant), counts in configurations.items():
             settled = counts["wins"] + counts["losses"]
-            if settled:
-                rows.append({"strategy": name, "band": key, "variant": variant, **counts,
-                             "settled": settled, "accuracy": counts["wins"] / settled,
-                             "roi": counts["profit_cents"] / (stake_cents * settled)})
+            if not settled:
+                continue
+            row = {"strategy": name, "band": key, "variant": variant, **counts,
+                   "settled": settled, "accuracy": counts["wins"] / settled,
+                   "roi": counts["profit_cents"] / (stake_cents * settled)}
+            if inputs is not None:
+                overlay = _capital_overlay(
+                    db, capital_method, name, band=key, market=variant, scope=scope,
+                    competition=competition, period=period, round_number=round_number, cohort=cohort,
+                    date_from=date_from, date_to=date_to, with_future=False, inputs=inputs,
+                )
+                if overlay is None:
+                    raise ValueError(f"Método de capital desconocido: {capital_method}")
+                summary = overlay["replay"].summary()
+                row.update(profit_cents=summary["net_profit_cents"], roi=summary["roi"],
+                           funded=summary["wins"] + summary["losses"])
+            rows.append(row)
         rows.sort(key=lambda row: (-row["accuracy"], -row["settled"], -row["profit_cents"]))
-        return {"ranking": rows, "configuration_count": len(configurations), "stake_cents": stake_cents}
+        return {"ranking": rows, "configuration_count": len(configurations), "stake_cents": stake_cents,
+                "capital_method": capital_method}
 
     if capital_history:
         return {"history": history[::-1]}
@@ -789,9 +855,9 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         return economics(rows, stake_cents=stake_cents)
 
     extras = {}
+    ticket_for = capital["ticket_for"] if capital else None
     if view in ("results", "export"):
-        stake_for = (lambda row: capital["stake_by_match"].get(row["match_id"], 0)) if capital and view == "results" else None
-        page = selection_history(decisions[focused], stake_cents, dashboard, export=view == "export", stake_for=stake_for)
+        page = selection_history(decisions[focused], stake_cents, dashboard, export=view == "export", ticket_for=ticket_for)
         if view == "export":
             return page
         extras["selection_history"] = page
@@ -832,11 +898,15 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
             pick = row["decisions"].get(focused)
             if not pick:
                 continue
-            if row["match_id"] in capital["stake_by_match"]:
-                pick["capital_stake_cents"] = capital["stake_by_match"][row["match_id"]]
-            elif capital.get("estimate"):
+            ticket = ticket_for({**pick, "match_id": row["match_id"]})
+            if ticket is not None:
+                pick["capital_stake_cents"] = ticket["stake_cents"]
+                pick["capital_stake_estimated"] = capital["retrospective"]
+            elif capital.get("estimate") and row.get("provisional"):
                 outcome = capital["estimate"](pick, row["league"])
-                pick["capital_stake_cents"] = outcome.stake_cents if outcome.decision == "selected" else None
+                if outcome.decision == "selected" or capital["retrospective"]:
+                    pick["capital_stake_cents"] = outcome.stake_cents
+                    pick["capital_stake_estimated"] = True
     period_summary = None
     if period_fixtures is not None:
         stored = {match.id for _, match, _ in captures}
@@ -878,7 +948,7 @@ def strategy_report(db, band="principal", competition=None, *, scope="primary", 
         strategies_payload[focused] = {
             **strategies_payload[focused],
             **economics(decisions[focused], stake_cents=stake_cents,
-                        stake_for=lambda row: capital["stake_by_match"].get(row["match_id"], 0)),
+                        ticket_for=ticket_for),
         }
     return {
         **extras,

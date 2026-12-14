@@ -52,6 +52,7 @@ READ_INDEXES = {
     "ix_matches_away_team_kickoff": "matches (away_team_id, kickoff_utc)",
     "ix_matches_status_kickoff": "matches (status, kickoff_utc)",
     "ix_predictions_match": "predictions (match_id)",
+    "ix_prediction_snapshots_match_archived": "prediction_snapshots (match_id, archived_at)",
 }
 
 

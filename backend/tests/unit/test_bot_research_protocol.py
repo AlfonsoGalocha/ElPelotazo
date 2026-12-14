@@ -68,7 +68,7 @@ def test_prospective_replay_commits_pending_cash_without_inventing_settlement():
     assert results["fijo_10"]["final_capital_cents"] == 30000
 
 
-def test_nonverified_promotion_keeps_the_sports_loss_in_capital_validation():
+def test_two_goal_lead_counts_as_a_win_in_capital_validation():
     now = datetime(2026, 12, 8)
     cutoff = now + timedelta(hours=4)
     pick = dict(price=1.6, market="home_win", probability=.7, outcome="lost",
@@ -80,8 +80,8 @@ def test_nonverified_promotion_keeps_the_sports_loss_in_capital_validation():
                 initial_capital_cents=30000, methods={"fijo_10":{"method":"fixed","params":{"stake_cents":1000}}})
     results, profits = protocol.capital_trajectory(SimpleNamespace(db=None, history=lambda **_: [row]),
                                                     spec, now, cutoff, [witness])
-    assert results["fijo_10"]["final_capital_cents"] == 29000
-    assert profits == {"fijo_10": {1:-1000}}
+    assert results["fijo_10"]["final_capital_cents"] == 30600
+    assert profits == {"fijo_10": {1:600}}
 
 
 def test_confirmatory_prefix_is_recorded_once_and_small_effective_sample_stays_inconclusive(db_session):

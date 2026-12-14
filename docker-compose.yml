@@ -307,8 +307,8 @@ services:
           football-edge update-champions-statistics --competition liga_f || echo "[scheduler] fallo estadísticas Liga F";
           football-edge update-champions-statistics --competition afc_champions_league || echo "[scheduler] fallo estadísticas AFC Elite";
           football-edge update-champions-statistics || echo "[scheduler] fallo estadísticas Champions";
-          # Same batched call (20 partidos por petición) for the running season of the five leagues.
-          for league in laliga premier_league serie_a bundesliga ligue_1; do
+          # Estadísticas por lotes de las copas UEFA y de las cinco ligas nacionales.
+          for league in europa_league conference_league laliga premier_league serie_a bundesliga ligue_1; do
             football-edge update-champions-statistics --competition "$$league" || echo "[scheduler] fallo estadísticas $$league";
           done;
           football-edge update-secondary-odds || echo "[scheduler] fallo update-secondary-odds, se reintenta en 1h";

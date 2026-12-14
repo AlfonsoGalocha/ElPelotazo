@@ -113,7 +113,7 @@ def evidence(db, cutoff):
     promotions = lab_settlement.archived_promotions(db, [(c, m) for c, m, _, _ in captures])
     rows, pairs, selections, incomplete = {}, {}, defaultdict(list), {}
     for c, m, code, corners in captures:
-        scope = "primary" if lab_settlement.uses_early_payout(code, "auto") else "experimental"
+        scope = "primary" if code in lab.strategy_shadow.PRIMARY_COMPETITIONS else "experimental"
         policy = c.payload.get("selection_policy_version")
         if not policy and c.payload.get("version"):
             policy = f'schema:{c.payload["version"]}'
@@ -152,6 +152,7 @@ def evidence(db, cutoff):
             record = dict(match_id=m.id, market=market, family=family(market), day=coliseum.day(m.kickoff_utc),
                              kickoff=m.kickoff_utc.isoformat(), capture=c.captured_at.isoformat(),
                              recorded_settlement=clocks.get((m.id, market, won)), won=won, scope=scope,
+                             two_goal_lead=lab_settlement.reached_two_goal_lead(market, leads.get(m.id)),
                              competition=code, season=m.season_id, round=m.round_name or m.matchday,
                              model=pick["model_version_id"], corrected_model=pick.get("corrected_model_version_id"),
                              policy=policy, probabilities=probabilities, uncertainty=pick.get("research_quality") or {},
@@ -177,16 +178,17 @@ def evidence(db, cutoff):
                         event["probabilities"].get(name) == pairs[m.id, pick["market"]]["probabilities"].get(name)
                         for name in WEIGHTS)
                     event["legacy_paired"] = (m.id, pick["market"]) in common_pairs
-                    modes = ("auto",) if scope == "primary" else ("auto", "early_payout")
-                    for mode in modes:
-                        details = lab_settlement.settlement_details(
-                            pick["market"], "won" if event["won"] else "lost", leads.get(m.id),
-                            (m.home_goals, m.away_goals), lab_settlement.uses_early_payout(code, mode),
-                            promotions.get((m.id, pick["market"], pick["bookmaker"], Decimal(str(pick["price"])))))
-                        selections[strategy, band, cohort, scope, mode].append(
-                            {**event, "price": pick["price"], "economic_won": details.get(
-                                "economic_outcome", "won" if event["won"] else "lost") == "won",
-                             "payout_evidence": details.get("early_payout_evidence")})
+                    # La ventaja de 2 goles siempre cuenta como acierto (pedido
+                    # explicito del usuario) -- ya no hay una segunda hipotesis
+                    # "sin ventaja de 2 goles" que investigar para experimentales.
+                    details = lab_settlement.settlement_details(
+                        pick["market"], "won" if event["won"] else "lost", leads.get(m.id),
+                        (m.home_goals, m.away_goals),
+                        promotions.get((m.id, pick["market"], pick["bookmaker"], Decimal(str(pick["price"])))))
+                    selections[strategy, band, cohort, scope, "auto"].append(
+                        {**event, "price": pick["price"], "economic_won": details.get(
+                            "economic_outcome", "won" if event["won"] else "lost") == "won",
+                         "payout_evidence": details.get("early_payout_evidence")})
     return list(pairs.values()), list(rows.values()), selections, {k: v for k, v in incomplete.items() if k not in rows}
 
 
@@ -251,7 +253,8 @@ def inventory(db, cutoff, historical, gaps=None, *, include_matrix=False):
         elif (pick is None or pick.get("market") != rec.market or pick.get("price") != rec.odds_price
                 or pick.get("bookmaker") != rec.odds_bookmaker or rec.probability is None
                 or abs(pick.get("probability", -1) - rec.probability) >= 1e-10
-                or (rec.status == "won") != event["won"]):
+                or ((rec.status == "won") != event["won"]
+                    and not (rec.status == "won" and event.get("two_goal_lead")))):
             defects[key].add("selección, precio, probabilidad o resultado discordante")
         elif snapshot and snapshot != decision_provenance(source, rec.match_id, rec.kickoff_utc, pick):
             defects[key].add("huella de captura discordante")
@@ -428,7 +431,7 @@ def capital_reference(db, strategy="original", band="principal", cohort="no_corn
     from backend.app.services.capital_ranking import _catalog
 
     rows = []
-    inputs = lab.HistoricalInputs(db, settlement_mode=mode)
+    inputs = lab.HistoricalInputs(db)
     for name, config in sorted(_catalog(db).items()):
         result = lab.replay_historical(db, strategy=strategy, method=config.method, params=config.params,
                                        band=band, market_scope=cohort, scope=scope, inputs=inputs)

@@ -1,4 +1,4 @@
-import {EarlyPayoutSummary, SettlementDetailsText} from "@/components/LabSettlement";
+import {SettlementDetailsText} from "@/components/LabSettlement";
 import PrematchStatus from "@/components/PrematchStatus";
 import PrematchRefresh from "@/components/PrematchRefresh";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
@@ -36,7 +36,7 @@ function Summary({stats, focus}: {stats: ShadowEconomics; focus: string}) {
     <div className="lab-identity"><span className="lab-strategy-icon"><Layers3 aria-hidden/></span>
       <div><h2>{labels[focus]}</h2><p>{descriptions[focus] ?? `${model} % modelo original · ${reference} % mercado`}</p></div>
     </div>
-    <dl><Target aria-hidden/><div><dt>Acierto deportivo</dt><dd className={stats.settled ? "lab-positive" : ""}>{rate(stats.accuracy)}</dd>
+    <dl><Target aria-hidden/><div><dt>Acierto</dt><dd className={stats.settled ? "lab-positive" : ""}>{rate(stats.accuracy)}</dd>
       <span>{stats.wins} aciertos · {stats.losses} fallos</span></div></dl>
     <dl><Coins aria-hidden/><div><dt>Beneficio virtual</dt><dd className={tone(stats.settled ? stats.profit_cents : null)}>{money(stats.settled ? stats.profit_cents : null)}</dd></div></dl>
     <dl><TrendingUp aria-hidden/><div><dt>ROI</dt><dd className={tone(stats.roi)}>{rate(stats.roi)}</dd></div></dl>
@@ -87,7 +87,6 @@ export default async function ResultsOverview({report, stats, focus, search, com
   const streakLabel = `${winStreak} aciertos seguidos por fecha de partido`;
   return <div className="lab-overview">
     <Summary stats={stats} focus={focus}/>
-    <EarlyPayoutSummary stats={stats.early_payout}/>
     <div className="lab-panels">
       <section className="lab-panel">
         <PrematchRefresh/>
@@ -102,7 +101,7 @@ export default async function ResultsOverview({report, stats, focus, search, com
             <div className="lab-match"><Crests teams={teamsFor(match)}/><div><strong>{row.match}</strong>
               <span>{market(pick.market)} <PrematchStatus provisional={!!row.provisional}/></span></div></div>
             <dl className="lab-pick-prices"><div><dt>Prob.</dt><dd>{rate(pick.probability)}</dd></div><div><dt>Cuota</dt><dd>{number(pick.price, 2)}</dd></div>
-              {pick.capital_stake_cents != null && <div><dt>Importe</dt><dd>{money(pick.capital_stake_cents)} <small>(estimación)</small></dd></div>}
+              {pick.capital_stake_cents != null && <div><dt>Importe</dt><dd>{money(pick.capital_stake_cents)} {(pick.capital_stake_estimated ?? row.provisional) && <small>(estimación)</small>}</dd></div>}
             </dl>
           </Link></li>;
         })}</ul> : <div className="lab-empty"><CalendarDays aria-hidden/><p>Sin próximas selecciones</p>
@@ -120,7 +119,8 @@ export default async function ResultsOverview({report, stats, focus, search, com
         {history.length ? <div className="lab-history-preview lab-history-scroll" tabIndex={0} role="region" aria-label="Desplazar historial de selecciones">
           <ResponsiveTable mode="matrix"><thead><tr>{["Fecha", "Partido", "Mercado", "Prob.", "Cuota", "Importe", "Neto"].map(item => <th scope="col" key={item}>{item}</th>)}</tr></thead>
           <tbody>{history.map(row => {
-            const result = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
+            const status = row.economic_outcome ?? row.outcome;
+            const result = outcomes[status] ?? [status, "text-slate-400"];
             const match = matches.get(row.match_id);
             const score = match?.status === "finished" && match.home_goals != null && match.away_goals != null ? ` · ${match.home_goals}–${match.away_goals}` : "";
             const corners = row.market.startsWith("corners_") && row.observed_corners != null

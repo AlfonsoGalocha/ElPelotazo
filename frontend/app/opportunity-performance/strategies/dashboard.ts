@@ -15,12 +15,13 @@ export type View = keyof typeof tabs;
 export type Search = StrategyFilters & {
   tab?: View; focus?: string; upcoming_page?: string; history_search?: string; history_market?: string; history_outcome?: string;
   history_sort?: string; history_direction?: string; history_page?: string; history_size?: string;
+  leader_detail?: string; leader_period?: string;
   compare_sort?: string; compare_direction?: string; strategy_only?: string;
 };
 export type Ticket = SettlementDetails & {
   match_id: number; match: string; league: string; competition: string; kickoff: string; capture: string;
   market: string; probability: number; price: number; bookmaker: string; ev: number | null;
-  outcome: string; observed_corners?: number | null; profit_cents: number | null; stake_cents?: number;
+  outcome: string; observed_corners?: number | null; profit_cents: number | null; stake_cents?: number | null;
   teams: {name: string; logo_url: string | null}[];
 };
 export type HistoryPage = {rows: Ticket[]; total: number; page: number; page_size: number; win_streak?: number};
@@ -54,9 +55,9 @@ export function params(values: Search) {
 export const url = (values: Search) => `${route}?${params(values)}`;
 export function reportQuery(search: Search, view: View | "export", focus: string) {
   const period = search.period === "latest_round" || search.period === "weekend" ? "weekend" :
-    search.period === "round" ? "round" :
+    search.period === "round" || search.period === "last_7_days" || search.period === "last_30_days" || search.period === "all" ? search.period :
     search.period === "custom" || (!search.period && (search.date_from || search.date_to || search.cohort)) ? "custom" : "season";
-  const values = {band: search.band, competition: search.competition, scope: search.scope, settlement_mode: search.settlement_mode === "early_payout" ? "early_payout" : undefined, strategy: view === "upcoming" ? undefined : search.strategy,
+  const values = {band: search.band, competition: search.competition, scope: search.scope, strategy: view === "upcoming" ? undefined : search.strategy,
     cohort: search.cohort, market: search.market, period: period === "custom" ? undefined : period,
     capital_method: search.capital_method,
     round_number: period === "round" ? search.round_number : undefined,

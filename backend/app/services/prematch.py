@@ -200,7 +200,8 @@ def run(db, now=None, *, experimental=False):
     previews = {}
     for cutoff, match_ids in groups.items():
         previews.update(capture_strategy_due(db, cutoff, experimental=experimental,
-                                            preview_match_ids=match_ids, preview_candidates=True, preview_calibration=True))
+                                            preview_match_ids=match_ids, preview_candidates=True, preview_calibration=True,
+                                            restore_at_cutoff=cutoff < now))
     recorded = supplied_time or utcnow()
     count = 0
     for match in due:

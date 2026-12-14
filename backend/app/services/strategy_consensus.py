@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 from statistics import mean
 from zoneinfo import ZoneInfo
 
+from backend.app.services.lab_settlement import economic_outcome
+
 MADRID = ZoneInfo("Europe/Madrid")
 PROSPECTIVE_START = dt.datetime(2026, 12, 2, 10, 10, tzinfo=dt.timezone.utc)
 
@@ -38,7 +40,7 @@ def _cluster_interval(rows):
     blocks = defaultdict(list)
     for row in rows:
         day = dt.datetime.fromisoformat(row["kickoff"].replace("Z", "+00:00")).astimezone(MADRID).date()
-        blocks[day].append(row["outcome"] == "won")
+        blocks[day].append(economic_outcome(row) == "won")
     if len(blocks) < 5:
         return None, len(blocks)
     samples = list(blocks.values())
@@ -88,7 +90,7 @@ def research_report(history, band, market, economics, probability_metrics, calib
                 gap = abs(probabilities["original"] - probabilities["mercado"])
                 features[("Distancia modelo–mercado", "Menor de 10 pp" if gap < .10 else "Desde 10 pp")].append(votes)
             events.append({"strategies": list(votes), "market": first["market"], "line": first.get("line"),
-                           "selection": first.get("selection"), "outcome": first["outcome"]})
+                           "selection": first.get("selection"), "outcome": economic_outcome(first)})
         fixtures.append({"match_id": cut["match_id"], "match": cut["match"], "league": cut["league"],
                          "capture": cut["capture"], "kickoff": cut["kickoff"], "events": events,
                          "abstain": abstain, "unavailable": unavailable})

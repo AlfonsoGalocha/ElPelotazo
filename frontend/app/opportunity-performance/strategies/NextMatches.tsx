@@ -1,3 +1,4 @@
+import {CONTINENTAL_CUP_CODES} from "@/lib/clubCompetitions";
 import PrematchStatus from "@/components/PrematchStatus";
 import PrematchRefresh from "@/components/PrematchRefresh";
 import {ResponsiveTable} from "@/components/ResponsiveTable";
@@ -24,7 +25,7 @@ export default function NextMatches({operations, captured, names, search, recent
 }) {
   const now = Date.now();
   const belongs = (league: string) => !search.competition || (search.competition === "continental_champions"
-    ? ["champions_league", "afc_champions_league"].includes(league) : search.competition === league);
+    ? CONTINENTAL_CUP_CODES.includes(league) : search.competition === league);
   const scopeRows = operations.flatMap(report => report?.upcoming ?? []).filter(row =>
     belongs(row.league) && Date.parse(row.kickoff) > now &&
     (!search.date_from || row.kickoff.slice(0, 10) >= search.date_from) &&
@@ -81,7 +82,7 @@ export default function NextMatches({operations, captured, names, search, recent
                   </summary>
                   <div className="mt-2 space-y-1 text-slate-300">
                     <p>{pick.bookmaker} · Prob. {rate(pick.probability)} · EV {rate(pick.ev)}</p>
-                    {pick.capital_stake_cents != null && <p>Importe estimado {money(pick.capital_stake_cents)}</p>}
+                    {pick.capital_stake_cents != null && <p>{(pick.capital_stake_estimated ?? row.cut?.provisional) ? "Importe estimado" : "Importe asignado"} {money(pick.capital_stake_cents)}</p>}
                     <p>{sources[key] ?? `Mezcla ${mix[0]} % modelo original y ${mix[1]} % referencia de mercado.`}</p>
                     <p>Cumplió la probabilidad mínima y el rango de cuota, con EV positivo. Obtuvo la mejor puntuación entre las opciones elegibles.</p>
                     {pick.score != null && <p>Puntuación registrada {number(pick.score)}</p>}

@@ -6,12 +6,12 @@ import pytest
 
 from backend.app.db.models.core import Competition, Season, Team
 from backend.app.db.models.matches import Match, MatchOdds, MatchOddsHistory
-from backend.app.db.models.modeling import ModelVersion, Prediction
+from backend.app.db.models.modeling import ModelVersion, Prediction, PredictionSnapshot
 from backend.app.db.models.publication import StrategyCapture
 from backend.app.models.calibration.coherent import RESULT, corrected_forecasts, fit_temperature
 from backend.app.prediction.opportunities import quote_age
 from backend.app.services.strategy_shadow import (
-    _consensus_filtered, capture_strategy_due, choose, in_band, independent_reference, strategy_report,
+    WEIGHTS, _consensus_filtered, capture_strategy_due, choose, in_band, independent_reference, strategy_report,
 )
 
 
@@ -197,6 +197,51 @@ def test_capture_and_settle_without_rewriting_snapshot(db_session, monkeypatch, 
     assert report["strategies"]["mercado"]["common_quality"]["n"] == 1
     assert report["history"][0]["decisions"]["original"]["outcome"] == "won"
     assert db.get(StrategyCapture, match.id).payload == data
+
+
+def test_delayed_preview_recovers_replaced_forecast_and_quote(db_session):
+    db = db_session
+    cutoff = datetime(2026, 12, 13, 10, 45)
+    refreshed = cutoff + timedelta(seconds=17)
+    league = Competition(code="laliga", name="La Liga", country="Spain")
+    home, away = Team(canonical_name="Home"), Team(canonical_name="Away")
+    db.add_all([league, home, away])
+    db.flush()
+    season = Season(competition_id=league.id, label="2026/27")
+    version = ModelVersion(name="legacy", version="x", market_family="goals", features=[],
+                           hyperparameters={}, metrics={}, dataset_version="test",
+                           created_at=cutoff-timedelta(days=1))
+    db.add_all([season, version])
+    db.flush()
+    match = Match(provider="test", provider_id="test", competition_id=league.id, season_id=season.id,
+                  kickoff_utc=cutoff+timedelta(hours=5), home_team_id=home.id, away_team_id=away.id,
+                  status="scheduled")
+    db.add(match)
+    db.flush()
+    forecast = dict(match_id=match.id, market="over_2_5", selection="over", line=2.5,
+                    model_version_id=version.id, fair_odds=1.25, confidence=.8, data_quality=.8,
+                    explanation={}, features_used={})
+    db.add(PredictionSnapshot(**forecast, original_prediction_id=42, model_probability=.8,
+                              created_at=cutoff-timedelta(hours=1), archived_at=refreshed))
+    db.add(Prediction(**forecast, model_probability=.9, created_at=refreshed))
+    quote = dict(match_id=match.id, bookmaker="Bet365", market="over_under_goals", selection="over",
+                 line=2.5, snapshot_type="pre_match")
+    old = cutoff - timedelta(minutes=10)
+    db.add(MatchOddsHistory(**quote, price=1.48, provider_updated_at=old, fetched_at=old, recorded_at=old))
+    new = MatchOddsHistory(**quote, price=1.55, provider_updated_at=refreshed, fetched_at=refreshed,
+                           recorded_at=refreshed)
+    db.add(new)
+    db.flush()
+    db.add(MatchOdds(**quote, price=new.price, provider_updated_at=refreshed, fetched_at=refreshed,
+                     recorded_at=refreshed, history_quote_id=new.id))
+    db.flush()
+
+    options = dict(preview_match_ids=[match.id], preview_candidates=True)
+    assert capture_strategy_due(db, cutoff, **options)[match.id]["candidate_rows"] == []
+    rows = capture_strategy_due(db, cutoff, restore_at_cutoff=True, **options)[match.id]["candidate_rows"]
+    assert len(rows) == 1
+    assert (rows[0]["market"], rows[0]["price"], rows[0]["prediction_id"]) == ("over_2_5", 1.48, 42)
+    assert rows[0]["probabilities"]["original"] == pytest.approx(.8)
 
 
 def test_missed_capture_labels_only_what_the_scan_proves():
@@ -415,6 +460,54 @@ def test_capital_method_overlays_only_the_focused_strategy(db_session):
                                capital_method="fijo_10")
     pick = next(row["decisions"]["original"] for row in upcoming["upcoming"] if row["match_id"] == future.id)
     assert pick["capital_stake_cents"] == 1000
+
+
+def test_retrospective_capital_estimates_upcoming_selection(db_session, monkeypatch):
+    from backend.app.services import capital_lab, prematch
+    from backend.tests.unit.test_capital_lab import capture_for, decision, make_league, make_match
+
+    db = db_session
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    league, season = make_league(db, code="laliga")
+    finished = make_match(db, league, season, kickoff=now - timedelta(days=1), status="finished",
+                          home_goals=2, away_goals=0)
+    future = make_match(db, league, season, kickoff=now + timedelta(hours=8), status="scheduled")
+    pick = decision(probability=.7, price=1.6)
+    db.add(capture_for(finished, captured_at=finished.kickoff_utc - timedelta(hours=5),
+                       decisions={"original:principal": pick}))
+    db.flush()
+    monkeypatch.setattr(prematch, "upcoming_provisionals", lambda *args: {
+        future.id: {"decisions": {"original": dict(pick)}, "provisional": True},
+    })
+    replay, analysis = capital_lab.compute_optimal_capitalization(db, strategy="original", diagnostics=False)
+    report = strategy_report(db, dashboard=_results_dashboard(), capital_method="optima_retrospectiva")
+    estimate = report["upcoming"][0]["decisions"]["original"]
+    assert estimate["capital_stake_cents"] == int(replay.available_cents * analysis["fraction"])
+    assert estimate["capital_stake_estimated"] is True
+
+
+@pytest.mark.parametrize("strategy", tuple(WEIGHTS))
+def test_capital_uses_no_corners_capture_when_all_markets_has_no_pick(db_session, strategy):
+    from backend.tests.unit.test_capital_lab import capture_for, decision, make_league, make_match
+
+    db = db_session
+    league, season = make_league(db, code="laliga")
+    kickoff = datetime(2026, 12, 2, 20)
+    match = make_match(db, league, season, kickoff=kickoff, status="finished", home_goals=0, away_goals=1)
+    capture = capture_for(match, captured_at=kickoff - timedelta(hours=5), decisions={})
+    capture.payload["cohort_decisions"] = {f"{strategy}:principal:no_corners": decision(probability=.7, price=1.6)}
+    db.add(capture)
+    db.flush()
+
+    for view in ("results", "export"):
+        report = strategy_report(db, market="no_corners", strategy=strategy, capital_method="pct_alta_5",
+                                 dashboard=_results_dashboard(view=view, focus=strategy))
+        history = report["selection_history"] if view == "results" else report
+        row, = history["rows"]
+        assert row["stake_cents"] == 1500 and row["profit_cents"] == -1500
+        if view == "results":
+            assert report["strategies"][strategy]["profit_cents"] == -1500
+            assert report["strategies"][strategy]["roi"] == -1
 
 
 def test_unknown_capital_method_leaves_flat_accounting_untouched(db_session):

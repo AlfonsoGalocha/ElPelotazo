@@ -1,9 +1,13 @@
 from datetime import datetime, timedelta
 
+import pytest
+
 from backend.app.db.models.matches import Match
 from backend.app.ingestion.api_football.client import LEAGUE_IDS
 from backend.app.ingestion.api_football.fixtures_provider import ApiFootballMatchProvider
-from backend.app.normalization.competitions import CHAMPIONS_LEAGUE, COMPETITIONS
+from backend.app.normalization.competitions import (
+    CHAMPIONS_LEAGUE, COMPETITIONS, CONFERENCE_LEAGUE, EUROPA_LEAGUE, competition_scope_codes,
+)
 from backend.app.services.champions_statistics import regulation_statistics
 from backend.app.services.data_service import ingest_matches
 from backend.app.services.prediction_service import generate_predictions_for_competition
@@ -24,7 +28,10 @@ def fixture(key, status, round_name, date):
     }
 
 
-def test_champions_source_rounds_and_identity(db_session, monkeypatch):
+@pytest.mark.parametrize(("code", "provider_id"), [
+    (CHAMPIONS_LEAGUE, 2), (EUROPA_LEAGUE, 3), (CONFERENCE_LEAGUE, 848),
+])
+def test_continental_source_rounds_and_identity(db_session, monkeypatch, code, provider_id):
     now = datetime.utcnow()
     data = [
         fixture(1, "PEN", "Quarter-finals", now-timedelta(days=1)),
@@ -39,25 +46,28 @@ def test_champions_source_rounds_and_identity(db_session, monkeypatch):
         calls.append((path, params))
         return data
     monkeypatch.setattr(provider, "_get", fetch)
-    assert COMPETITIONS[CHAMPIONS_LEAGUE][0] == "UEFA Champions League"
-    assert CHAMPIONS_LEAGUE in LEAGUES and len(WEIGHTS) == 8
+    assert code in competition_scope_codes("primary")
+    assert code not in competition_scope_codes("experimental")
+    assert COMPETITIONS[code][1] == "Europe"
+    assert code in LEAGUES and len(WEIGHTS) == 8
     assert BANDS["principal"] == (1.35, 1.90)
     for _ in range(2):
-        assert ingest_matches(db_session, provider, CHAMPIONS_LEAGUE, "2026/27") == 4
-    assert calls == [("/fixtures", {"league": 2, "season": 2026})]*2
+        assert ingest_matches(db_session, provider, code, "2026/27") == 4
+    assert calls == [("/fixtures", {"league": provider_id, "season": 2026})]*2
     matches = {m.provider_id: m for m in db_session.query(Match).filter(
-        Match.competition.has(code=CHAMPIONS_LEAGUE)
+        Match.competition.has(code=code)
     )}
     assert len(matches) == 4
+    assert matches["api-football-1"].competition.tier == "CORE"
     finished = matches["api-football-1"]
     assert (finished.home_goals, finished.away_goals, finished.round_name, finished.matchday) == (1, 1, "Quarter-finals", None)
     assert selection_outcome("draw", finished.home_goals, finished.away_goals, None) is True
     assert matches["api-football-4"].status == "live"
     assert matches["api-football-4"].matchday == 3
-    assert get_current_round(db_session, CHAMPIONS_LEAGUE).round_name == "Semi-finals"
-    assert get_next_round(db_session, CHAMPIONS_LEAGUE).round_name == "Final"
-    assert strategy_report(db_session, competition=CHAMPIONS_LEAGUE)["fixtures"] == 0
-    assert generate_predictions_for_competition(db_session, CHAMPIONS_LEAGUE) == []
+    assert get_current_round(db_session, code).round_name == "Semi-finals"
+    assert get_next_round(db_session, code).round_name == "Final"
+    assert strategy_report(db_session, competition=code)["fixtures"] == 0
+    assert generate_predictions_for_competition(db_session, code) == []
 
 
 def test_regulation_only_statistics_and_unchanged_league_contract():

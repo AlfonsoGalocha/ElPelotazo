@@ -9,7 +9,7 @@ type Predictive = {events:number; matches:number; days:number; brier?:number; lo
 type Selection = {id:string; strategy:string; band:string; cohort:string; scope:string; settlement_mode:string;
   matches:number; days:number; markets:string[]; competitions:string[]; period:string[]; state:string;
   roi:number|null; roi_interval?:Interval; paired_delta?:number; without_best_day?:number; coverage?:number;
-  capital?:CapitalRow; payout:Record<string,number>};
+  capital?:CapitalRow};
 type CapitalRow = {method:string; roi:number; net_profit_cents:number; max_drawdown_cents:number;
   volume_cents:number; peak_exposure_cents:number; net_vs_fixed_cents?:number; final_capital_cents:number};
 type Overview = {
@@ -71,8 +71,7 @@ function SelectionCard({row}:{row:Selection}) {
       ["ROI al excluir mejor fecha",percent(row.without_best_day)]]}/>
     <details><summary>Universo, cobertura y liquidación</summary>
       <p>{row.period.join(" a ")} · Cobertura {percent(row.coverage)}</p><p>{row.competitions.join(", ")}</p><p>{row.markets.join(", ")}</p>
-      <p>{row.scope === "primary" || row.settlement_mode==="early_payout" ? "+2 goles cuando existe evidencia" : "Resultado final tradicional"}</p>
-      {Object.keys(row.payout).length>0 && <p>{Object.entries(row.payout).map(([code,n])=>`${code.replaceAll("_"," ")} ${n}`).join(" · ")}</p>}
+      <p>La ventaja de 2 goles cuenta como acierto</p>
       {row.capital && <p>Referencia fija · Drawdown {money(row.capital.max_drawdown_cents)} · ROI {percent(row.capital.roi)}</p>}
       {row.capital && <p>El intervalo del importe fijo y la comparación predictiva favorecen el seguimiento. Falta validación independiente.</p>}
     </details>
@@ -228,7 +227,7 @@ export default async function Research({view, section, cursor, family, anchor}:{
       <details><summary>Protocolo congelado</summary>
         <p>{row.spec.band} · {row.spec.cohort.replaceAll("_"," ")} · {row.spec.competitions.join(", ")}</p>
         <p>Modelo {row.spec.model}/{row.spec.corrected_model ?? "—"} · {row.spec.policy} · {row.spec.capital_engine}</p>
-        <p>Importe fijo {money(row.spec.parameters.stake_cents)} · Liquidación {row.spec.settlement_mode}</p>
+        <p>Importe fijo {money(row.spec.parameters.stake_cents)}</p>
         <p>Corte confirmatorio único. Mínimo {row.spec.min_matches} partidos y {row.spec.min_days} fechas. Diferencia material {score(row.spec.material_delta)} en Brier y ajuste de Holm.</p>
       </details>
     </article>)}

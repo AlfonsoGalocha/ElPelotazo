@@ -15,11 +15,14 @@ import numpy as np
 from sqlalchemy import String, cast, func, literal, text
 
 from backend.app.db.models.bot_center import Bot, BotConfig, SupervisorReport
-from backend.app.db.models.capital_lab import CapitalLabLedger, CapitalLabSettlement, CapitalLabTicket, CapitalMethodConfig
+from backend.app.db.models.capital_lab import (
+    MARKET_SCOPES, CapitalLabLedger, CapitalLabSettlement, CapitalLabTicket, CapitalMethodConfig,
+)
 from backend.app.services import lab_settlement
-from backend.app.services import adaptive_capital as cai, capital_lab as lab, capital_math, capital_quality as quality
+from backend.app.services import adaptive_capital as cai, capital_lab as lab, capital_math, capital_quality as quality, six_percent
 from backend.app.services import strategy_shadow as shadow
 from backend.app.services.capital_cache import CapitalCache
+from backend.app.services.strategy_dashboard import current_streak
 
 PATHS = 512
 SEED = 2171
@@ -28,6 +31,10 @@ CACHE = CapitalCache(24)
 PATH_CACHE = CapitalCache(1024)
 MADRID = ZoneInfo("Europe/Madrid")
 SETTLED = ("won", "lost")
+COMBINED_MARKET_SCOPE = "combined"
+# La vista "ranking" de `strategy_shadow` nombra la variante de solo-córners
+# distinto a `MARKET_SCOPES` -- un único punto de traducción, nunca repetido.
+_VARIANT_TO_MARKET_SCOPE = {"all": "all", "no_corners": "no_corners", "only_corners": "corners_only"}
 
 
 def _stamp(value):
@@ -68,13 +75,26 @@ def _window(period, lower, upper, now):
 
 
 def _catalog(db):
-    seeds = lab.REFERENCE_METHOD_SEEDS + cai.SEEDS + cai.V2_SEEDS
+    seeds = lab.REFERENCE_METHOD_SEEDS + cai.SEEDS + cai.V2_SEEDS + six_percent.SEEDS
     configs = {seed["name"]: SimpleNamespace(**seed, id=None, created_at=None) for seed in seeds}
     for config in db.query(CapitalMethodConfig).filter(CapitalMethodConfig.retired_at.is_(None)).order_by(
         CapitalMethodConfig.version, CapitalMethodConfig.id,
     ):
         configs[config.name] = config
     return configs
+
+
+def _predictive_accuracy(db, *, scope, competition, cohort, period, round_number, date_from, date_to):
+    """Acierto/racha de TODAS las selecciones liquidadas de cada
+    `(estrategia, banda, market_scope)`, independientemente de si algún
+    método de capital las financiaría -- reutiliza tal cual la vista
+    `view="ranking"` de `strategy_shadow.strategy_report` (la que ya usa hoy
+    la pestaña "Mejores estrategias"), que ya cubre las 3 variantes de
+    mercado en una sola llamada. Nunca se recalcula aquí ningún acierto."""
+    report = shadow.strategy_report(db, scope=scope, competition=competition, cohort=cohort, period=period,
+                                    round_number=round_number, date_from=date_from, date_to=date_to,
+                                    dashboard={"view": "ranking", "focus": None})
+    return {(row["strategy"], row["band"], _VARIANT_TO_MARKET_SCOPE[row["variant"]]): row for row in report["ranking"]}
 
 
 def _frozen_universes(db, configs, scope, competition, market_scope):
@@ -98,17 +118,19 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def _shared_inputs(inputs, *, scope, competition, period, start, end, now, round_number):
+def _shared_inputs(inputs, *, scope, competition, period, start, end, now, round_number, accumulated=True):
     filters = dict(scope=scope, competition=competition, date_from=None, date_to=None, cohort="all", round_number=None)
     catalogue_period = period if period in ("season", "latest_round", "round") else None
     by_band = {}
     fixtures = {}
     for band in shadow.BANDS:
-        history = inputs.history(band=band, period=None, **filters)
         if catalogue_period:
             eligible = inputs.history(band=band, period=catalogue_period, **{**filters, "round_number": round_number})
             members = {row["match_id"] for row in eligible}
+            history = inputs.history(band=band, period=None, **filters) if accumulated else eligible
         else:
+            history_filters = filters if accumulated else {**filters, "date_from": start, "kickoff_before": end}
+            history = inputs.history(band=band, period=None, **history_filters)
             members = {row["match_id"] for row in history if (start is None or _stamp(row["kickoff"]) >= start)
                        and _stamp(row["kickoff"]) < end}
         by_band[band] = (history, members)
@@ -215,8 +237,6 @@ def _period_view(result, timing, members, start, cutoff, accumulated):
                    inherited_pending=inherited_pending, inherited_settled=sum(t["inherited"] for t in history),
                    abstained=sum(t["decision"] == "abstained" for t in opportunities),
                    opportunities=len(opportunities))
-    metrics["early_payout"] = lab_settlement.payout_stats(history)
-    metrics["sports_wins"] = sum(t.get("traditional_outcome", t["status"]) == "won" for t in history)
     return metrics, history, opportunities, curve
 
 
@@ -458,7 +478,7 @@ def _prospective(db, conf, scope, competition, capital):
     return result, bot_evidence
 
 
-def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumulated, capital, *, fitted=False, want_detail=False):
+def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumulated, capital, *, fitted=False, want_detail=False, compact=False):
     if fitted:
         name, family = lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME, "optimal_fraction"
         params = {}
@@ -481,6 +501,19 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
         params = {"fraction": capital_math.optimize_fraction(pairs).fraction or 0.}
     replay = lab._replay(inputs, selected, len(members), family, params, capital, "cumulative", timing, cutoff=cutoff)
     metrics, history, opportunities, curve = _period_view(replay, timing, members, start, cutoff, accumulated)
+    # Racha de las operaciones FINANCIADAS (depende del método); la racha
+    # predictiva de todas las selecciones llega aparte, ver `_predictive_accuracy`.
+    metrics["current_win_streak"] = current_streak(
+        sorted(history, key=lambda t: (t["settled_at"], t["match_id"]), reverse=True), lambda t: t["status"],
+    )
+    if compact and not want_detail:
+        balances = [metrics["initial_capital_cents"]] + [
+            point["equity_cents"] for point in curve if point["kind"] == "settlement"
+        ]
+        stride = max(1, math.ceil(len(balances) / 32))
+        return dict(method=name, family=family, metrics=metrics, predictive=None,
+                    confidence={"sample": len(history)}, sparkline=[*balances[:-1:stride], balances[-1]],
+                    eligible=bool(history) and not fitted and not embargoed), None
     timed = [t for t in replay.tickets if t["decision"] == "selected"
              and (not accumulated or t["status"] == "pending" or timing[t["match_id"]] >= start)]
     risk = _scenario_risk(timed, metrics["initial_capital_cents"], replay.protected_reserve_cents,
@@ -540,57 +573,110 @@ def _scenario(config, selected, members, inputs, evidence, start, cutoff, accumu
     return row, detail
 
 
-def _build(db, *, period, lower, upper, scope, competition, market_scope, accumulated, capital, now, round_number, only=None, settlement_mode="auto"):
-    inputs = lab.HistoricalInputs(db, settlement_mode=lab_settlement.scoped_mode(settlement_mode, scope, competition))
+def _build(db, *, period, lower, upper, scope, competition, market_scope, accumulated, capital, now, round_number,
+           cohort="all", only=None, compact=False, requested_method=None):
+    inputs = lab.HistoricalInputs(db)
     start, end = _window(period, lower, upper, now)
     data, start, cutoff = _shared_inputs(inputs, scope=scope, competition=competition, period=period,
-                                         start=start, end=end, now=now, round_number=round_number)
-    scenarios, evidence = _scenario_inputs(inputs, data, start, cutoff, market_scope, accumulated)
+                                         start=start, end=end, now=now, round_number=round_number, accumulated=accumulated)
     configs = _catalog(db)
-    frozen = _frozen_universes(db, configs, scope, competition, market_scope)
-    ledger_counts, bots = _prospective(db, market_scope, scope, competition, capital) if not only else ({}, {})
-    if any(c.method == "kelly" for c in configs.values()) and (not only or configs.get(only[2]) and configs[only[2]].method == "kelly"):
-        inputs.load_reliability([item for key, (selected, _) in scenarios.items() if not only or key == only[:2]
-                                 for item in selected])
+    if requested_method:
+        configs = {name: config for name, config in configs.items() if name == requested_method}
+    # Un `detail` ya trae su propio market_scope en el id (3er segmento) --
+    # no hace falta recorrer los otros dos para servir una sola combinación.
+    scopes = (only[2],) if only else (MARKET_SCOPES if market_scope == COMBINED_MARKET_SCOPE else (market_scope,))
+    if compact:
+        predictive = {}
+        pending = []
+    else:
+        predictive = _predictive_accuracy(db, scope=scope, competition=competition, cohort=cohort, period=period,
+                                          round_number=round_number, date_from=lower, date_to=upper)
+        pending = lab.pending_settlements(db, scope=scope, competition=competition, market_scope="all", cohort=cohort,
+                                          period=period, round_number=round_number, date_from=lower, date_to=upper,
+                                          inputs=inputs)
+    first_capture = lab.first_capture_at(db)
     rows = []
     detail = None
-    for (strategy, band), (selected, members) in scenarios.items():
-        if only and (strategy, band) != only[:2]:
-            continue
-        for name, config in (*configs.items(), (lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME, None)):
-            if only and name != only[2]:
+    for scope_value in scopes:
+        scenarios, evidence = _scenario_inputs(inputs, data, start, cutoff, scope_value, accumulated)
+        frozen = _frozen_universes(db, configs, scope, competition, scope_value)
+        ledger_counts, bots = _prospective(db, scope_value, scope, competition, capital) if not only and not compact else ({}, {})
+        if any(c.method == "kelly" for c in configs.values()) and (
+            not only or (configs.get(only[3]) and configs[only[3]].method == "kelly")
+        ):
+            inputs.load_reliability([item for key, (selected, _) in scenarios.items()
+                                     if not only or (*key, scope_value) == only[:3]
+                                     for item in selected])
+        for (strategy, band), (selected, members) in scenarios.items():
+            if only and (strategy, band, scope_value) != only[:3]:
                 continue
-            if (config and config.method == "optimal_fraction" and config.params.get("universe")
-                    and config.id not in frozen[strategy, band]):
-                continue
-            row, current_detail = _scenario(config, selected, members, inputs, evidence, start, cutoff,
-                                            accumulated, capital, fitted=config is None, want_detail=bool(only))
-            row.update(id=f"{strategy}:{band}:{name}", strategy=strategy, band=band)
-            if config:
-                bot = bots.get((strategy, band, config.method, _json(config.params)))
-                n = ledger_counts.get((strategy, band, config.id), 0)
-                row["evidence"] = {
-                    "status": "validated" if bot and bot["validated"] else
-                              "preliminary" if (bot and bot["n"]) or n else "retrospective",
-                    "ledger_settled": n, "supervisor": bot,
-                }
-            rows.append(row)
-            if only:
-                detail = current_detail
+            if compact:
+                outcomes = [lab_settlement.economic_outcome(decision) for fixture, decision in selected
+                            if fixture["match_id"] in members and decision["outcome"] in SETTLED]
+                if outcomes:
+                    wins = outcomes.count("won")
+                    predictive[strategy, band, scope_value] = dict(
+                        wins=wins, losses=len(outcomes) - wins, settled=len(outcomes), accuracy=wins / len(outcomes),
+                    )
+            methods = configs.items() if compact and not only else (*configs.items(), (lab.OPTIMAL_RETROSPECTIVE_METHOD_NAME, None))
+            for name, config in methods:
+                if only and name != only[3]:
+                    continue
+                if (config and config.method == "optimal_fraction" and config.params.get("universe")
+                        and config.id not in frozen[strategy, band]):
+                    continue
+                row, current_detail = _scenario(config, selected, members, inputs, evidence, start, cutoff,
+                                                accumulated, capital, fitted=config is None, want_detail=bool(only), compact=compact)
+                row.update(id=f"{strategy}:{band}:{scope_value}:{name}", strategy=strategy, band=band,
+                          market_scope=scope_value, scope=scope, predictive=predictive.get((strategy, band, scope_value)))
+                if config:
+                    bot = bots.get((strategy, band, config.method, _json(config.params)))
+                    n = ledger_counts.get((strategy, band, config.id), 0)
+                    row["evidence"] = {
+                        "status": "validated" if bot and bot["validated"] else
+                                  "preliminary" if (bot and bot["n"]) or n else "retrospective",
+                        "ledger_settled": n, "supervisor": bot,
+                    }
+                rows.append(row)
+                if only:
+                    detail = current_detail
     return dict(rows=rows, detail=detail, start=start.isoformat() + "Z", end=cutoff.isoformat() + "Z",
-                mode="accumulated" if accumulated else "independent")
+                mode="accumulated" if accumulated else "independent", pending_settlements=pending,
+                first_capture_at=first_capture.isoformat() + "Z" if first_capture else None)
+
+
+# Criterios de orden directos (seccion 7): sobre metricas ya calculadas, no
+# una puntuacion nueva. "accuracy" usa el acierto PREDICTIVO de todas las
+# selecciones (independiente del metodo, ver `_predictive_accuracy`), nunca
+# el acierto de las solo financiadas -- esa es la distincion que pide el
+# usuario. "drawdown" invierte el signo: menor caida es mejor.
+_RAW_METRIC_CATEGORIES = {
+    "profit": lambda row: row["metrics"]["net_profit_cents"],
+    "roi": lambda row: row["metrics"]["roi"],
+    "accuracy": lambda row: row["predictive"]["accuracy"] if row["predictive"] else None,
+    "streak": lambda row: row["metrics"]["current_win_streak"],
+    "drawdown": lambda row: -row["metrics"]["max_drawdown_pct"],
+}
+
+
+def _category_value(row, category):
+    if category in _RAW_METRIC_CATEGORIES:
+        return _RAW_METRIC_CATEGORIES[category](row)
+    if category == "growth":
+        return row["diagnostics"]["log_growth"]
+    return None
 
 
 def _sorted(rows, weights, category):
     def precedence(row):
         grade = quality.grade(row["scores"], weights)["lower"]
-        secondary = (row["diagnostics"]["log_growth"] if category == "growth" else
+        secondary = (_category_value(row, category) if category in (*_RAW_METRIC_CATEGORIES, "growth") else
                      row["scores"].get(category) if category not in ("general", "pareto") else grade)
         return (not row["eligible"], secondary is None, -(secondary or 0), -grade, row["id"])
     return sorted(rows, key=precedence)
 
 
-def _format(data, weights, category, family, grouped, page, size):
+def _format(data, weights, category, family, grouped, page, size, min_settled=0, only_strategy=None, only_band=None):
     rows = [{**r, "grade": quality.grade(r["scores"], weights)} for r in data["rows"]]
     eligible = [r for r in rows if r["eligible"]]
     ordered = _sorted(rows, weights, category)
@@ -637,10 +723,23 @@ def _format(data, weights, category, family, grouped, page, size):
         if row["pareto"]:
             pareto_count += 1
     top = list(representatives(_sorted(eligible, weights, "general")))[:3]
+    # Filtros de estrategia/banda (seccion 6 del rediseno de "Mejores
+    # estrategias"): recortan `table` sobre filas YA calculadas -- nunca
+    # estrechan lo que `_build` evalua (sigue siendo el catalogo completo).
     table = [r for r in ordered if (not family or r["family"] == family)
+             and (not only_strategy or r["strategy"] == only_strategy)
+             and (not only_band or r["band"] == only_band)
              and (category == "general" or category == "pareto" and r["pareto"]
-                  or category != "pareto" and r["scores"].get(category) is not None)]
+                  or category in _RAW_METRIC_CATEGORIES and _category_value(r, category) is not None
+                  or category not in ("general", "pareto", *_RAW_METRIC_CATEGORIES)
+                  and r["scores"].get(category) is not None)]
     table = list(representatives(table))
+    # El minimo de liquidadas (seccion 6) solo recorta la tabla mostrada --
+    # nunca se relaja solo para rellenarla; `below_min_settled` le dice al
+    # frontend cuantas filas se ocultaron para que muestre el aviso.
+    before_min_settled = len(table)
+    if min_settled:
+        table = [r for r in table if r["confidence"]["sample"] >= min_settled]
     pages = max(1, math.ceil(len(table) / size))
     page = min(page, pages)
     return dict(
@@ -648,36 +747,94 @@ def _format(data, weights, category, family, grouped, page, size):
         weights=dict(zip(quality.COMPONENTS, weights)), top=top, evaluated=len(rows), eligible=len(eligible),
         pareto_count=pareto_count, page=page, pages=pages, total=len(table), detail=data["detail"],
         rows=table[(page - 1) * size: page * size],
+        min_settled=min_settled, below_min_settled=before_min_settled - len(table),
+        pending_settlements=data["pending_settlements"], first_capture_at=data["first_capture_at"],
         max_profit=max(eligible, key=lambda r: r["metrics"]["net_profit_cents"], default=None),
         max_profit_reference=max((r for r in rows if r["confidence"]["sample"]),
                                  key=lambda r: r["metrics"]["net_profit_cents"], default=None),
     )
 
 
+_COMPACT_COLUMN_KEYS = {
+    "strategy": lambda row: row["strategy"],
+    "scope": lambda row: row["scope"],
+    "band": lambda row: shadow.BANDS[row["band"]],
+    "market": lambda row: row["market_scope"],
+    "method": lambda row: row["method"],
+    "wins": lambda row: (row["predictive"] or {}).get("wins"),
+    "losses": lambda row: (row["predictive"] or {}).get("losses"),
+    "funded": lambda row: row["confidence"]["sample"],
+    "settled": lambda row: (row["predictive"] or {}).get("settled"),
+    "risk": lambda row: row["metrics"]["max_drawdown_pct"],
+    "drawdown": lambda row: row["metrics"]["max_drawdown_pct"],
+}
+
+
+def _format_compact(data, category, page, size, minimum, strategy, band, method, market, positive, drawdown, column_sort=None, direction="desc"):
+    eligible = [r for r in data["rows"] if r["eligible"]]
+    metric = (_COMPACT_COLUMN_KEYS.get(column_sort) or _RAW_METRIC_CATEGORIES.get(column_sort or category)
+              or _RAW_METRIC_CATEGORIES["profit"])
+    table = [r for r in eligible if (not strategy or r["strategy"] == strategy)
+             and (not band or r["band"] == band)
+             and (not method or r["method"] == method)
+             and (not market or r["market_scope"] == market)
+             and (not positive or r["metrics"]["net_profit_cents"] > 0)
+             and (drawdown is None or r["metrics"]["max_drawdown_pct"] <= drawdown)
+             and metric(r) is not None]
+    shown = [r for r in table if r["confidence"]["sample"] >= minimum]
+    shown.sort(key=lambda r: r["confidence"]["sample"], reverse=True)
+    shown.sort(key=metric, reverse=direction == "desc")
+    pages = max(1, math.ceil(len(shown) / size))
+    page = min(page, pages)
+    return dict(**{key: value for key, value in data.items() if key != "rows"},
+                top=shown[:3], rows=shown[(page - 1) * size:page * size], evaluated=len(data["rows"]),
+                eligible=len(eligible), min_settled=minimum, below_min_settled=len(table) - len(shown),
+                total=len(shown), pages=pages, page=page, pareto_count=0, max_profit=None)
+
+
 def ranking(db, *, period="weekend", lower=None, upper=None, scope="all", competition=None,
             market_scope="all", accumulated=False, capital=30000, weights=quality.DEFAULT_WEIGHTS,
-            category="general", family=None, grouped=True, page=1, size=20, detail=None, now=None, round_number=None, settlement_mode="auto"):
+            category="general", family=None, grouped=True, page=1, size=20, detail=None, now=None,
+            round_number=None, min_settled=0, only_strategy=None, only_band=None, compact=False, method=None, only_market=None,
+            positive=False, drawdown=None, refresh=0, column_sort=None, direction="desc"):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None, second=0, microsecond=0)
     _window(period, lower, upper, now)
     if period == "round" and round_number is None:
         raise ValueError("Indica un número de jornada.")
+    if market_scope not in (*MARKET_SCOPES, COMBINED_MARKET_SCOPE):
+        raise ValueError("Ámbito de mercado desconocido.")
+    if only_strategy and only_strategy not in shadow.WEIGHTS:
+        raise ValueError("Estrategia desconocida.")
+    if only_band and only_band not in shadow.BANDS:
+        raise ValueError("Rango de cuota desconocido.")
     # A PostgreSQL visibility snapshot covers corrections, config edits,
     # settlements and published evidence, including writes from the scheduler.
     only = None
     if detail:
-        parts = detail.split(":", 2)
-        if len(parts) != 3 or parts[0] not in shadow.WEIGHTS or parts[1] not in shadow.BANDS:
+        parts = detail.split(":", 3)
+        if len(parts) != 4 or parts[0] not in shadow.WEIGHTS or parts[1] not in shadow.BANDS or parts[2] not in MARKET_SCOPES:
             raise ValueError("Combinación desconocida.")
         only = tuple(parts)
     args = dict(period=period, lower=lower, upper=upper, scope=scope, competition=competition,
-                market_scope=market_scope, accumulated=accumulated, capital=capital, now=now, only=only, round_number=round_number, settlement_mode=settlement_mode)
+                market_scope=market_scope, accumulated=accumulated, capital=capital, now=now, only=only, round_number=round_number, compact=compact and not detail,
+                requested_method=method if compact and not detail else None)
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-        revision = db.execute(text("SELECT pg_current_snapshot()::text")).scalar_one()
-        key = (quality.VERSION, lab.MATH_VERSION, cai.VERSION, revision, _json(args))
+        if compact and not detail:
+            # Keep table, pagination and navigation on a stable result for
+            # five minutes. The payload retains the actual scoring cutoff.
+            cache_args = {**args, "now": now.replace(minute=now.minute // 5 * 5), "refresh": refresh}
+            revision = None
+        else:
+            cache_args = args
+            revision = db.execute(text("SELECT pg_current_snapshot()::text")).scalar_one()
+        key = (quality.VERSION, lab.MATH_VERSION, cai.VERSION, revision, _json(cache_args))
         data = CACHE.get(key, lambda: _build(db, **args))
     else:
         data = _build(db, **args)
     if detail and not data["rows"]:
         raise ValueError("Combinación desconocida.")
-    return _format(data, weights, category, family, grouped, page, size)
+    if compact and not detail:
+        return _format_compact(data, category, page, size, min_settled, only_strategy, only_band,
+                               method, only_market, positive, drawdown, column_sort, direction)
+    return _format(data, weights, category, family, grouped, page, size, min_settled, only_strategy, only_band)

@@ -6,7 +6,7 @@ import {ArrowDown, ArrowDownUp, ArrowUp, FlaskConical, Shield, Target, TrendingU
 import ComparisonCurve from "./ComparisonCurve";
 import CapitalMatrix from "./CapitalMatrix";
 import {scenarioQuery, useScenarios, type Scenario} from "./scenarios";
-import {bandLabel, money, rate, tone, METHOD_LABELS, STRATEGY_LABELS, sportsAccuracy, type CapitalSummary, type Search} from "./dashboard";
+import {bandLabel, money, rate, tone, METHOD_LABELS, STRATEGY_LABELS, capitalAccuracy, type CapitalSummary, type Search} from "./dashboard";
 
 const strategies = Object.keys(STRATEGY_LABELS);
 const columns: {label:string; value:(s:CapitalSummary,key:string)=>string|number|null;
@@ -15,10 +15,8 @@ const columns: {label:string; value:(s:CapitalSummary,key:string)=>string|number
   {label:"Liquidadas", value:(s:CapitalSummary) => s.sample_size},
   {label:"Ganadas", value:(s:CapitalSummary) => s.wins, color:() => "text-emerald-400"},
   {label:"Perdidas", value:(s:CapitalSummary) => s.losses, color:() => "text-red-400"},
-  {label:"Acierto deportivo", value:sportsAccuracy, format:(s:CapitalSummary) => rate(sportsAccuracy(s))},
+  {label:"Acierto", value:capitalAccuracy, format:(s:CapitalSummary) => rate(capitalAccuracy(s))},
   {label:"Beneficio neto", value:(s:CapitalSummary) => s.net_profit_cents, format:(s:CapitalSummary) => money(s.net_profit_cents), color:(s:CapitalSummary) => tone(s.net_profit_cents)},
-  {label:"Fallos con pago +2", value:(s:CapitalSummary) => s.early_payout?.eligible ? s.early_payout.converted : null,
-    format:(s:CapitalSummary) => s.early_payout?.eligible ? String(s.early_payout.converted) : "—"},
   {label:"ROI", value:(s:CapitalSummary) => s.roi, format:(s:CapitalSummary) => rate(s.roi), color:(s:CapitalSummary) => tone(s.roi)},
   {label:"Capital final", value:(s:CapitalSummary) => s.final_capital_cents, format:(s:CapitalSummary) => money(s.final_capital_cents)},
   {label:"Caída máxima", value:(s:CapitalSummary) => s.max_drawdown_cents, format:(s:CapitalSummary) => money(s.max_drawdown_cents)},
@@ -51,7 +49,7 @@ export default function CapitalWorkbench({search, customMethods}: {search: Searc
   const maximum = (score:(s:CapitalSummary)=>number) => [...observed].sort((a,b) => score(b.summary)-score(a.summary))[0];
   const cards = [
     {label:"Mayor beneficio observado", icon:TrendingUp, best:maximum(s=>s.net_profit_cents), value:(s:CapitalSummary)=>money(s.net_profit_cents), color:(s:CapitalSummary)=>tone(s.net_profit_cents)},
-    {label:"Mayor acierto deportivo", icon:Target, best:maximum(s=>sportsAccuracy(s)??0), value:(s:CapitalSummary)=>rate(sportsAccuracy(s))},
+    {label:"Mayor acierto", icon:Target, best:maximum(s=>capitalAccuracy(s)??0), value:(s:CapitalSummary)=>rate(capitalAccuracy(s))},
     {label:"Menor caída observada", icon:Shield, best:maximum(s=>-s.max_drawdown_cents), value:(s:CapitalSummary)=>money(s.max_drawdown_cents)},
     {label:"Mayor muestra observada", icon:FlaskConical, best:maximum(s=>s.sample_size), value:(s:CapitalSummary)=>String(s.sample_size)},
   ];

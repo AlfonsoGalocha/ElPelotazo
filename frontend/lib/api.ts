@@ -699,8 +699,6 @@ export function getBotSimulations() {
 }
 
 export type ShadowEconomics = {
-  early_payout?: import("@/components/LabSettlement").EarlyPayoutStats;
-  economic_wins?: number;
   selections: number; settled: number; wins: number; losses: number; void: number;
   accuracy: number | null;
   calibration_gap?: number | null; mean_odds: number | null; mean_probability: number | null;
@@ -734,6 +732,7 @@ export type ShadowReport = {
       market: string; price: number; bookmaker: string; probability: number;
       outcome: string; ev?: number; score?: number; corrected_source: string; corrected_model_version_id?: number; reference: { houses: number } | null;
       capital_stake_cents?: number | null;
+      capital_stake_estimated?: boolean;
     } | null>;
   }[];
 };

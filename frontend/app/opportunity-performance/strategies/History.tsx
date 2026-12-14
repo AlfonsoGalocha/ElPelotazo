@@ -59,7 +59,8 @@ export default function History({page, search}: {page: HistoryPage; search: Sear
           <tr>{columns.map(label => <th key={label} scope="col" className="whitespace-nowrap px-2 py-3">{label}</th>)}</tr>
         </thead>
         <tbody className="divide-y divide-surface-border">{page.rows.map(row => {
-          const outcome = outcomes[row.outcome] ?? [row.outcome, "text-slate-400"];
+          const status = row.economic_outcome ?? row.outcome;
+          const outcome = outcomes[status] ?? [status, "text-slate-400"];
           return <ResponsiveRow key={row.match_id} className="hover:bg-surface-raised/60 [&>td]:px-2 [&>td]:py-2.5">
             <td className="min-w-[155px]"><Link className="flex items-center gap-1 font-medium hover:text-accent" href={`/matches/${row.match_id}`}>
               {row.teams.filter(team => team.logo_url).map((team, index) => <TeamLogo key={index} name={team.name} logoUrl={team.logo_url} size="sm" className="!h-4 !w-4 shrink-0"/>)}

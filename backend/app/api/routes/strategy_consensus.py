@@ -10,7 +10,7 @@ from backend.app.db.database import get_db
 from backend.app.db.models.core import Competition
 from backend.app.db.models.matches import Match
 from backend.app.db.models.publication import StrategyCapture
-from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS, competition_scope_codes
+from backend.app.normalization.competitions import CONTINENTAL_CUPS, competition_scope_codes
 from backend.app.schemas.match import MatchOut
 from backend.app.services.strategy_consensus import MADRID, agreements, market_in_variant
 from backend.app.services.strategy_shadow import BANDS, WEIGHTS, strategy_report
@@ -33,7 +33,7 @@ def strategy_home(day: date, band: str = "principal", scope: Scope = "primary", 
     end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=MADRID).astimezone(timezone.utc).replace(tzinfo=None)
     codes = set(competition_scope_codes(scope))
     if competition:
-        codes.intersection_update(CONTINENTAL_CHAMPIONS if competition == "continental_champions" else (competition,))
+        codes.intersection_update(CONTINENTAL_CUPS if competition == "continental_champions" else (competition,))
     matches = db.query(Match).join(Competition).options(joinedload(Match.competition), joinedload(Match.home_team),
         joinedload(Match.away_team)).filter(Competition.code.in_(codes), Match.kickoff_utc >= start,
         Match.kickoff_utc < end).order_by(Match.kickoff_utc, Match.id).all()

@@ -1,3 +1,4 @@
+import {CANDIDATE_COMPETITION_CODES} from "@/lib/clubCompetitions";
 import Link from "next/link";
 import { TrendingUp } from "lucide-react";
 import { getCompetitions, getOpportunityDiagnostics, getTopSignals } from "@/lib/api";
@@ -410,7 +411,7 @@ export async function OpportunityDiagnosticsPanel({
           )}
         </div>
       )}
-      {!competitionCode || ["champions_league", "afc_champions_league", "liga_f"].includes(competitionCode) ? <CandidateOpportunities days={Math.max(Number(days) || 3, 1)} /> : null}
+      {!competitionCode || CANDIDATE_COMPETITION_CODES.includes(competitionCode) ? <CandidateOpportunities days={Math.max(Number(days) || 3, 1)} /> : null}
     </div>
   );
 }

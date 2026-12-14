@@ -52,21 +52,41 @@ def iso(date):
     return date.replace(tzinfo=timezone.utc).isoformat() if date is not None else None
 
 
-def periods(now, first=None):
-    local = now.replace(tzinfo=timezone.utc).astimezone(metrics.MADRID).date()
-    tuesday = local - timedelta(days=(local.weekday() - 1) % 7)
+def _madrid_date(value):
+    return value.replace(tzinfo=timezone.utc).astimezone(metrics.MADRID).date()
 
-    def midnight(day):
-        return datetime.combine(day, time(), metrics.MADRID).astimezone(timezone.utc).replace(tzinfo=None)
 
-    close = midnight(tuesday)
-    week = midnight(tuesday - timedelta(days=7)), close
+def _midnight(day):
+    return datetime.combine(day, time(), metrics.MADRID).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def periods(now, first=None, *, week_start=None, weekend_start=None):
+    local = _madrid_date(now)
+    monday = local - timedelta(days=local.weekday())
+    week = week_start or monday
+    friday = weekend_start or local - timedelta(days=(local.weekday() - 4) % 7)
+    previous = monday - timedelta(days=7)
     return {
-        "weekend": (midnight(tuesday - timedelta(days=4)), close),
-        "week": week,
-        "last_week": week,  # Existing bookmarked URL for the same completed cycle.
+        "weekend": (_midnight(friday), _midnight(friday + timedelta(days=4))),
+        "week": (_midnight(week), _midnight(week + timedelta(days=7))),
+        "last_week": (_midnight(previous), _midnight(monday)),
         "historical": (first, now),
     }
+
+
+def _calendar_options(now, first):
+    local = _madrid_date(now)
+    options = {}
+    for name, weekday, length in (("week", 0, 7), ("weekend", 4, 4)):
+        start = local - timedelta(days=(local.weekday() - weekday) % 7)
+        earliest = _madrid_date(first) if first else local - timedelta(days=7)
+        options[name] = []
+        # Offer the previous period even if it had no operations.
+        minimum = min(earliest, start - timedelta(days=7))
+        while start + timedelta(days=length) > minimum:
+            options[name].append(dict(start=start.isoformat(), end=(start + timedelta(days=length - 1)).isoformat()))
+            start -= timedelta(days=7)
+    return options
 
 
 def _report_join(query, kind, now):
@@ -187,12 +207,12 @@ def _period_row(name, window, now, bot, ledger, rows, events, by_operation, conf
                      and r.settled_at is not None), key=lambda r: (r.settled_at, r.id))
     if not cohort:
         return None
-    weekend_open = periods(now)["weekend"][0] if name == "week" else None
+    weekend_open = _midnight(_madrid_date(start) + timedelta(days=4)) if name in ("week", "last_week") else None
     early = [r for r in cohort if weekend_open is not None and r.kickoff_utc < weekend_open and r.id in by_operation]
     observations = tuple(by_operation[r.id] for r in cohort if r.id in by_operation)
     cfg = configs[cohort[-1].bot_config_id]
     versions = {r.bot_config_id for r in cohort}
-    book = _book(ledger.initial_capital_cents, ledger.protected_reserve_cents, ledger.created_at, events, start, end)
+    book = _book(ledger.initial_capital_cents, ledger.protected_reserve_cents, ledger.created_at, events, start, min(end, now))
     opening = book["opening_cents"]
     profit = sum(r.profit_cents for r in cohort)
     late_profit = sum(r.profit_cents for r in cohort if r.settled_at >= end)
@@ -271,7 +291,7 @@ def _revision(db, now):
     return tuple(settlements), decisions, report, arena, tuple(bots)
 
 
-def _build(db, now, *, no_corners=False):
+def _build(db, now, *, no_corners=False, week_start=None, weekend_start=None):
     query = db.query(Bot, BotLedger, BotArenaSnapshot, Report).join(BotLedger, BotLedger.bot_id == Bot.id)
     query = query.outerjoin(BotArenaSnapshot, (BotArenaSnapshot.bot_id == Bot.id) & (BotArenaSnapshot.period=="cumulative"))
     bots = _report_join(query, "state_classification", now).all()
@@ -304,7 +324,7 @@ def _build(db, now, *, no_corners=False):
     starts = dict(db.query(D.bot_id, func.min(D.decision_at)).filter(D.sequence_label == "real_time",
                                                                    D.decision_at <= now).group_by(D.bot_id))
     configurations = {key:_configuration(cfg) for key,cfg in configs.items()}
-    windows = periods(now, first)
+    windows = periods(now, first, week_start=week_start, weekend_start=weekend_start)
     policy = coliseum.rules()
     result = {name:[] for name in PERIODS}
     stats = {}
@@ -317,7 +337,7 @@ def _build(db, now, *, no_corners=False):
         events = sorted(_events(rows))
         observed = [r for r in rows if r.settlement_status in ("won","lost")]
         by_operation = {r.id:o for r,o in zip(observed,_observations(observed))}
-        for name in ("weekend","week","historical"):
+        for name in PERIODS:
             window = windows[name]
             value = _period_row(name, window, now, bot, ledger, rows, events, by_operation, configs, configurations,
                                 status, None if no_corners else arena, None if no_corners else bootstraps[bot.id],
@@ -332,19 +352,20 @@ def _build(db, now, *, no_corners=False):
                     result[name].append(dict(id=bot.id, name=cfg.name, strategy=cfg.strategy, settled=0,
                                              valid_settlements=0, risk_category=None, _early_week_matches=set(),
                                              early_week_settled=0))
-    result["last_week"] = result["week"]
     return windows, result
 
 
-def _snapshot(db, now, *, no_corners=False):
+def _snapshot(db, now, *, no_corners=False, week_start=None, weekend_start=None):
     global _cached, _cached_without_corners
     with _lock:
         revision = _revision(db, now)
-        key = (db.get_bind().engine, tuple(start for start, _ in periods(now).values()), revision)
+        windows = periods(now, week_start=week_start, weekend_start=weekend_start)
+        period_key = tuple((windows[name][0], now < windows[name][1]) for name in PERIODS if name != "historical")
+        key = (db.get_bind().engine, period_key, revision)
         cached = _cached_without_corners if no_corners else _cached
         if cached and cached[0] == key and now >= cached[1] and now - cached[1] < timedelta(seconds=120):
             return cached[1:], True
-        windows, rows = _build(db, now, no_corners=no_corners)
+        windows, rows = _build(db, now, no_corners=no_corners, week_start=week_start, weekend_start=weekend_start)
         cached = (key, now, windows, rows, revision[0][1])
         if no_corners:
             _cached_without_corners = cached
@@ -460,7 +481,7 @@ def _ranking(rows, mode, weights, group, *, similarities=True):
 
 def report(db, *, period=None, mode="general", strategy=None, category=None, page=1, size=25,
            group=True, weights=None, source="observed", no_corners=False,
-           min_settlements=DEFAULT_MIN_SETTLEMENTS, insufficient_page=1, now=None):
+           min_settlements=DEFAULT_MIN_SETTLEMENTS, insufficient_page=1, now=None, week_start=None, weekend_start=None):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     weights = weights or DEFAULT_WEIGHTS
     coverage = None
@@ -470,7 +491,7 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
         settlement = None
         selected = ("historical",)
     else:
-        (computed, windows, rows, settlement), cached = _snapshot(db,now,no_corners=no_corners)
+        (computed, windows, rows, settlement), cached = _snapshot(db, now, no_corners=no_corners, week_start=week_start, weekend_start=weekend_start)
         selected = (period,) if period else ("weekend","week","historical")
     periods_data = {}
     for name in selected:
@@ -494,7 +515,7 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
                 continue
             leaders.setdefault(r["risk_category"],r)
             strategies.setdefault(r["strategy"],r)
-        periods_data[name] = dict(start=iso(start),end=iso(end),end_exclusive=True, bots=len(all_rows),
+        periods_data[name] = dict(start=iso(start),end=iso(end),end_exclusive=True, in_progress=name != "historical" and start <= now < end, bots=len(all_rows),
                                   settlements=sum(r["valid_settlements"] for r in all_rows), winner=winner, category_leaders=leaders,
                                   strategy_leaders=strategies if mode=="strategy" else {},
                                   early_week_matches=len(set().union(*(r["_early_week_matches"] for r in all_rows))),
@@ -504,5 +525,6 @@ def report(db, *, period=None, mode="general", strategy=None, category=None, pag
                                                      for r in excluded[(sample_page-1)*size:sample_page*size]],
                                   total=total,page=page_number,page_size=size,
                                   rows=ranking[(page_number-1)*size:page_number*size])
-    return dict(computed_at=iso(computed), last_settlement_at=iso(settlement), update_status="cached" if cached else "updated",
+    calendar = _calendar_options(now, windows["historical"][0]) if source == "observed" else {}
+    return dict(calendar=calendar, computed_at=iso(computed), last_settlement_at=iso(settlement), update_status="cached" if cached else "updated",
                 weights=weights, min_settlements=min_settlements, periods=periods_data, categories=list(coliseum.CATEGORIES), source=source, coverage=coverage)

@@ -20,6 +20,7 @@ from backend.app.db.models.matches import Match
 from backend.app.db.models.modeling import ModelVersion, Prediction, PredictionSnapshot
 from backend.app.features.goals import build_match_feature_table, feature_columns
 from backend.app.market.consensus import compute_market_consensus
+from backend.app.normalization.competitions import CONFERENCE_LEAGUE
 from backend.app.prediction.market_labels import DOUBLE_CHANCE_COMPONENTS
 from backend.app.prediction.predictor import (
     apply_coherent_calibration,
@@ -302,15 +303,18 @@ def score_api_candidate(db: Session, fixtures: list[Match], now: dt.datetime, co
         ModelVersion.created_at <= now, ModelVersion.is_active.is_(False),
     ).order_by(ModelVersion.created_at.desc(), ModelVersion.id.desc())
     for version in versions:
+        calibration_result = (version.metrics or {}).get("joint_1x2", {}).get("reason")
+        use_original_1x2 = competition_code == CONFERENCE_LEAGUE and calibration_result == "no_temporal_improvement"
         if (version.training_end is None or version.training_end > version.created_at.date()
-                or (version.metrics or {}).get("joint_1x2", {}).get("reason") != "accepted"
-                or not version.artifact_path):
+                or not version.artifact_path or (calibration_result != "accepted" and not use_original_1x2)):
             continue
         try:
             artifact = joblib.load(version.artifact_path)
         except FileNotFoundError:
             continue
-        if artifact.get("coherent_calibration", {}).get("temperature") is not None:
+        calibration = artifact.get("coherent_calibration")
+        # A null temperature uses the model's original 1X2 probabilities and derives double chance from them.
+        if calibration is not None and (calibration.get("temperature") is None) == use_original_1x2:
             break
     else:
         return None, [], {}

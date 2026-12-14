@@ -23,7 +23,7 @@ export default function CandidateOpportunities({ days = 3 }: { days?: number }) 
   return (
     <section className="mt-6 rounded-xl border border-violet-500/30 bg-card">
       <div className="border-b border-surface-border p-4">
-        <h2 className="text-lg font-semibold text-slate-100">Champions, AFC Elite y Liga F</h2>
+        <h2 className="text-lg font-semibold text-slate-100">Copas continentales y Liga F</h2>
         <p className="mt-1 text-sm text-slate-400">
           Oportunidades verificadas de su modelo candidato, que se calcula al vuelo y todavía no ha pasado la promoción de modelos.
           Por eso van aparte del ranking principal. Aplican los mismos filtros (probabilidad ≥ 65 %, cuota 1,30–1,80 vigente y EV positivo),

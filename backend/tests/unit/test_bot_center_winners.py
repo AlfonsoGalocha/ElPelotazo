@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from backend.app.db.models.bot_center import BotArenaSnapshot, BotCenterDecision, BotLedger, SupervisorReport
 from backend.app.services import bot_center_winners as winners
@@ -10,15 +10,23 @@ from backend.tests.unit.test_bot_center import capture_for, decision, make_leagu
 def test_madrid_football_cycle_crosses_dst_month_and_midnight():
     before = winners.periods(datetime(2026, 3, 30, 21, 59, 59))
     after = winners.periods(datetime(2026, 3, 30, 22))
-    assert before["weekend"][1] == datetime(2026, 3, 23, 23)
+    assert before["weekend"] == after["weekend"]
     assert after["weekend"] == (datetime(2026, 3, 26, 23), datetime(2026, 3, 30, 22))
-    assert after["week"] == after["last_week"] == (datetime(2026, 3, 23, 23), datetime(2026, 3, 30, 22))
-    friday = winners.periods(datetime(2026, 12, 4, 22, 59, 59))
-    saturday = winners.periods(datetime(2026, 12, 4, 23))
-    assert all(friday[key] == saturday[key] for key in ("weekend","week","last_week"))
+    assert before["week"] == (datetime(2026, 3, 29, 22), datetime(2026, 4, 5, 22))
+    assert after["week"] == before["week"]
+    assert after["last_week"] == (datetime(2026, 3, 22, 23), datetime(2026, 3, 29, 22))
     requested = winners.periods(datetime(2026, 12, 9, 10))
-    assert requested["weekend"] == (datetime(2026, 12, 3, 23),datetime(2026, 12, 7, 23))
-    assert requested["week"] == (datetime(2026, 11, 30, 23),datetime(2026, 12, 7, 23))
+    assert requested["weekend"] == (datetime(2026, 12, 3, 23), datetime(2026, 12, 7, 23))
+    assert requested["week"] == (datetime(2026, 12, 6, 23), datetime(2026, 12, 13, 23))
+    chosen = winners.periods(datetime(2026, 12, 9, 10), week_start=date(2026, 11, 30),
+                             weekend_start=date(2026, 11, 27))
+    assert chosen["week"] == requested["last_week"]
+    assert chosen["weekend"] == (datetime(2026, 11, 26, 23), datetime(2026, 11, 30, 23))
+    weekend = (datetime(2026, 12, 10, 23), datetime(2026, 12, 14, 23))
+    for day in (11, 12, 13, 14, 15, 17):
+        assert winners.periods(datetime(2026, 12, day, 10))["weekend"] == weekend
+    assert winners.periods(datetime(2026, 12, 18, 10))["weekend"][0] == datetime(2026, 12, 17, 23)
+
 
 
 def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monkeypatch):
@@ -64,9 +72,14 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     assert winner["profit_cents"] == 500 and winner["confidence"]=="provisional"
     assert winner["opening_cents"] == winner["closing_cents"]
     assert winner["pending_closing_cents"] == 1000
-    assert result["periods"]["week"]["winner"]["profit_cents"]==500
-    assert winner["late_profit_cents"]==500 and winner["reconciliation_cents"]==0
+    assert result["periods"]["week"]["winner"] is None
+    assert result["periods"]["week"]["in_progress"]
     assert winners.report(db, min_settlements=1, now=evaluated+timedelta(seconds=1))["update_status"]=="cached"
+    selected = winners.report(db, min_settlements=1, now=evaluated, week_start=date(2026, 11, 30))
+    assert selected["periods"]["week"]["winner"]["profit_cents"] == 500
+    assert not selected["periods"]["week"]["in_progress"]
+    assert selected["calendar"]["week"][1]["start"] == "2026-11-30"
+    assert winner["late_profit_cents"]==500 and winner["reconciliation_cents"]==0
     previous = winners.report(db, min_settlements=1, period="last_week", now=evaluated)["periods"]["last_week"]
     assert previous["winner"]["profit_cents"]==500
     assert len(weekend["category_leaders"]) >= 2
@@ -82,7 +95,10 @@ def test_periods_use_kickoff_and_cache_follows_new_settlements(db_session, monke
     db.flush()
     updated = winners.report(db, min_settlements=1, now=finish+timedelta(seconds=1), group=False)
     next_cycle = winners.report(db, min_settlements=1, now=datetime(2026, 12, 15, 0, 1), group=False)
-    week = next_cycle["periods"]["week"]
+    assert next_cycle["periods"]["week"]["winner"] is None
+    week = next_cycle["periods"]["weekend"]
+    assert week["winner"] is None
+    week = updated["periods"]["week"]
     assert week["winner"]["profit_cents"]==-1000
     assert week["winner"]["carried_open_count"]==1
     assert week["winner"]["carry_profit_cents"]==500

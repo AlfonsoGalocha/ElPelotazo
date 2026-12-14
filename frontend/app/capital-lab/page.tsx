@@ -1,4 +1,3 @@
-import {EarlyPayoutSummary} from "@/components/LabSettlement";
 import Link from "next/link";
 import {Suspense} from "react";
 import {Activity, BarChart3, ChartNoAxesCombined, Gauge, Info, PiggyBank, Radio} from "lucide-react";
@@ -48,8 +47,8 @@ function CapitalSummaryCard({s}:{s:CapitalSummary}) {
   </section>;
 }
 function CompactStats({s}:{s:CapitalSummary}) {
-  const sportsWins=s.sports_wins ?? s.wins;
-  const n=sportsWins+(s.sports_losses ?? s.losses);
+  const wins=s.wins;
+  const n=wins+s.losses;
   return <section className="lab-panel capital-compact">
     <h2>Resultados de las operaciones</h2>
     <div className="p-3">
@@ -57,11 +56,10 @@ function CompactStats({s}:{s:CapitalSummary}) {
         {[[s.wins,"bg-emerald-400"],[s.losses,"bg-red-400"],[s.pending,"bg-amber-400"]].map(([value,color],i)=>
           <i className={String(color)} key={i} style={{width:`${Number(value)/s.operations*100}%`}}/>)}</div>}
       <dl className="mt-2 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-        {[["Acierto deportivo",rate(n?sportsWins/n:null)],["Ganadas / perdidas",`${s.wins} / ${s.losses}`],["Pendientes",s.pending],
+        {[["Acierto",rate(n?wins/n:null)],["Ganadas / perdidas",`${s.wins} / ${s.losses}`],["Pendientes",s.pending],
           ["Operaciones",s.operations],["Abstenciones",s.abstained],["ROI sobre volumen",rate(s.roi)],
           ["Caída máxima",money(s.max_drawdown_cents)]].map(([label,value])=><div key={label}><dt className="text-slate-400">{label}</dt><dd className="mt-1 text-sm font-semibold">{value}</dd></div>)}
       </dl>
-      <EarlyPayoutSummary stats={s.early_payout}/>
     </div>
   </section>;
 }

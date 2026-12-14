@@ -9,7 +9,7 @@ from sqlalchemy import and_, or_, func, select, union
 from sqlalchemy.orm import Session, joinedload
 
 from backend.app.api.routes.strategy_consensus import router as strategy_consensus_router
-from backend.app.normalization.competitions import CONTINENTAL_CHAMPIONS, EXPERIMENTAL_CATALOG
+from backend.app.normalization.competitions import CONTINENTAL_CUPS, EXPERIMENTAL_CATALOG
 from backend.app.db.database import get_db
 from backend.app.db.models.core import Competition, Season
 from backend.app.db.models.features import TeamMatchFeatures
@@ -105,7 +105,7 @@ def round_accuracy(db: Session = Depends(get_db), all_rounds: bool = False):
     rounds = []
     stake_cents = 1_000
     leagues = db.query(Competition).filter(
-        Competition.code.in_(("laliga", "premier_league", "serie_a", "bundesliga", "ligue_1", *CONTINENTAL_CHAMPIONS, "liga_f"))
+        Competition.code.in_(("laliga", "premier_league", "serie_a", "bundesliga", "ligue_1", *CONTINENTAL_CUPS, "liga_f"))
     ).order_by(Competition.name).all()
     recorded_by_league = {}
     if all_rounds:
@@ -121,7 +121,7 @@ def round_accuracy(db: Session = Depends(get_db), all_rounds: bool = False):
             recorded_by_league.setdefault(competition_id, []).append(match_id)
     groups = []
     for league in leagues:
-        champions = league.code in CONTINENTAL_CHAMPIONS
+        champions = league.code in CONTINENTAL_CUPS
         round_key = Match.round_name if champions else Match.matchday
         eligible = db.query(Match.season_id, Match.matchday, Match.round_name, Match.kickoff_utc).filter(
             Match.competition_id == league.id, round_key.is_not(None),
@@ -277,11 +277,10 @@ def bot_bankroll_simulations():
 
 @router.get("/strategies")
 def strategies(
-    settlement_mode: Literal["auto", "early_payout"] = "auto",
     band: str = "principal", competition: str | None = None,
     scope: str = Query("primary", pattern="^(primary|experimental|all)$"),
     cohort: str = Query("all", pattern="^(all|baseline|prospective)$"),
-    period: str | None = Query(None, pattern="^(season|latest_round|round|weekend)$"),
+    period: str | None = Query(None, pattern="^(season|latest_round|round|weekend|last_7_days|last_30_days|all)$"),
     round_number: int | None = Query(None, ge=1, le=150),
     market: str | None = None, strategy: str | None = None,
     date_from: date | None = None, date_to: date | None = None,
@@ -317,13 +316,15 @@ def strategies(
                  "kickoff_until": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
                  if history_preview else None} if view else None
     if view == "ranking":
-        return strategy_report(db, scope=scope, competition=competition, cohort=cohort, period=period, round_number=round_number,
-                               date_from=date_from, date_to=date_to, dashboard=dashboard, settlement_mode=settlement_mode)
+        try:
+            return strategy_report(db, scope=scope, competition=competition, cohort=cohort, period=period, round_number=round_number,
+                                   date_from=date_from, date_to=date_to, dashboard=dashboard, capital_method=capital_method)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     selected = focus if view in ("results", "markets", "calibration", "export") else strategy
     report = strategy_report(db, band, competition, scope=scope, market=market, strategy=selected,
                              date_from=date_from, date_to=date_to, cohort=cohort, period=period, round_number=round_number,
-                             dashboard=dashboard, settlement_mode=settlement_mode if view else "traditional",
-                             capital_method=capital_method)
+                             dashboard=dashboard, capital_method=capital_method)
     if view == "export":
         from backend.app.services.strategy_dashboard import history_csv
 

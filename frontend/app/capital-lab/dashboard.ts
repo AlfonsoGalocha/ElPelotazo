@@ -1,4 +1,4 @@
-import type {EarlyPayoutStats, SettlementDetails} from "@/components/LabSettlement";
+import type {SettlementDetails} from "@/components/LabSettlement";
 // Vocabulario propio del Laboratorio de Capital -- no se comparte con
 // frontend/app/opportunity-performance/strategies/dashboard.ts porque los
 // parámetros de consulta difieren (método, capital inicial, modo de banca,
@@ -18,6 +18,7 @@ export const STRATEGY_SHORT = ["Original", "Corregida", "80/20", "65/35", "50/50
 
 export const METHOD_LABELS: Record<string, string> = {
   fijo_10: "Importe fijo (10 €)", pct_baja_1: "% capital — baja (1 %)", pct_media_2: "% capital — media (2 %)",
+  seis_por_ciento: "6 % · presupuesto diario",
   pct_alta_5: "% capital — alta (5 %, estrés)", reinversion_estandar: "Reinversión de beneficios",
   reserva_50: "Capital protegido (reserva 50 %)", kelly_prudente: "Kelly fraccionado — prudente",
   kelly_moderado: "Kelly fraccionado — moderado",
@@ -27,6 +28,7 @@ export const METHOD_LABELS: Record<string, string> = {
 };
 export const METHOD_FAMILY: Record<string, string> = {
   fijo_10: "fixed", pct_baja_1: "percent", pct_media_2: "percent", pct_alta_5: "percent",
+  seis_por_ciento: "six_percent",
   reinversion_estandar: "reinvestment", reserva_50: "reserve", kelly_prudente: "kelly", kelly_moderado: "kelly",
   optima_retrospectiva: "optimal_fraction",
   cai_prudente: "cai", cai_equilibrada: "cai", cai_intensiva: "cai",
@@ -60,14 +62,12 @@ export type CapitalSummary = {
   initial_capital_cents: number; final_capital_cents: number; available_cents: number; committed_cents: number;
   protected_reserve_cents: number; net_profit_cents: number; growth_pct: number | null; roi: number | null;
   volume_cents: number; operations: number; wins: number; losses: number; pending: number; abstained: number;
-  early_payout?: EarlyPayoutStats; sports_wins?: number; sports_losses?: number;
   max_drawdown_cents: number; max_drawdown_pct: number; sample_size: number;
 };
-export function sportsAccuracy(summary?: CapitalSummary) {
+export function capitalAccuracy(summary?: CapitalSummary) {
   if (!summary) return null;
-  const wins = summary.sports_wins ?? summary.wins;
-  const settled = wins + (summary.sports_losses ?? summary.losses);
-  return settled ? wins / settled : null;
+  const settled = summary.wins + summary.losses;
+  return settled ? summary.wins / settled : null;
 }
 
 export type CapitalTicket = SettlementDetails & {
@@ -163,7 +163,7 @@ export function reportQuery(search: Search, view: View | "export") {
     strategy: search.strategy, method: search.method, band: search.band, market_scope: search.market_scope,
     bankroll_mode: search.bankroll_mode, mode: search.mode,
     initial_capital_cents: Number.isFinite(eur) && eur > 0 ? String(Math.round(eur * 100)) : undefined,
-    scope: search.scope, settlement_mode: search.settlement_mode === "early_payout" ? "early_payout" : undefined, competition: search.competition,
+    scope: search.scope, competition: search.competition,
     period: search.period === "date" ? "custom" : search.period === "all" ? undefined : search.period, round_number: search.round_number, cohort: search.cohort,
     date_from: search.date_from, date_to: search.period === "date" ? search.date_from : search.date_to, compare_by: search.compare_by,
     history_search: search.history_search, history_status: search.history_status,

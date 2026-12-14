@@ -2,7 +2,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from backend.app.db.models.core import ProviderResponse
-from backend.app.normalization.competitions import EXPERIMENTAL_COMPETITIONS, PRIMARY_COMPETITIONS
+from backend.app.normalization.competitions import PRIMARY_COMPETITIONS
 from backend.app.services import capital_lab, lab_settlement, strategy_shadow
 
 
@@ -16,21 +16,25 @@ def fixture(score, goals, status="FT"):
     }
 
 
-def test_comeback_is_economic_only_and_replays_at_standard_clock():
+def test_two_goal_lead_always_counts_as_a_win_but_keeps_traditional_detail():
+    """Pedido explicito del usuario: la ventaja de 2 goles es SIEMPRE acierto
+    -- nunca una vista alternativa/"early payout" seleccionable -- en
+    `economics()` (accuracy/wins) y en el replay de Capital Lab (`status`).
+    `traditional_outcome` sigue disponible como detalle informativo por
+    ticket, nunca como una segunda nocion de resultado."""
     payload = fixture((2, 2), [(10, 1, "Normal Goal"), (16, 1, "Penalty"),
                                 (58, 2, "Normal Goal"), (74, 2, "Normal Goal")])
     leads = lab_settlement.goal_leads(payload, (2, 2))
-    home = lab_settlement.settlement_details("home_win", "lost", leads, (2, 2), True)
-    away = lab_settlement.settlement_details("away_win", "lost", leads, (2, 2), True)
+    home = lab_settlement.settlement_details("home_win", "lost", leads, (2, 2))
+    away = lab_settlement.settlement_details("away_win", "lost", leads, (2, 2))
     assert home["early_payout_evidence"] == "hypothetical"
     assert away["early_payout_evidence"] == "not_triggered"
-    assert lab_settlement.settlement_details("draw", "won", leads, (2, 2), True) == {}
+    assert lab_settlement.settlement_details("draw", "won", leads, (2, 2)) == {}
     pick = {"market": "home_win", "probability": .65, "price": 1.5, "outcome": "lost",
             "ev": -.025, "kickoff": "2026-12-01T14:00:00Z", **home}
     stats = strategy_shadow.economics([pick])
-    assert stats["accuracy"] == 0
-    assert stats["economic_wins"] == 1
-    assert stats["early_payout"]["extra_profit_cents"] == 1500
+    assert stats["accuracy"] == 1
+    assert stats["wins"] == 1 and stats["losses"] == 0
     row = {"match_id": 1, "match": "Local – Visitante", "league": PRIMARY_COMPETITIONS[0],
            "capture": "2026-12-01T13:00:00Z", "kickoff": pick["kickoff"]}
     selected = [(row, pick)]
@@ -42,7 +46,6 @@ def test_comeback_is_economic_only_and_replays_at_standard_clock():
     assert ticket["settled_at"] == "2026-12-01T16:08:00Z"
     assert ticket["traditional_outcome"] == "lost"
     assert ticket["status"] == "won"
-    assert replay.summary()["sports_wins"] == 0
 
 
 def test_incomplete_ambiguous_and_extra_time_events_do_not_create_payments():
@@ -51,16 +54,7 @@ def test_incomplete_ambiguous_and_extra_time_events_do_not_create_payments():
     assert lab_settlement.goal_leads(tied_clock, (2, 1)) == set()
     extra_time = fixture((0, 0), [(102, 2, "Normal Goal"), (116, 2, "Penalty")], status="AET")
     assert lab_settlement.goal_leads(extra_time, (0, 0)) == set()
-    assert lab_settlement.settlement_details("home_win", "lost", None, (2, 2), True)["economic_outcome"] == "lost"
-
-
-def test_modes_follow_existing_competition_groups():
-    main, experimental = PRIMARY_COMPETITIONS[0], EXPERIMENTAL_COMPETITIONS[0]
-    assert lab_settlement.uses_early_payout(main, "auto")
-    assert not lab_settlement.uses_early_payout(main, "traditional")
-    assert not lab_settlement.uses_early_payout(experimental, "auto")
-    assert lab_settlement.uses_early_payout(experimental, "early_payout")
-    assert lab_settlement.scoped_mode("early_payout", "all", None) == "auto"
+    assert lab_settlement.settlement_details("home_win", "lost", None, (2, 2))["economic_outcome"] == "lost"
 
 
 def test_verified_archived_offer_uses_receipt_clock_only_for_exact_quote(db_session):
@@ -77,7 +71,7 @@ def test_verified_archived_offer_uses_receipt_clock_only_for_exact_quote(db_sess
     offers = lab_settlement.archived_promotions(db_session, [(capture, match)])
     promotion, = offers.values()
     assert list(offers)[0][:3] == (12, "away_win", "bookmaker")
-    settled = lab_settlement.settlement_details("away_win", "lost", {-1}, (2, 2), True, promotion)
+    settled = lab_settlement.settlement_details("away_win", "lost", {-1}, (2, 2), promotion)
     assert settled["early_payout_evidence"] == "verified"
     row = {"match_id": 12, "kickoff": "2026-12-01T14:00:00Z"}
     timing = capital_lab._observed_history_times(

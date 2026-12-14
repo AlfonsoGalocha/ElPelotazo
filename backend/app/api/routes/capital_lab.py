@@ -6,7 +6,7 @@ errores -- nunca reinterpreta las 8 estrategias ni las 6 bandas."""
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -23,9 +23,21 @@ def custom_methods(db: Session = Depends(get_db)):
     return capital_custom_methods(db)
 
 
+@router.get("/ranking/leaders")
+def ranking_leaders(
+    background: BackgroundTasks,
+    period: Literal["weekend", "last_7_days", "all"] = "weekend",
+    scope: Literal["primary", "experimental", "all"] = "all",
+    competition: str | None = Query(None, max_length=64),
+    refresh: int = Query(0, ge=0),
+):
+    from backend.app.services.capital_leader_cache import leaders
+
+    return leaders(background, period=period, scope=scope, competition=competition, refresh=refresh)
+
+
 @router.get("/ranking")
 def rank_combinations(
-    settlement_mode: Literal["auto", "early_payout"] = "auto",
     period: Literal["all", "date", "weekend", "latest_round", "round", "last_7_days", "last_30_days", "season", "custom"] = "weekend",
     date_from: date | None = None,
     round_number: int | None = Query(None, ge=1, le=150),
@@ -36,12 +48,33 @@ def rank_combinations(
     mode: Literal["independent", "accumulated"] = "independent",
     initial_capital_cents: int = Query(30_000, ge=100, le=100_000_000),
     weights: str | None = Query(None, max_length=40),
-    category: Literal["general", "growth", "protection", "efficiency", "consistency", "robustness", "pareto"] = "general",
+    category: Literal["general", "growth", "protection", "efficiency", "consistency", "robustness", "pareto",
+                      "profit", "roi", "accuracy", "streak", "drawdown"] = "general",
     family: str | None = Query(None, max_length=32),
     grouped: bool = True,
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=50),
     detail: str | None = Query(None, max_length=140),
+    # Minimo de liquidadas (seccion 6 del rediseno de "Mejores estrategias"):
+    # recorta la tabla mostrada, nunca se relaja solo para rellenarla. Por
+    # defecto 0 (sin filtrar) para no cambiar el comportamiento ya existente
+    # de quien llama a esta ruta sin pasarlo (Capital Lab); la pestaña
+    # "Mejores estrategias" pasa 10 explicitamente.
+    min_settled: int = Query(0, ge=0, le=1000),
+    # Filtros de estrategia/banda (seccion 6): recortan la tabla ya calculada,
+    # nunca restringen lo que `ranking()` evalua.
+    strategy: str | None = Query(None, pattern="^(" + "|".join(WEIGHTS) + ")$"),
+    band_filter: str | None = Query(None, alias="only_band"),
+    compact: bool = False,
+    column_sort: Literal["strategy", "scope", "band", "market", "method", "wins", "losses", "funded", "settled",
+                         "risk", "drawdown", "profit", "roi", "accuracy", "streak"] | None = None,
+    direction: Literal["asc", "desc"] = "desc",
+    refresh: int = Query(0, ge=0),
+    method: str | None = Query(None, max_length=128),
+    only_market: Literal["all", "no_corners", "corners_only"] | None = None,
+    positive: bool = False,
+    drawdown: float | None = Query(None, ge=0, le=1),
+
     db: Session = Depends(get_db),
 ):
     from backend.app.services.capital_ranking import ranking, weights_from_query
@@ -50,14 +83,15 @@ def rank_combinations(
         return ranking(db, period=period, lower=date_from, upper=date_to, scope=scope, competition=competition,
                        market_scope=market_scope, accumulated=mode == "accumulated", capital=initial_capital_cents,
                        weights=weights_from_query(weights), category=category, family=family, grouped=grouped,
-                       page=page, size=size, detail=detail, round_number=round_number, settlement_mode=settlement_mode)
+                       page=page, size=size, detail=detail, round_number=round_number, min_settled=min_settled,
+                       only_strategy=strategy, only_band=band_filter, compact=compact, method=method,
+                       only_market=only_market, positive=positive, drawdown=drawdown, refresh=refresh, column_sort=column_sort, direction=direction)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/report")
 def report(
-    settlement_mode: Literal["auto", "early_payout"] = "auto",
     strategy: str = Query("original", pattern="^(" + "|".join(WEIGHTS) + ")$"),
     method: str = "fijo_10",
     band: str = "principal",
@@ -109,7 +143,6 @@ def report(
             history_status=history_status, history_sort=history_sort, history_direction=history_direction,
             history_page=history_page, history_size=history_size, history_batch=history_batch, compact=compact,
             include_curves=include_curves and view == "comparison" and compare_by == "strategy", part=part,
-            settlement_mode=settlement_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -30,7 +30,7 @@ import re
 
 from backend.app.ingestion.api_football.client import LEAGUE_IDS, ApiFootballClient
 from backend.app.ingestion.base import DataProvider, RawMatchRecord
-from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS, CONTINENTAL_CHAMPIONS, EXPERIMENTAL_CATALOG, EXPERIMENTAL_CONTINENTAL, V3_EXPERIMENTAL_COMPETITIONS, LIGA_F, competition_team_name
+from backend.app.normalization.competitions import API_CANDIDATE_COMPETITIONS, CONTINENTAL_CUPS, EXPERIMENTAL_CATALOG, V3_EXPERIMENTAL_COMPETITIONS, LIGA_F, competition_team_name
 from backend.app.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -131,7 +131,7 @@ class ApiFootballMatchProvider(ApiFootballClient, DataProvider):
             et_away = extra_time_score.get("away") if status_short in ("AET", "PEN") else None
             round_name = (payload.get("league", {}) or {}).get("round", "")
             matchday = parse_matchday(round_name)
-            champions = competition_code in (*CONTINENTAL_CHAMPIONS, *EXPERIMENTAL_CONTINENTAL)
+            champions = competition_code in CONTINENTAL_CUPS
             if champions:
                 if not re.match(r"^(League Stage|League Phase|Group Stage|Group [A-Z]) - \d+$", round_name or "", re.I):
                     matchday = None

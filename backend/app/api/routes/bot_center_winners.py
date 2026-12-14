@@ -1,4 +1,5 @@
 """Descriptive Bot Center rankings. The route only reads scheduler outputs."""
+from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,6 +14,8 @@ router = APIRouter(prefix="/bot-center", tags=["bot-center"])
 @router.get("/winners")
 def report(
     period: Literal["weekend", "week", "last_week", "historical"] | None = None,
+    week_start: date | None = None,
+    weekend_start: date | None = None,
     source: Literal["observed", "replay"] = "observed",
     sort: Literal["general", "profit", "efficiency", "defensive", "risk", "strategy"] = "general",
     strategy: str | None = None,
@@ -30,6 +33,10 @@ def report(
         raise HTTPException(422, "Filtro desconocido")
     if source == "replay" and period not in (None, "historical"):
         raise HTTPException(422, "La reconstrucción se presenta en el histórico")
+    today = datetime.now(winners.metrics.MADRID).date()
+    for start, weekday in ((week_start, 0), (weekend_start, 4)):
+        if start is not None and (start.weekday() != weekday or start > today or start.year < 1900):
+            raise HTTPException(422, "Selecciona un lunes para la semana o un viernes para el fin de semana")
     custom = None
     if weights is not None:
         try:
@@ -41,4 +48,5 @@ def report(
         custom = dict(zip(winners.COMPONENTS, values))
     return winners.report(db, period=period, mode=sort, strategy=strategy, category=category, page=page,
                           size=size, group=group, weights=custom, source=source, no_corners=no_corners,
-                          min_settlements=min_settlements, insufficient_page=insufficient_page)
+                          min_settlements=min_settlements, insufficient_page=insufficient_page,
+                          week_start=week_start, weekend_start=weekend_start)

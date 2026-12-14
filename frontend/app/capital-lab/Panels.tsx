@@ -12,8 +12,8 @@ import {
  * Solo funciona cuando la clave coincide con una de las 8 estrategias
  * (comparación "por estrategia"); al comparar por método se usa `ComparisonTable` abajo. */
 export function toShadowEconomics(summary: CapitalSummary, curve: EquityPoint[]): ShadowEconomics {
-  const wins = summary.sports_wins ?? summary.wins;
-  const losses = summary.sports_losses ?? summary.losses;
+  const wins = summary.wins;
+  const losses = summary.losses;
   const settled = wins + losses;
   return {
     selections: summary.operations, settled, wins, losses, void: 0,
