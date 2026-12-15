@@ -321,7 +321,7 @@ const periods = {season: "Toda la temporada", weekend: "Último fin de semana", 
   last_30_days: "Último mes", all: "Histórico", round: "Jornada por número", custom: "Fechas personalizadas"};
 const tableColumns = [
   ["#", ""], ["Estrategia", "strategy"], ["Ligas", "scope"], ["Cuota", "band"], ["Mercados", "market"],
-  ["Método de capital", "method"], ["Operaciones totales", "settled"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
+  ["Método de capital", "method"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
   ["Beneficio", "profit"], ["ROI", "roi"], ["Caída máx.", "drawdown"], ["Equilibrio", "equilibrium"],
   ["Curva de capital", "curve"], ["Riesgo", "risk"], ["Recuperación", "recovery"],
   ["Evidencia", "funded"], ["Semanas positivas", "consistency"], ["Exposición", "exposure"],
@@ -357,7 +357,6 @@ function MobileRankingCard({row, rank, href, actions}: {
       <div><dt>Acierto</dt><dd>{rate(predictive?.accuracy)}</dd></div>
       <div><dt><abbr title="Aciertos y fallos">A/F</abbr></dt><dd>{predictive ? <><span className="text-emerald-300">{predictive.wins}</span>
         {" / "}<span className="text-red-300">{predictive.losses}</span></> : "—"}</dd></div>
-      <div><dt>Operaciones totales</dt><dd>{predictive?.settled ?? "—"}</dd></div>
       <div><dt>Caída máxima</dt><dd className={riskTone}>{rate(metrics.max_drawdown_pct)}</dd></div>
       <div><dt>Equilibrio</dt><dd>{decimal(historical?.score)}</dd></div>
     </dl>
@@ -503,10 +502,6 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
       </header>
       <div className="best-rank-tools">
         <button type="button" className="best-action" onClick={resetColumns}>Restablecer filtros de columna</button>
-        <details><summary>Qué significan Equilibrio y Operaciones totales</summary>
-          <p><strong>Equilibrio</strong> puntúa de 0 a 100 la rentabilidad ajustada al riesgo, consistencia, eficiencia, robustez, predicción y exposición. Es una evaluación histórica provisional.</p>
-          <p><strong>Operaciones totales</strong> cuenta todas las selecciones liquidadas de la estrategia, incluidas las que quedaron a 0 €.</p>
-        </details>
       </div>
       <details className="best-column-chooser">
         <summary>Columnas avanzadas</summary>
@@ -576,7 +571,6 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
                 <td><span className="best-tag best-league">{leagueLabels[row.scope]}</span></td>
                 <td>{bandLabel(row.band).replace("Principal · ", "")}</td><td>{MARKET_SCOPE_LABELS[row.market_scope]}</td>
                 <td>{name(row)}</td>
-                <td>{row.predictive?.settled ?? "—"}</td>
                 <td>{rate(row.predictive?.accuracy)}</td>
                 <td className="text-emerald-300">{row.predictive?.wins ?? "—"}</td>
                 <td className="text-red-300">{row.predictive?.losses ?? "—"}</td>

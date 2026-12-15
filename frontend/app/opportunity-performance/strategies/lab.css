@@ -272,10 +272,7 @@ body:has(.lab-shell) aside a[aria-current="page"] svg {color:#eddcff}
   .best-mobile-details .best-actions { flex-wrap: wrap; }
   .best-mobile-details .best-actions button { min-height: 44px; }
 }
-.best-rank-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: .45rem .8rem; padding: 8px 14px; font-size: .78rem; }
-.best-rank-tools summary { color: #dec2ff; cursor: pointer; }
-.best-rank-tools p { max-width: 62ch; margin-top: .35rem; color: #cbbfda; overflow-wrap: anywhere; }
+.best-rank-tools { padding: 8px 14px; font-size: .78rem; }
 @media (max-width: 1023px) {
-  .best-rank-tools :is(button,summary) { min-height: 44px; }
-  .best-rank-tools summary { padding-block: .6rem; }
+  .best-rank-tools button { min-height: 44px; }
 }
