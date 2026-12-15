@@ -331,6 +331,49 @@ const advancedColumns = ["equilibrium", "recovery", "settled", "consistency", "e
 const nonSortable = ["", "curve", "actions"];
 type HeaderFilter = "strategy" | "scope" | "band" | "market" | "method";
 
+function MobileRankingCard({row, rank, href, actions}: {
+  row: Row; rank: number; href: string; actions: React.ReactNode;
+}) {
+  const {metrics, predictive, historical} = row;
+  const netTone = metrics.net_profit_cents > 0 ? "text-emerald-300" : metrics.net_profit_cents < 0 ? "text-red-300" : "";
+  const roiTone = metrics.roi == null || metrics.roi === 0 ? "" : metrics.roi > 0 ? "text-emerald-300" : "text-red-300";
+  const riskTone = metrics.max_drawdown_pct >= .25 ? "text-red-300" : "";
+  return <li className="best-mobile-card">
+    <div className="best-mobile-card-head">
+      <span className={`best-position best-position-${rank}`} aria-label={`Puesto ${rank}`}>{rank}</span>
+      <div>
+        <Link prefetch={false} href={href}>{strategyName(row)}</Link>
+        <p>{name(row)}</p>
+      </div>
+    </div>
+    <dl className="best-mobile-meta">
+      <div><dt>Competiciones</dt><dd>{leagueLabels[row.scope]}</dd></div>
+      <div><dt>Mercados</dt><dd>{MARKET_SCOPE_LABELS[row.market_scope]}</dd></div>
+      <div><dt>Rango de cuotas</dt><dd>{bandLabel(row.band).replace("Principal · ", "")}</dd></div>
+    </dl>
+    <dl className="best-mobile-metrics">
+      <div><dt>Beneficio</dt><dd className={netTone}>{money(metrics.net_profit_cents)}</dd></div>
+      <div><dt>ROI</dt><dd className={roiTone}>{rate(metrics.roi)}</dd></div>
+      <div><dt>Acierto</dt><dd>{rate(predictive?.accuracy)}</dd></div>
+      <div><dt><abbr title="Aciertos y fallos">A/F</abbr></dt><dd>{predictive ? <><span className="text-emerald-300">{predictive.wins}</span>
+        {" / "}<span className="text-red-300">{predictive.losses}</span></> : "—"}</dd></div>
+      <div><dt>Equilibrio</dt><dd>{decimal(historical?.score)}</dd></div>
+      <div><dt>Caída máxima</dt><dd className={riskTone}>{rate(metrics.max_drawdown_pct)}</dd></div>
+    </dl>
+    <details className="best-mobile-details">
+      <summary>Más datos</summary>
+      <dl className="best-mobile-meta">
+        <div><dt>Financiadas / liquidadas</dt><dd>{row.confidence.sample} / {predictive?.settled ?? row.confidence.sample}</dd></div>
+        <div><dt>Evidencia</dt><dd>{evidence(row.confidence.sample)}</dd></div>
+        <div><dt>Factor de recuperación</dt><dd>{decimal(historical?.recovery_factor)}</dd></div>
+        <div><dt>Exposición máxima</dt><dd>{availableRate(historical?.peak_exposure_pct ?? metrics.peak_exposure_pct)}</dd></div>
+      </dl>
+      <MiniCurve row={row}/>
+      {actions}
+    </details>
+  </li>;
+}
+
 function RankingTable({search, period, methods, refresh, onLoaded}: {
   search: Search; period: string; methods: string[]; refresh: number; onLoaded: (stamp?: string) => void;
 }) {
@@ -389,8 +432,18 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
     SORT_OPTIONS[evaluation === "predictive" ? "predictive" : filters.category];
   const isVisible = (key: string) => !advancedColumns.includes(key) || visibleAdvanced.includes(key);
   const activeColumns = tableColumns.filter(([, key]) => isVisible(key));
-  const primaryColumns = ["", "strategy", "accuracy", "profit", "actions"].map(key =>
-    activeColumns.findIndex(([, name]) => name === key)).join(",");
+  const resetColumns = () => {
+    const cleared = {strategy: "", band: "", scope: defaults.scope, market: "", method: ""};
+    setFilters({...filters, ...cleared}); setDraft({...draft, ...cleared});
+    setColumnSort(null); setPage(1); setDetailId(null); setComparison([]);
+  };
+  const rowActions = (row: Row) => <div className="best-actions">
+    <button className="best-action" type="button" aria-pressed={comparison.some(item => item.id === row.id)}
+      onClick={() => setComparison(rows => rows.some(item => item.id === row.id)
+        ? rows.filter(item => item.id !== row.id) : [...rows.slice(-1), row])}>Comparar</button>
+    <button className="best-detail" type="button" aria-label="Ver detalle" title="Ver detalle"
+      onClick={() => setDetailId(row.id)}>⋯</button>
+  </div>;
   return <>
     <form className="best-filters" onSubmit={event => {
       event.preventDefault(); setFilters(draft); setColumnSort(null); setPage(1); setDetailId(null); setComparison([]);
@@ -447,6 +500,13 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
           {PAGE_SIZES.map(n => <option key={n}>{n}</option>)}
         </select></label>
       </header>
+      <div className="best-rank-tools">
+        <button type="button" className="best-action" onClick={resetColumns}>Restablecer filtros de columna</button>
+        <details><summary>Qué significan Equilibrio y Ops. fin.</summary>
+          <p><strong>Equilibrio</strong> puntúa de 0 a 100 la rentabilidad ajustada al riesgo, consistencia, eficiencia, robustez, predicción y exposición. Es una evaluación histórica provisional.</p>
+          <p><strong>Ops. fin.</strong> muestra las operaciones liquidadas con importe del método sobre el total de selecciones liquidadas de la estrategia. Un 44/46 significa que dos selecciones quedaron sin importe.</p>
+        </details>
+      </div>
       <details className="best-column-chooser">
         <summary>Columnas avanzadas</summary>
         <div>{tableColumns.filter(([, key]) => advancedColumns.includes(key)).map(([label, key]) =>
@@ -459,12 +519,34 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
       {error && <p role="alert" className="best-status">{error}</p>}
       {result && !result.refreshing && result.rows.length === 0 && <p className="best-status">Sin combinaciones para los filtros seleccionados.</p>}
       {!!result?.rows.length && <>
-        <div className="capital-table-scroll">
-          <ResponsiveTable mode="cards" primary={primaryColumns} className="capital-data-table">
+        <div className="best-mobile-rank">
+          <div className="best-mobile-sort">
+            <label>Ordenar por <select value={effectiveSort.key} onChange={event => {
+              const key = event.target.value;
+              setColumnSort({key, direction: criterionDirections[key] ?? "desc"}); setPage(1);
+            }}>
+              {activeColumns.filter(([, key]) => !nonSortable.includes(key)).map(([label, key]) =>
+                <option key={key} value={key}>{label}</option>)}
+              {!activeColumns.some(([, key]) => key === effectiveSort.key) &&
+                <option value={effectiveSort.key}>{sortLabel}</option>}
+            </select></label>
+            <button type="button" className="best-action" aria-label={effectiveSort.direction === "asc" ? "Cambiar a orden descendente" : "Cambiar a orden ascendente"}
+              onClick={() => {
+                setColumnSort({key: effectiveSort.key, direction: effectiveSort.direction === "asc" ? "desc" : "asc"}); setPage(1);
+              }}>{effectiveSort.direction === "asc" ? "↑" : "↓"}</button>
+          </div>
+          <ol className="best-mobile-cards" aria-label="Combinaciones clasificadas">
+            {result.rows.map((row, i) => <MobileRankingCard key={row.id}
+              row={row} rank={(result.page - 1) * size + i + 1} href={strategyResultsUrl(row, base)}
+              actions={rowActions(row)}/>)}
+          </ol>
+        </div>
+        <div className="capital-table-scroll best-desktop-rank">
+          <ResponsiveTable className="capital-data-table">
             <thead><tr>{activeColumns.map(([label, key]) => {
               const headerFilter = Object.hasOwn(headerFilters, key) ? key as HeaderFilter : undefined;
               const selected = effectiveSort.key === key;
-              return <th key={label} aria-sort={selected ? (effectiveSort.direction === "asc" ? "ascending" : "descending") : undefined}>
+              return <th key={label} data-mobile-header={label} aria-sort={selected ? (effectiveSort.direction === "asc" ? "ascending" : "descending") : undefined}>
                 {!nonSortable.includes(key) ? <button type="button" className="best-column-sort" onClick={() => {
                   const direction = selected ? (effectiveSort.direction === "asc" ? "desc" : "asc")
                     : headerFilter || criterionDirections[key] === "asc" || key === "risk" ? "asc" : "desc";
@@ -507,13 +589,7 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
                 {isVisible("consistency") && <td>{availableRate(row.historical?.positive_weeks)}</td>}
                 {isVisible("exposure") && <td>{availableRate(row.historical?.peak_exposure_pct)}</td>}
                 {isVisible("large_loss") && <td>{availableRate(row.historical?.large_loss_risk)}</td>}
-                <td><div className="best-actions">
-                  <button className="best-action" type="button" aria-pressed={comparison.some(item => item.id === row.id)}
-                    onClick={() => setComparison(rows => rows.some(item => item.id === row.id)
-                      ? rows.filter(item => item.id !== row.id) : [...rows.slice(-1), row])}>Comparar</button>
-                  <button className="best-detail" type="button" aria-label="Ver detalle" title="Ver detalle"
-                    onClick={() => setDetailId(row.id)}>⋯</button>
-                </div></td>
+                <td>{rowActions(row)}</td>
               </ResponsiveRow>;
             })}</tbody>
           </ResponsiveTable>

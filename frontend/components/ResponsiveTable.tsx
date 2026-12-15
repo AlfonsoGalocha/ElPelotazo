@@ -9,6 +9,13 @@ type TableProps = ComponentPropsWithoutRef<"table"> & {
   scrollLabel?: string;
 };
 
+function mobileHeaderLabel(header: HTMLTableCellElement) {
+  if (header.dataset.mobileHeader !== undefined) return header.dataset.mobileHeader;
+  const label = header.cloneNode(true) as HTMLTableCellElement;
+  label.querySelectorAll("select, option, input, textarea, [aria-hidden='true']").forEach(node => node.remove());
+  return label.textContent?.replace(/\s+/g, " ").trim() ?? "";
+}
+
 export function ResponsiveTable({
   mode = "scroll", primary = "0,1,2", scrollLabel = "Tabla de datos", children, ...tableProps
 }: TableProps) {
@@ -29,12 +36,12 @@ export function ResponsiveTable({
     function update() {
       if (!viewport || !element || !mobile.matches) return;
       if (mode === "cards") {
-        const headers = Array.from(element.tHead?.rows[0]?.cells ?? []);
+        const headers = Array.from(element.tHead?.rows[0]?.cells ?? [], mobileHeaderLabel);
         for (const body of element.tBodies) {
           for (const row of body.rows) {
             for (const [index, cell] of Array.from(row.cells).entries()) {
               if (cell.classList.contains("responsive-row-toggle")) continue;
-              cell.dataset.mobileLabel = cell.dataset.label || headers[index]?.textContent?.trim() || "";
+              cell.dataset.mobileLabel = cell.dataset.label ?? headers[index] ?? "";
               cell.toggleAttribute("data-mobile-priority", priorities.includes(index));
             }
           }

@@ -246,3 +246,36 @@ body:has(.lab-shell) aside a[aria-current="page"] svg {color:#eddcff}
   .best-heading p, .best-update > svg, .best-update > span { display: none; }
   .best-update { margin-left: auto; padding: 0; border: 0; background: transparent; }
 }
+
+.best-mobile-rank { display: none; }
+@media (max-width: 1023px) {
+  .best-desktop-rank { display: none; }
+  .best-mobile-rank { display: grid; gap: .55rem; min-width: 0; padding: 0 .65rem .65rem; }
+  .best-mobile-sort { display: flex; align-items: end; gap: .45rem; }
+  .best-mobile-sort label { display: grid; gap: .2rem; flex: 1; min-width: 0; font-size: .75rem; }
+  .best-mobile-sort button { border-radius: .5rem; min-width: 44px; }
+  .best-mobile-sort :is(select,button) { min-height: 44px; }
+  .best-mobile-cards { display: grid; gap: .55rem; }
+  .best-mobile-card { display: grid; gap: .55rem; min-width: 0; padding: .65rem .75rem;
+    border: 1px solid #443853; border-radius: .65rem; background: #17192c; }
+  .best-mobile-card-head { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: .55rem; }
+  .best-mobile-card-head a { font-weight: 750; color: #f3e7ff; text-decoration: underline; text-underline-offset: .15em; }
+  .best-mobile-card-head p { color: #cbbfda; font-size: .78rem; }
+  .best-mobile-meta, .best-mobile-metrics { display: grid; gap: .4rem .55rem; }
+  .best-mobile-meta { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .best-mobile-metrics { grid-template-columns: repeat(3, minmax(0,1fr)); padding-block: .45rem; border-block: 1px solid #39334e; }
+  .best-mobile-card :is(dt,dd,p,a) { min-width: 0; overflow-wrap: anywhere; }
+  .best-mobile-card dt { color: #cbbfda; font-size: .72rem; }
+  .best-mobile-card dd { margin: 0; font-size: .83rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .best-mobile-details summary { display: list-item; min-height: 44px; padding-block: .65rem; color: #ddc4ff; font-size: .8rem; cursor: pointer; }
+  .best-mobile-details[open] > :is(dl,svg) { margin-bottom: .65rem; }
+  .best-mobile-details .best-actions { flex-wrap: wrap; }
+  .best-mobile-details .best-actions button { min-height: 44px; }
+}
+.best-rank-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: .45rem .8rem; padding: 8px 14px; font-size: .78rem; }
+.best-rank-tools summary { color: #dec2ff; cursor: pointer; }
+.best-rank-tools p { max-width: 62ch; margin-top: .35rem; color: #cbbfda; overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
+  .best-rank-tools :is(button,summary) { min-height: 44px; }
+  .best-rank-tools summary { padding-block: .6rem; }
+}
