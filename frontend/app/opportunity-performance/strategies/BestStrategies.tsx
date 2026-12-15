@@ -321,13 +321,13 @@ const periods = {season: "Toda la temporada", weekend: "Último fin de semana", 
   last_30_days: "Último mes", all: "Histórico", round: "Jornada por número", custom: "Fechas personalizadas"};
 const tableColumns = [
   ["#", ""], ["Estrategia", "strategy"], ["Ligas", "scope"], ["Cuota", "band"], ["Mercados", "market"],
-  ["Método de capital", "method"], ["Equilibrio", "equilibrium"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
-  ["Beneficio", "profit"], ["ROI", "roi"], ["Caída máx.", "drawdown"], ["Ops. fin.", "funded"],
+  ["Método de capital", "method"], ["Operaciones totales", "settled"], ["Acierto", "accuracy"], ["Aciertos", "wins"], ["Fallos", "losses"],
+  ["Beneficio", "profit"], ["ROI", "roi"], ["Caída máx.", "drawdown"], ["Equilibrio", "equilibrium"],
   ["Curva de capital", "curve"], ["Riesgo", "risk"], ["Recuperación", "recovery"],
-  ["Evidencia", "settled"], ["Semanas positivas", "consistency"], ["Exposición", "exposure"],
+  ["Evidencia", "funded"], ["Semanas positivas", "consistency"], ["Exposición", "exposure"],
   ["Riesgo de pérdida ≥10 %", "large_loss"], ["Acciones", "actions"],
 ];
-const advancedColumns = ["equilibrium", "recovery", "settled", "consistency", "exposure", "large_loss", "risk"];
+const advancedColumns = ["equilibrium", "recovery", "funded", "consistency", "exposure", "large_loss", "risk"];
 const nonSortable = ["", "curve", "actions"];
 type HeaderFilter = "strategy" | "scope" | "band" | "market" | "method";
 
@@ -357,13 +357,14 @@ function MobileRankingCard({row, rank, href, actions}: {
       <div><dt>Acierto</dt><dd>{rate(predictive?.accuracy)}</dd></div>
       <div><dt><abbr title="Aciertos y fallos">A/F</abbr></dt><dd>{predictive ? <><span className="text-emerald-300">{predictive.wins}</span>
         {" / "}<span className="text-red-300">{predictive.losses}</span></> : "—"}</dd></div>
-      <div><dt>Equilibrio</dt><dd>{decimal(historical?.score)}</dd></div>
+      <div><dt>Operaciones totales</dt><dd>{predictive?.settled ?? "—"}</dd></div>
       <div><dt>Caída máxima</dt><dd className={riskTone}>{rate(metrics.max_drawdown_pct)}</dd></div>
+      <div><dt>Equilibrio</dt><dd>{decimal(historical?.score)}</dd></div>
     </dl>
     <details className="best-mobile-details">
       <summary>Más datos</summary>
       <dl className="best-mobile-meta">
-        <div><dt>Financiadas / liquidadas</dt><dd>{row.confidence.sample} / {predictive?.settled ?? row.confidence.sample}</dd></div>
+        <div><dt>Financiadas / liquidadas</dt><dd>{row.confidence.sample} / {predictive?.settled ?? "—"}</dd></div>
         <div><dt>Evidencia</dt><dd>{evidence(row.confidence.sample)}</dd></div>
         <div><dt>Factor de recuperación</dt><dd>{decimal(historical?.recovery_factor)}</dd></div>
         <div><dt>Exposición máxima</dt><dd>{availableRate(historical?.peak_exposure_pct ?? metrics.peak_exposure_pct)}</dd></div>
@@ -502,9 +503,9 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
       </header>
       <div className="best-rank-tools">
         <button type="button" className="best-action" onClick={resetColumns}>Restablecer filtros de columna</button>
-        <details><summary>Qué significan Equilibrio y Ops. fin.</summary>
+        <details><summary>Qué significan Equilibrio y Operaciones totales</summary>
           <p><strong>Equilibrio</strong> puntúa de 0 a 100 la rentabilidad ajustada al riesgo, consistencia, eficiencia, robustez, predicción y exposición. Es una evaluación histórica provisional.</p>
-          <p><strong>Ops. fin.</strong> muestra las operaciones liquidadas con importe del método sobre el total de selecciones liquidadas de la estrategia. Un 44/46 significa que dos selecciones quedaron sin importe.</p>
+          <p><strong>Operaciones totales</strong> cuenta todas las selecciones liquidadas de la estrategia, incluidas las que quedaron a 0 €.</p>
         </details>
       </div>
       <details className="best-column-chooser">
@@ -575,17 +576,17 @@ function RankingTable({search, period, methods, refresh, onLoaded}: {
                 <td><span className="best-tag best-league">{leagueLabels[row.scope]}</span></td>
                 <td>{bandLabel(row.band).replace("Principal · ", "")}</td><td>{MARKET_SCOPE_LABELS[row.market_scope]}</td>
                 <td>{name(row)}</td>
-                {isVisible("equilibrium") && <td>{decimal(row.historical?.score)}</td>}
+                <td>{row.predictive?.settled ?? "—"}</td>
                 <td>{rate(row.predictive?.accuracy)}</td>
                 <td className="text-emerald-300">{row.predictive?.wins ?? "—"}</td>
                 <td className="text-red-300">{row.predictive?.losses ?? "—"}</td>
                 <td className={row.metrics.net_profit_cents >= 0 ? "text-emerald-300" : "text-red-300"}>{money(row.metrics.net_profit_cents)}</td>
                 <td>{rate(row.metrics.roi)}</td><td>{rate(dd)}</td>
-                <td>{row.confidence.sample} / {row.predictive?.settled ?? row.confidence.sample}</td>
+                {isVisible("equilibrium") && <td>{decimal(row.historical?.score)}</td>}
                 <td><MiniCurve row={row}/></td>
                 {isVisible("risk") && <td><span className={`best-risk best-risk-${risk.toLowerCase()}`}>{risk}</span></td>}
                 {isVisible("recovery") && <td>{decimal(row.historical?.recovery_factor)}</td>}
-                {isVisible("settled") && <td>{evidence(row.confidence.sample)}</td>}
+                {isVisible("funded") && <td>{evidence(row.confidence.sample)}</td>}
                 {isVisible("consistency") && <td>{availableRate(row.historical?.positive_weeks)}</td>}
                 {isVisible("exposure") && <td>{availableRate(row.historical?.peak_exposure_pct)}</td>}
                 {isVisible("large_loss") && <td>{availableRate(row.historical?.large_loss_risk)}</td>}
