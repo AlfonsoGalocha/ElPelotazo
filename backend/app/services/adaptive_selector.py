@@ -263,6 +263,8 @@ def scores(runs):
 def overlap(left, right):
     a, b = left["footprint"], right["footprint"]
     jaccard = len(a & b) / len(a | b)
+    if jaccard < .50 or jaccard >= .80:
+        return jaccard, None
     days = sorted(left["daily"].keys() | right["daily"].keys())
     aligned = ([sample["daily"].get(day, 0) for day in days] for sample in (left, right))
     try:
@@ -315,9 +317,9 @@ def historical_equilibrium(rows):
     return max(ranked, key=lambda row: row["historical"]["score"])["candidate"] if ranked else None
 
 
-def equilibrium_input(candidate, runs, cutoff):
+def equilibrium_input(candidate, runs, cutoff, *, minimum=10):
     history = [t for run in runs for t in run["history"]]
-    if len(history) < 10:
+    if len(history) < minimum:
         return None
     history.sort(key=lambda t: t["settled_at"])
     net = sum(t["profit_cents"] for t in history)
@@ -345,7 +347,7 @@ def equilibrium_input(candidate, runs, cutoff):
                     [item for run in runs for item in run["predictions"]]))
 
 
-def select(archive, kind, day, cutoff, first):
+def training(archive, kind, day, cutoff, first, *, partial=False):
     start, end = period(kind, day)
     if cutoff > start:
         raise ValueError("El corte de información es posterior al comienzo")
@@ -353,14 +355,19 @@ def select(archive, kind, day, cutoff, first):
     windows = [(a, b) for a, b in windows if b <= start]
     universe = list(archive.universe(cutoff))
     scored = []
-    reference = fixed_reference(archive, cutoff)
     for candidate in universe:
         created = rank._stamp(candidate["method"]["created_at"])
-        runs = [archive.run(candidate, a, b, cutoff) for a, b in windows if created < a]
+        runs = [archive.run(candidate, max(a, created + timedelta(microseconds=1)), b, cutoff)
+                for a, b in windows if created < (min(b, cutoff) if partial else a)]
         evidence = scores(runs)
         if evidence:
             scored.append({**evidence, "id": candidate["id"], "candidate": candidate, "runs": runs})
 
+    return start, end, windows, universe, scored
+
+def select(archive, kind, day, cutoff, first):
+    start, end, windows, universe, scored = training(archive, kind, day, cutoff, first)
+    reference = fixed_reference(archive, cutoff)
     scored.sort(key=lambda r: (r["score"], r["matches"], r["id"]), reverse=True)
     groups = []
     for row in scored:

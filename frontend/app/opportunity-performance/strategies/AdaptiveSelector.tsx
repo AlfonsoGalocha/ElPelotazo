@@ -22,7 +22,7 @@ type Outcome = {
 };
 const referenceNames = {
   selector: "Selector adaptativo", fixed: "Referencia fija", equilibrium: "Equilibrio histórico",
-  previous: "Mejor periodo anterior", same_picks_fixed: "Mismas selecciones · Fijo 10 €",
+  previous: "Rendimiento reciente", fixed_alternative: "Referencia fija alternativa", same_picks_fixed: "Mismas selecciones · Fijo 10 €",
 };
 type Reference = keyof typeof referenceNames;
 type Evidence = {
@@ -30,20 +30,27 @@ type Evidence = {
   profit_without_best_day_cents: number; profit_without_best_period_cents: number;
   dimensions: Record<string, number>;
 };
+const variants = {
+  restrictive: "A · V1 restrictivo", progressive: "B · Confianza progresiva", equilibrium: "C · Equilibrio histórico",
+  recent: "D · Rendimiento reciente", fixed: "E · Referencia fija", robust: "F · Consistencia y robustez",
+  adaptive: "G · Histórico y reciente",
+};
+type Variant = {candidate: Candidate | null; score: number | null; confidence: number | null; reason: string};
 type Choice = {
   kind: "week" | "weekend"; mode: "prospective" | "walk_forward"; day: string; start: string; end: string;
   cutoff: string; selected_at: string | null; reason: string; status: string; choice: Candidate | null;
   alternatives: (Evidence & {candidate: Candidate})[]; evidence: Evidence | null; version: string;
   groups?: number; universe_size?: number; scored?: number; sensitivity_top3?: number | null;
-  training_periods?: number; final: boolean;
-  evaluation: {comparison: Partial<Record<Reference, Outcome>>; ideal: {id: string; profit_cents: number; candidate?: Candidate} | null};
+  training_periods?: number; final: boolean; variants?: Record<string, Variant>;
+  evaluation: {comparison: Partial<Record<Reference, Outcome>>; variants?: Record<string, Outcome & {delta_fixed_cents: number | null}>; ideal: {id: string; profit_cents: number; candidate?: Candidate} | null};
 };
 type Summary = {
   periods: number; positive_periods: number;
   curves: Partial<Record<Reference, {at: string; equity_cents: number}[]>>;
   paired: Partial<Record<Reference, {periods: number; delta_cents: number; without_best_cents: number; interval_cents: number[] | null} | null>>;
 };
-type Report = {version: string; engine?: string; generated_at: string | null; entries: Choice[];
+type Preview = Pick<Choice, "kind" | "day" | "start" | "end" | "cutoff" | "choice" | "evidence" | "reason" | "variants">;
+type Report = {legacy?: Report; previews?: Preview[]; version: string; engine?: string; generated_at: string | null; entries: Choice[];
   summaries: Record<string, Summary>; first_capture?: string};
 const scopes: Record<string, string> = {all: "Todas las ligas", primary: "Principales", experimental: "Experimentales"};
 const markets: Record<string, string> = {all: "Todos los mercados", no_corners: "Sin córners", corners_only: "Solo córners"};
@@ -52,12 +59,12 @@ const signals: Record<string, string> = {
   recent: "Rendimiento reciente", robustness: "Robustez", efficiency: "Eficiencia del capital",
 };
 const statuses: Record<string, string> = {
-  selected: "Elección registrada", fixed_reference: "Referencia fija", missed: "Sin elección registrada",
+  experimental: "Elección experimental", selected: "Elección registrada", fixed_reference: "Referencia fija", missed: "Sin elección registrada",
   insufficient: "Evidencia insuficiente",
 };
 const dateOptions = {day: "numeric", month: "short", year: "numeric"} as const;
 
-function periodLabel(record: Choice) {
+function periodLabel(record: Pick<Choice, "start" | "end">) {
   const end = new Date(Date.parse(record.end) - 1).toISOString();
   return `${formatMatchDateOnly(record.start, dateOptions)} – ${formatMatchDateOnly(end, dateOptions)}`;
 }
@@ -74,12 +81,19 @@ function detailHref(record: Choice, candidate: Candidate) {
     capital_method: candidate.method.name, period: "custom", date_from: record.day, date_to: to});
 }
 
-function ChoiceCard({record, title}: {record?: Choice; title: string}) {
+function ChoiceCard({record, title, preview}: {record?: Choice; title: string; preview?: Preview}) {
   const outcome = record?.evaluation.comparison.selector;
   const evidence = record?.evidence;
   return <article className="adaptive-card">
     <h3>{title}</h3>
-    {!record ? <p className="capital-note">Sin elección prospectiva para este periodo.</p> : <>
+    {!record ? preview ? <>
+      <p className="capital-note">{periodLabel(preview)} · Vista previa experimental</p>
+      <h4>{preview.choice ? candidateLabel(preview.choice) : "Sin candidata con datos evaluables"}</h4>
+      {preview.choice && <p className="capital-note">{scopes[preview.choice.scope]} · {bandLabel(preview.choice.band)} · {markets[preview.choice.market]}</p>}
+      {preview.evidence && <p>Puntuación {preview.evidence.score.toFixed(2)} · Confianza {rate(preview.evidence.reliability)}
+        {" · "}{preview.evidence.matches} partidos en {preview.evidence.periods} periodos</p>}
+      <p className="capital-note">{preview.reason} · Datos hasta {formatMatchDateTime(preview.cutoff)}</p>
+    </> : <p className="capital-note">Sin elección prospectiva para este periodo.</p> : <>
       <p className="capital-note">{periodLabel(record)} · {statuses[record.status]}</p>
       {record.choice && <>
         <h4>{candidateLabel(record.choice)}</h4>
@@ -87,6 +101,7 @@ function ChoiceCard({record, title}: {record?: Choice; title: string}) {
       </>}
       <p className="capital-note">{record.mode === "walk_forward" ? "Reconstrucción cronológica" :
         record.selected_at ? `Seleccionada el ${formatMatchDateTime(record.selected_at)}` : "Periodo sin selección previa"}</p>
+      {evidence && <p>Puntuación {evidence.score.toFixed(2)} · Confianza {rate(evidence.reliability)}</p>}
       {outcome && <dl className="adaptive-metrics">
         <div><dt>Acierto deportivo</dt><dd>{rate(outcome.accuracy)} ({outcome.sports_wins}/{outcome.sports_wins + outcome.sports_losses})</dd></div>
         <div><dt>Beneficio virtual</dt><dd>{money(outcome.metrics.net_profit_cents)}</dd></div>
@@ -118,6 +133,7 @@ function ChoiceCard({record, title}: {record?: Choice; title: string}) {
 export default function AdaptiveSelector() {
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
+  const [showLegacy, setShowLegacy] = useState(false);
   const [kind, setKind] = useState<Choice["kind"]>("week");
   const [mode, setMode] = useState<Choice["mode"]>("prospective");
   useEffect(() => {
@@ -136,8 +152,9 @@ export default function AdaptiveSelector() {
   const now = new Date();
   const latest = (key: Choice["kind"]) => report?.entries.filter(record => record.kind === key &&
     record.mode === "prospective" && Date.parse(record.end) > now.getTime()).sort((a, b) => a.day.localeCompare(b.day))[0];
-  const history = report?.entries.filter(record => record.kind === kind && record.mode === mode).slice().reverse() ?? [];
-  const summary = report?.summaries[`${mode}:${kind}`];
+  const selectedReport = showLegacy ? report?.legacy : report;
+  const history = selectedReport?.entries.filter(record => record.kind === kind && record.mode === mode).slice().reverse() ?? [];
+  const summary = selectedReport?.summaries[`${mode}:${kind}`];
 
   return <section className="adaptive-selector">
     <header>
@@ -148,10 +165,13 @@ export default function AdaptiveSelector() {
     {error && <p role="alert">{error}</p>}
     {!report && !error && <p role="status">Cargando elecciones…</p>}
     <div className="adaptive-grid">
-      <ChoiceCard title="Elección semanal · Martes a lunes" record={latest("week")}/>
-      <ChoiceCard title="Elección de fin de semana · Viernes a lunes" record={latest("weekend")}/>
+      <ChoiceCard title="Elección semanal · Martes a lunes" record={latest("week")} preview={report?.previews?.find(p => p.kind === "week")}/>
+      <ChoiceCard title="Elección de fin de semana · Viernes a lunes" record={latest("weekend")} preview={report?.previews?.find(p => p.kind === "weekend")}/>
     </div>
     <div className="adaptive-controls">
+      <label>Versión <select value={showLegacy ? "v1" : "v2"} onChange={event => setShowLegacy(event.target.value === "v1")}>
+        <option value="v2">V2 · Confianza progresiva</option><option value="v1">V1 · Archivo original</option>
+      </select></label>
       <label>Tipo de periodo <select value={kind} onChange={event => setKind(event.target.value === "weekend" ? "weekend" : "week")}>
         <option value="week">Semana</option><option value="weekend">Fin de semana</option>
       </select></label>
@@ -190,6 +210,25 @@ export default function AdaptiveSelector() {
           <dt>{referenceNames[key as Reference]}</dt><dd>{money(result.metrics.net_profit_cents)} · ROI {rate(result.metrics.roi)}</dd>
         </div>)}
       </dl>
+      {record.variants && <details>
+        <summary>Comparación cronológica A–G</summary>
+        <div className="adaptive-grid">
+          {Object.entries(variants).map(([key, title]) => {
+            const variant = record.variants?.[key];
+            const outcome = record.evaluation.variants?.[key];
+            return <div key={key} className="adaptive-reference">
+              <h4>{title}</h4>
+              <p>{variant?.candidate ? candidateLabel(variant.candidate) : "Sin elección fundamentada"}</p>
+              {variant?.candidate && <p className="capital-note">{scopes[variant.candidate.scope]} · {bandLabel(variant.candidate.band)} · {markets[variant.candidate.market]}</p>}
+              {variant?.score != null && <p>Puntuación {variant.score.toFixed(2)} · Confianza {rate(variant.confidence)}</p>}
+              <p className="capital-note">{variant?.reason}</p>
+              {outcome && <p>{money(outcome.metrics.net_profit_cents)} · ROI {rate(outcome.metrics.roi)}
+                {" · "}Caída {rate(outcome.metrics.max_drawdown_pct)} · Exposición {rate(outcome.metrics.peak_exposure_pct)}
+                {outcome.delta_fixed_cents != null && ` · Frente al fijo ${money(outcome.delta_fixed_cents)}`}</p>}
+            </div>;
+          })}
+        </div>
+      </details>}
       {record.evaluation.ideal && <p className="capital-note">Mejor resultado conocido después del periodo · {record.evaluation.ideal.candidate &&
         `${candidateLabel(record.evaluation.ideal.candidate)} · `}{money(record.evaluation.ideal.profit_cents)}.</p>}
     </details>)}

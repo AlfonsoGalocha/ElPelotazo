@@ -214,6 +214,7 @@ services:
         done) &
         (sleep 45; while true; do
           timeout 900 python -m backend.app.services.adaptive_selector_job || echo "[scheduler] fallo selector adaptativo";
+          timeout 900 python -m backend.app.services.adaptive_selector_job --progressive || echo "[scheduler] fallo selector adaptativo V2";
           sleep 300;
         done) &
         # Fase 3 -- Arena: recalculo materializado, cadencia mas espaciada

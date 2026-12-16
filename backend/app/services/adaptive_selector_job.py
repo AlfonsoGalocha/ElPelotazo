@@ -6,17 +6,19 @@ import gzip
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from sqlalchemy import text
 
 from backend.app.db.database import SessionLocal
-from backend.app.services import adaptive_selector as selector, capital_lab as lab
+from backend.app.services import adaptive_selector as selector, adaptive_selector_progressive as progressive, capital_lab as lab
 
 log = logging.getLogger(__name__)
 DIRECTORY = Path(os.environ.get("ELPELOTAZO_SELECTOR_DATA", "data/adaptive-selector")) / selector.VERSION
-REFERENCES = ("selector", "fixed", "equilibrium", "previous", "same_picks_fixed")
+V2_DIRECTORY = DIRECTORY.with_name(progressive.VERSION)
+REFERENCES = ("selector", "fixed", "equilibrium", "previous", "same_picks_fixed", "fixed_alternative")
 
 
 def read(path):
@@ -51,14 +53,14 @@ def decision_path(mode, kind, day):
     return DIRECTORY / f"decision-{mode}-{kind}-{day}.json.gz"
 
 
-def persist_decision(mode, result, selected_at):
+def persist_decision(mode, result, selected_at, version=selector.VERSION):
     path = decision_path(mode, result["kind"], result["day"])
     if path.exists():
         return read(path)
     if mode == "prospective" and selected_at and selected_at >= selector.rank._stamp(result["start"]):
         raise ValueError("La elección prospectiva ya no puede publicarse")
     result = {**result, "mode": mode, "selected_at": selector.stamp(selected_at) if selected_at else None,
-              "version": selector.VERSION, "engine": f"capital-batch-v1/replay-{lab.MATH_VERSION}"}
+              "version": version, "engine": f"capital-batch-v1/replay-{lab.MATH_VERSION}"}
     write(path, result)
     return result
 
@@ -86,7 +88,7 @@ def revision(db):
     return [str(value) for value in row]
 
 
-def run(archive, first, now, clock=selector.utcnow):
+def run(archive, first, now, clock=selector.utcnow, *, algorithm=selector):
     today = selector.madrid_day(now)
     state_path = DIRECTORY / "activation.json.gz"
     activation = read(state_path)
@@ -98,8 +100,8 @@ def run(archive, first, now, clock=selector.utcnow):
                 if end > now or path.exists():
                     continue
                 cutoff = start - timedelta(hours=1)
-                result = selector.select(archive, kind, day, cutoff, first)
-                persist_decision("walk_forward", result, None)
+                result = algorithm.select(archive, kind, day, cutoff, first)
+                persist_decision("walk_forward", result, None, algorithm.VERSION)
                 print(f"[selector] {kind} {day}: {result['status']}, {result['scored']} con evidencia", flush=True)
                 archive.clear_replays()
         return None
@@ -113,14 +115,16 @@ def run(archive, first, now, clock=selector.utcnow):
                 continue
             current = clock()
             if current >= start:
-                persist_decision("prospective", missed(kind, day), None)
+                persist_decision("prospective", missed(kind, day), None, algorithm.VERSION)
             elif current >= start - timedelta(hours=1):
-                result = selector.select(archive, kind, day, current, first)
+                result = algorithm.select(archive, kind, day, now, first)
+                if algorithm is progressive:
+                    result["references"]["fixed_alternative"] = activation.get("fixed_alternative")
                 selected_at = clock()
                 if selected_at < start:
-                    persist_decision("prospective", result, selected_at)
+                    persist_decision("prospective", result, selected_at, algorithm.VERSION)
                 else:
-                    persist_decision("prospective", missed(kind, day), None)
+                    persist_decision("prospective", missed(kind, day), None, algorithm.VERSION)
                 archive.clear_replays()
     return activation
 
@@ -156,6 +160,17 @@ def materialize(archive, now, choices, previous):
                     evaluation = old["evaluation"]
                 else:
                     evaluation = selector.evaluate(archive, record, now, banks)
+                    if record.get("variants") and now > start:
+                        fixed = evaluation["comparison"].get("fixed")
+                        evaluation["variants"] = {}
+                        for label, variant in record["variants"].items():
+                            candidate = variant["candidate"]
+                            if not candidate:
+                                continue
+                            result = selector.public_metrics(archive.run(candidate, start, end, now))
+                            result["delta_fixed_cents"] = (result["metrics"]["net_profit_cents"] -
+                                fixed["metrics"]["net_profit_cents"]) if fixed else None
+                            evaluation["variants"][label] = result
                 comparison = evaluation["comparison"]
                 final = end <= now and all(not row["metrics"]["pending"] for row in comparison.values())
                 entries.append({**record, "evaluation": evaluation, "final": final, "opening_banks": banks.copy()})
@@ -195,7 +210,19 @@ def materialize(archive, now, choices, previous):
     return entries, summaries
 
 
-def refresh():
+def next_previews(archive, first, now):
+    today = selector.madrid_day(now)
+    previews = []
+    for kind in selector.KINDS:
+        day = next(d for d in selector.period_starts(kind, today, today + timedelta(days=7))
+                   if selector.period(kind, d)[0] > now)
+        result = progressive.select(archive, kind, day, now, first)
+        previews.append({k: result[k] for k in ("kind", "day", "start", "end", "cutoff", "choice", "evidence", "reason", "variants")})
+        archive.clear_replays()
+    return previews
+
+
+def refresh(algorithm=selector):
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     with (DIRECTORY / "job.lock").open("a") as lock:
         try:
@@ -211,17 +238,22 @@ def refresh():
                 return
             data_revision = revision(db)
             archive = selector.Archive(db)
-            activation = run(archive, selector.madrid_day(first), now)
+            activation = run(archive, selector.madrid_day(first), now, algorithm=algorithm)
             listing = records()
             previous = read(DIRECTORY / "report.json.gz")
             key = [2, data_revision, len(listing), selector.madrid_day(now).isoformat()]
             if activation and previous and previous.get("revision") == key:
                 return
             entries, summaries = materialize(archive, now, listing, previous)
+            previews = next_previews(archive, selector.madrid_day(first), now) if algorithm is progressive else []
             if activation is None:
                 activation = {"at": selector.stamp(selector.utcnow())}
+                candidate = next((p["choice"] for p in sorted(previews, key=lambda p: p["start"]) if p["choice"]), None)
+                if candidate:
+                    activation["fixed_alternative"] = candidate
+                    activation["alternative_cutoff"] = selector.stamp(now)
             write(DIRECTORY / "report.json.gz", dict(
-                version=selector.VERSION, engine=f"capital-batch-v1/replay-{lab.MATH_VERSION}", activation=activation,
+                version=algorithm.VERSION, previews=previews, engine=f"capital-batch-v1/replay-{lab.MATH_VERSION}", activation=activation,
                 first_capture=selector.stamp(first), generated_at=selector.stamp(now), revision=key, entries=entries,
                 summaries=summaries, weights=selector.WEIGHTS, context_enabled=False,
             ))
@@ -230,7 +262,7 @@ def refresh():
             log.info("Materialized %s adaptive selector periods", len(entries))
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _public_report(path, modified, inode):
     data = read(path)
     if data is None:
@@ -243,15 +275,23 @@ def _public_report(path, modified, inode):
     return {**data, "entries": entries}
 
 
-def report():
-    path = DIRECTORY / "report.json.gz"
+def _report(directory):
+    path = directory / "report.json.gz"
     try:
         version = path.stat()
     except FileNotFoundError:
-        return dict(version=selector.VERSION, entries=[], summaries={}, generated_at=None)
+        return dict(version=directory.name, entries=[], summaries={}, generated_at=None)
     return _public_report(path, version.st_mtime_ns, version.st_ino)
+
+
+def report():
+    return {**_report(V2_DIRECTORY), "legacy": _report(DIRECTORY)}
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    refresh()
+    if "--progressive" in sys.argv:
+        DIRECTORY = V2_DIRECTORY
+        refresh(progressive)
+    else:
+        refresh()
