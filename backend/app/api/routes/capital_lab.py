@@ -23,6 +23,13 @@ def custom_methods(db: Session = Depends(get_db)):
     return capital_custom_methods(db)
 
 
+@router.get("/adaptive-selector")
+def adaptive_selector_report():
+    from backend.app.services.adaptive_selector_job import report
+
+    return report()
+
+
 @router.get("/ranking/leaders")
 def ranking_leaders(
     background: BackgroundTasks,

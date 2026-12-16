@@ -12,6 +12,7 @@ import {
   type CapitalTicket,
 } from "@/app/capital-lab/dashboard";
 import Sparkline from "./Sparkline";
+import AdaptiveSelector from "./AdaptiveSelector";
 import {url, type Search} from "./dashboard";
 
 const MARKET_SCOPE_LABELS: Record<string, string> = {
@@ -27,7 +28,7 @@ const SETTLED_OPTIONS = [10, 20, 30, 50, 100];
 const PAGE_SIZES = [10, 25, 50];
 const SUBVIEWS = {
   ranking: "Mejores estrategias", evolution: "Evolución temporal", markets: "Análisis por mercado",
-  weekend: "Top fin de semana", monthly: "Top mensual", historical: "Top histórico",
+  weekend: "Top fin de semana", monthly: "Top mensual", historical: "Top histórico", chosen: "Estrategias elegidas",
 } as const;
 type Subview = keyof typeof SUBVIEWS;
 
@@ -721,6 +722,7 @@ function StrategiesRanking({search, customMethods}: {search: Search; customMetho
     </nav>
     {subview === "evolution" ? <EvolutionView key={refresh} search={search}/> :
       subview === "markets" ? <MarketBreakdownView key={refresh} search={search}/> :
+      subview === "chosen" ? <AdaptiveSelector/> :
       <RankingTable key={subview} search={search} period={period} methods={methods} refresh={refresh} onLoaded={onLoaded}/>}
   </div>;
 }

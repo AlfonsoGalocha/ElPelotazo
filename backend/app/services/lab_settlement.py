@@ -148,6 +148,7 @@ def archived_promotions(db, captures):
                 credited = credited.astimezone(timezone.utc).replace(tzinfo=None)
                 if match.kickoff_utc < credited <= fetched_at:
                     details["verified_credit_at"] = credited.isoformat() + "Z"
+                    details["verified_credit_recorded_at"] = fetched_at.isoformat() + "Z"
         promotions.setdefault((match_id, market, bookmaker, price), details)
     return promotions
 

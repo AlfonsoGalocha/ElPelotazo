@@ -212,6 +212,10 @@ services:
           timeout 900 python -m backend.app.services.historical_snapshots || echo "[scheduler] fallo clasificación histórica";
           sleep 900;
         done) &
+        (sleep 45; while true; do
+          timeout 900 python -m backend.app.services.adaptive_selector_job || echo "[scheduler] fallo selector adaptativo";
+          sleep 300;
+        done) &
         # Fase 3 -- Arena: recalculo materializado, cadencia mas espaciada
         # a proposito (nunca en la peticion HTTP, ver bot_center_arena.py).
         (sleep 120; while true; do
